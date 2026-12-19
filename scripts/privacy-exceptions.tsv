@@ -1,0 +1,41 @@
+# privacy-exceptions.tsv — reviewed exceptions for the two privacy screens.
+#
+# A test that proves a detector works has to contain the thing it detects, and
+# a test that proves a sanitizer strips host paths has to contain one. This
+# file is how those few lines are exempted, and it is deliberately the most
+# awkward exemption mechanism that still works:
+#
+#   * An entry exempts ONE LINE of ONE FILE in ONE CATEGORY. Not a directory,
+#     not a file extension, not a whole file. Real sensitive material added to
+#     an exempted file sits on its own lines, digests differently, and still
+#     fails the scan. scripts/privacy-scanner-controls.sh proves exactly that.
+#   * The key is the SHA-256 of the matched line, so the exemption dies the
+#     moment the line changes. Editing the fixture means re-reviewing it.
+#   * An entry that matches nothing is reported as STALE, so the list cannot
+#     quietly outlive the code it was written for.
+#
+# Columns, tab-separated:
+#
+#   path       repository-relative, forward slashes
+#   check      privacy        (scripts/check-artifact-privacy.sh / .ps1)
+#              private-keys   (scripts/check-private-keys.sh)
+#   category   the scan category the exemption covers, and no other
+#   sha256     digest of the matched line, trailing newline and CR removed
+#   reason     why this line is synthetic. Required; an entry without one is
+#              a usage error, not a silent pass.
+#
+# Check any entry yourself, without trusting the scanners:
+#
+#   sed -n '<line>p' <path> | tr -d '\r\n' | sha256sum
+#
+# The line number is not stored on purpose: a digest survives the file being
+# reformatted, a line number does not. The reason names enough to find it.
+#
+src/anonymous_admission/transport.rs	privacy	username	7e62bdec6c79e8f3df85bf59e5d574ab4173679e7cd18ebc4d22d079f8121b0f	A rejection vector: a deliberately malformed onion address that the parser must refuse. It names no host. The needle matches only because this account name also occurs as an ordinary word inside the vector.
+tests/harness_guard.rs	private-keys	pem	3fae9a54301ef715a25c08e7b194fd065511e882b45e09a4dc9d1aa11402d30f	The private-key detector own predicate: the armour text it searches for, as a string literal. Carries no key material.
+tests/harness_guard.rs	private-keys	pem	69971bb6a67dce15756e58390332a6c302a0ebbb2c99e5ad86434097bc7e1e87	The private-key detector own positive control: armour wrapped around a four-character body. Not a key, and the test exists to prove the detector fires.
+src/econ_ops/tests.rs	privacy	any-home	6dbe988f6a269aa82ecd4d36e13aab7a32df9de92dfac6aa1a009e5096a04837	A deliberately fake host path fed to the log sanitizer; the test asserts the sanitizer strips it. Names no real account. Migrated from scripts/public-snapshot.reviewed, which exempted the whole file and the whole category.
+src/econ_ops/tests.rs	privacy	any-home	cc7d4af3b7dadde7f4335da1e2ed977274fd383900a625a9e59044cdaf482d4e	The POSIX half of the same sanitizer fixture, alongside a fake token and passphrase. Names no real account.
+src/net_hardening/tests.rs	privacy	any-home	3974b4e8f7edbc99b993d62cf225e8aedba7eac1e5dce14683bf00453e750d4b	A synthetic dirty string for the redaction test: a fake wallet path, key, system file and token on one line. Names no real account.
+docs/release/Onion-Identity-Recovery-2026-12-15.md	privacy	any-home	52c772d5a7ab8eca5e9dce731f31853c223cb746a096931f12003912fee7ddfc	The home directory of the service account the public testnet ran under, on a deployment host. It names a role, not a person, and not this machine; the path is operationally useful to a reviewer and is left in place deliberately.
+tests/harness_guard.rs	privacy	any-home	d292c55a1492bf158cdcb82b6ce811ca26e5cd3059a7355cc81444136ae5cd3b	control_every_detector_fires_on_a_synthetic_positive must hand the host-path detector a host path, or the detector could never fire and a broken harness would report clean forever; the account is the synthetic exampleuser, not this machine, so only the any-home shape remains

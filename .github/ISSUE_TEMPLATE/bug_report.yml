@@ -1,0 +1,77 @@
+name: 🐛 Bug report
+description: Report a reproducible bug (NOT a security vulnerability)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not report security vulnerabilities here.** Use the private process in [SECURITY.md](../blob/main/SECURITY.md).
+        **Never paste `wallet.json`, private keys, or seed phrases.**
+  - type: checkboxes
+    attributes:
+      label: Pre-flight
+      options:
+        - label: This is not a security vulnerability (those go to SECURITY.md privately).
+          required: true
+        - label: I searched existing issues and it isn't a duplicate.
+          required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and its impact.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include the exact command line(s).
+      placeholder: |
+        1. node --network devnet ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      description: From `GET /health` — build_version and git_commit.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows, Linux, macOS, Other]
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network
+      options: [devnet, beta, testnet]
+    validations:
+      required: true
+  - type: dropdown
+    id: launcher
+    attributes:
+      label: How did you start the node?
+      options: ["veltris launcher", "node binary directly", "other / not applicable"]
+  - type: dropdown
+    id: storage
+    attributes:
+      label: Storage format
+      options: [v1, v2]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Paste relevant log lines, addresses redacted. NEVER include keys.
+      render: shell

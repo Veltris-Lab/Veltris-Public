@@ -1,0 +1,127 @@
+# Veltris node -- systemd unit for veltris-private-testnet-1.
+#
+# ============================================================================
+#  VALIDATED on Debian 13 / systemd 257 in M3B -- see
+#  docs/release/M3B-Linux-Validation-Report.md. Every systemd scenario of scripts/validate-deployment.sh ran this unit
+#  (rendered under a scratch name), including L4's start limit and L3's reboot,
+#  and it is installed, byte-identical, on the validation host's own node.
+# ============================================================================
+#
+# Install:
+#   sudo useradd --system --home /var/lib/veltris --shell /usr/sbin/nologin veltris
+#   sudo install -d -o veltris -g veltris -m 0700 /var/lib/veltris
+#   sudo install -m 0755 veltris-node /usr/local/bin/veltris-node
+#   sudo -u veltris /usr/local/bin/veltris-node init --dir /var/lib/veltris \
+#        --wallet-encryption none|passphrase
+#   # passphrase only: store the passphrase as an encrypted credential (host key),
+#   # which the directive below imports at start:
+#   #   sudo install -d -m 0700 /etc/credstore.encrypted
+#   #   systemd-ask-password -n "Wallet passphrase:" | sudo systemd-creds encrypt \
+#   #        --with-key=host --name=veltris-wallet-passphrase \
+#   #        - /etc/credstore.encrypted/veltris-wallet-passphrase
+#   # edit /var/lib/veltris/node.toml: peers, bind_address
+#   sudo -u veltris /usr/local/bin/veltris-node check --dir /var/lib/veltris
+#   sudo install -m 0644 veltris-node.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now veltris-node
+#
+# Verify:  systemctl status veltris-node; curl -s localhost:28446/status
+# Logs:    journalctl -u veltris-node -f
+
+[Unit]
+Description=Veltris node (veltris-private-testnet-1)
+Documentation=https://github.com/Veltris-Lab/Veltris-Public/blob/main/docs/testnet/Deployment-Guide.md
+# The node dials peers on startup. Ordering after the network being *configured*
+# rather than merely up avoids a first synchronization round that fails for no
+# reason anyone would enjoy diagnosing.
+After=network-online.target
+Wants=network-online.target
+# Ten failures inside five minutes is a node that cannot start, not a node
+# having a bad day. Stop and be visibly failed rather than looping forever.
+# These belong in [Unit]: in [Service], systemd 257 ignores
+# StartLimitIntervalSec with a warning and applies its default window (F-A6-1).
+StartLimitBurst=10
+StartLimitIntervalSec=300
+
+[Service]
+Type=simple
+User=veltris
+Group=veltris
+ExecStart=/usr/local/bin/veltris-node start --dir /var/lib/veltris
+WorkingDirectory=/var/lib/veltris
+
+# The wallet passphrase, for a wallet with `[wallet] encryption = "passphrase"`
+# (M-13). This imports a credential of this name from systemd's credential
+# stores (/etc/credstore, /etc/credstore.encrypted, ...) into
+# $CREDENTIALS_DIRECTORY, readable only by this unit; the passphrase is never
+# on the command line, in the environment, or in node.toml. Importing is not
+# encryption: whether it is encrypted at rest depends on how it was stored
+# (store it encrypted, as above). TPM2-sealed credentials are not a validated
+# path with this unit (PrivateDevices=true), and no TPM access is granted.
+# A missing credential is not an error to systemd, so a plaintext wallet needs
+# nothing here; the node itself refuses to start an encrypted wallet without it
+# (and is never prompted), and refuses a credential supplied for a plaintext
+# wallet.
+ImportCredential=veltris-wallet-passphrase
+
+# SIGINT, because that is what the node's clean shutdown waits for: it stops the
+# listeners, persists the explorer index and the wallet, and releases the data
+# directory.
+#
+# Since M3R the `ctrlc` crate's `termination` feature is enabled, so SIGTERM and
+# SIGHUP take the same clean path (M3R.8). SIGINT stays as the signal the node
+# has always handled; before M3R, systemd's default SIGTERM killed the process
+# where it stood.
+KillSignal=SIGINT
+# Long enough for a shutdown that has to persist a large index. The node's own
+# shutdown is bounded and reports what it did; this is the outer bound.
+TimeoutStopSec=90
+
+Restart=on-failure
+RestartSec=5
+
+# --- hardening --------------------------------------------------------------
+# The node needs: its data directory, outbound TCP, and two listening ports.
+# Nothing else, so nothing else is permitted.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RemoveIPC=true
+# ProtectSystem=strict makes everything read-only; this is the one exception.
+ReadWritePaths=/var/lib/veltris
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# --- resource bounds --------------------------------------------------------
+# Not a security control -- a blast radius. A node that leaks is restarted
+# rather than taking the host down with it.
+LimitNOFILE=8192
+MemoryMax=2G
+TasksMax=256
+
+# --- logging ----------------------------------------------------------------
+# Straight to the journal, which rotates it. The logrotate file next door is
+# only for a deployment that redirects to a file instead.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=veltris-node
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,37 @@
+network = "veltris-private-testnet-1"
+data_dir = "veltris-testnet"
+peers = []
+relay_peers = []
+seeds = []
+log_level = "info"
+
+[services]
+p2p_enabled = true
+p2p_port = 28444
+relay_enabled = true
+relay_port = 28445
+bind_address = "127.0.0.1"
+explorer_enabled = true
+observe_enabled = false
+observe_port = 28446
+observe_bind = "127.0.0.1"
+
+[mining]
+enabled = false
+payout_address = ""
+max_hashes_per_round = 200000
+coinbase_tag = "veltris-node/1"
+
+[hardening]
+enabled = true
+max_connections = 128
+max_connections_per_ip = 8
+accept_burst = 64
+accepts_per_sec = 32
+request_burst = 240
+requests_per_sec = 60
+idle_timeout_secs = 300
+handshake_timeout_secs = 30
+ban_threshold = 100
+ban_duration_secs = 600
+max_tracked_peers = 1024

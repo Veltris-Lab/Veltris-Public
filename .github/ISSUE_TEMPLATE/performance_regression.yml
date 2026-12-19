@@ -1,0 +1,34 @@
+name: 🐢 Performance regression
+description: Report a measurable slowdown or resource-usage increase
+labels: ["performance"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What regressed?
+      description: What got slower / used more memory/handles/disk, and by how much?
+    validations:
+      required: true
+  - type: input
+    id: good
+    attributes:
+      label: Last known-good version/commit
+  - type: input
+    id: bad
+    attributes:
+      label: First bad version/commit
+    validations:
+      required: true
+  - type: textarea
+    id: measure
+    attributes:
+      label: How did you measure it?
+      description: Command(s), workload, and numbers (before vs after). `bench`/`soak`/`stress` output welcome.
+      render: shell
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows, Linux, macOS, Other]

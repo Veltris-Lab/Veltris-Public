@@ -1,0 +1,43 @@
+# LEGACY — not the public mining release. This file belongs to the earlier prototype
+# stack or the closed private beta, not to veltris-node and the public testnet.
+# To mine VLTR, see docs/testnet/Mine-VLTR.md.
+# Veltris (VLTR) — PRIVATE BETA seed node #3  (invitation-only)
+#
+# See beta-seed-1.toml for full notes. Run on a DIFFERENT host/provider than
+# seeds 1 and 2. NON-MINING. Copy to `beta-seed-3.toml` and start with:
+#   node --config beta-seed-3.toml
+
+# --- network (isolated private beta) ---
+network = "beta"
+
+# --- data + wallet (UNIQUE per seed) ---
+data_dir = "beta-seed3-data"
+wallet_path = "beta-seed3-wallet.json"
+
+# --- ports (distinct so all three can co-run on one host for local testing) ---
+# FIREWALL: open P2P (9637) to the public internet; keep RPC/explorer local.
+p2p_port = 9637
+rpc_port = 8965
+explorer_port = 8970
+
+# --- seed / peer bootstrap (bootstraps from seeds 1 and 2) ---
+seeds = [
+  # "BETA_SEED_1_HOST:9633",
+  # "BETA_SEED_2_HOST:9635",
+]
+peers = []
+
+headless = true
+
+max_mempool_txs = 10000
+max_mempool_per_address = 100
+min_relay_fee = "0.000001"
+
+ban_threshold = 100
+ban_duration_seconds = 3600
+
+log_level = "info"
+log_file = "beta-seed3.log"
+
+# --- mining ---
+# AUTO-MINING DISABLED (mine_interval intentionally omitted).

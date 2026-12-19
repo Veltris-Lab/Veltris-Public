@@ -1,0 +1,31 @@
+name: ✨ Feature request
+description: Suggest an improvement or new capability
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Consensus-affecting changes (PoW, difficulty, supply, serialization, wallet,
+        P2P protocol) follow a stricter process — see [GOVERNANCE.md](../blob/main/GOVERNANCE.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / motivation
+      description: What are you trying to do, and why is it hard today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    attributes:
+      label: Scope
+      options:
+        - label: This may affect consensus (PoW/difficulty/supply/serialization/wallet/P2P). If so, I understand it needs the governance process.

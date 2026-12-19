@@ -1,0 +1,203 @@
+[package]
+name = "veltris"
+version = "0.1.37"
+edition = "2024"
+description = "Veltris (VLTR) - a proof-of-work cryptocurrency"
+license = "MIT"
+build = "build.rs"
+
+[lib]
+name = "veltris"
+path = "src/lib.rs"
+
+[features]
+default = []
+experimental-ap1 = ["dep:sha3"]
+experimental-ap1-adapter = ["experimental-ap1"]
+
+[[bin]]
+name = "veltris"
+path = "src/launcher.rs"
+
+[[bin]]
+name = "wallet_gen"
+path = "src/wallet_gen.rs"
+
+[[bin]]
+name = "node"
+path = "src/node.rs"
+
+[[bin]]
+name = "devnet"
+path = "src/devnet.rs"
+
+[[bin]]
+name = "faucet"
+path = "src/faucet.rs"
+
+[[bin]]
+name = "miner"
+path = "src/miner_cli.rs"
+
+[[bin]]
+name = "pool"
+path = "src/pool.rs"
+
+[[bin]]
+name = "veltrishash"
+path = "src/veltrishash_cli.rs"
+
+[[bin]]
+name = "stress"
+path = "src/stress.rs"
+
+[[bin]]
+name = "gpu-miner"
+path = "src/gpu_miner.rs"
+
+[[bin]]
+name = "net-sim"
+path = "src/net_sim.rs"
+
+[[bin]]
+name = "package"
+path = "src/package.rs"
+
+[[bin]]
+name = "attack-sim"
+path = "src/attack_sim.rs"
+
+[[bin]]
+name = "fuzz-smoke"
+path = "src/fuzz_smoke.rs"
+
+[[bin]]
+name = "bench"
+path = "src/bench.rs"
+
+[[bin]]
+name = "soak"
+path = "src/soak.rs"
+
+[[bin]]
+name = "genesis-search"
+path = "src/genesis_search_cli.rs"
+
+[[bin]]
+name = "veltris-frozen-node"
+path = "src/frozen_node_cli.rs"
+
+[[bin]]
+name = "frozen-soak"
+path = "src/frozen_soak_cli.rs"
+
+[dependencies]
+# Wallet encryption at rest (M-13, docs/wallet/Wallet-Encryption-Design.md):
+# Argon2id for the passphrase, XChaCha20-Poly1305 for the payload. Default
+# features are off: no PHC password-hash strings, no second random-number
+# stack (salt and nonces come from the `rand_core` `OsRng` below), no rayon.
+# Argon2 runs in caller-owned working memory (`hash_password_into_with_memory`),
+# which the wallet wipes itself: the crate's own allocation is freed unwiped.
+argon2 = { version = "0.6", default-features = false, features = ["zeroize"] }
+base64 = "0.22"
+# Not used directly: declared only so Cargo's feature unification turns on
+# `zeroize` in the copies `argon2` (blake2, and through it digest and
+# block-buffer) and `chacha20poly1305` (poly1305) use, which their own
+# `zeroize` features do not. Adds no package.
+blake2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+blake3 = { version = "1", features = ["pure"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+# `termination` adds SIGTERM and SIGHUP to the handler that already covers
+# SIGINT (Phase 127 M3R / PE-3). Without it the default feature set handles
+# SIGINT only, so on Unix a SIGTERM took the default disposition and killed the
+# process where it stood: no clean shutdown, no index flush, no Drop.
+ctrlc = { version = "3", features = ["termination"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+hex = "0.4"
+poly1305 = { version = "0.9", default-features = false, features = ["zeroize"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sha3 = { version = "=0.10.8", optional = true }
+tiny_http = "0.12"
+toml = "0.8"
+zeroize = "1"
+
+# `flock(2)`, for the kernel-managed single-writer lock in `src/proc_lock.rs`
+# (Phase 127 M3R / PE-5). Unix only — the Windows lock is std's `share_mode`,
+# which needs no third party.
+#
+# This adds no supply-chain surface: `libc` is already in `Cargo.lock` as a
+# transitive dependency and is compiled into every Unix build regardless.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Windows console input for the wallet passphrase prompt (OPEN-6). Only
+# `GetStdHandle`, `GetConsoleMode`, `SetConsoleMode` and `ReadConsoleW` are
+# used, to turn echo off and read the passphrase a character at a time.
+#
+# And, from 2026-12-01 (cycle 10), FILE PERMISSIONS: `src/win_private.rs`
+# creates the wallet, its temporary files, the plaintext backup and the
+# decrypted plaintext wallet with an explicit owner-only DACL, and then reads
+# that DACL back from the handle to check it took. Before it, those files
+# carried only the ACL they inherited from their directory --
+# `fs_atomic::create_private` was a plain `create_new` on Windows and
+# `set_mode`, `set_owner` and `econ_wallet_store::restrict_permissions` were
+# all `Ok(())`. The widened features are the security APIs that work needs:
+# `Win32_Security` for the SID, ACL and descriptor types,
+# `Win32_Security_Authorization` for `GetSecurityInfo`/`SetSecurityInfo`,
+# `Win32_Storage_FileSystem` for `CreateFileW` with a descriptor, and
+# `Win32_System_Threading` for this process's own token.
+#
+# This adds no supply-chain surface: `windows-sys` 0.61.2 is already in
+# `Cargo.lock` as a transitive dependency of `ctrlc` and is compiled into
+# every Windows build regardless. Only the feature set is widened, which is a
+# compile-time flag within a crate that is already vendored and locked, and
+# adds no package -- so `--offline --locked` still builds.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    # ADDED 2026-12-02 cycle 14, for `win_nt`: `GetModuleHandleW` and
+    # `GetProcAddress`, which is how ntdll's three entry points are reached
+    # without linking an import library. Same reasoning as the note above --
+    # a feature flag on a crate already in `Cargo.lock`, no new package, so
+    # `--offline --locked` is unaffected.
+    "Win32_System_LibraryLoader",
+    # ADDED 2026-12-15 cycle 28, for `win_sign_ipc`: the authenticated named
+    # pipe between two separate non-privileged Windows accounts.
+    # `Win32_System_Pipes` for `CreateNamedPipeW`, `ConnectNamedPipe`,
+    # `DisconnectNamedPipe` and `ImpersonateNamedPipeClient` -- the last being
+    # how the KERNEL names the caller, rather than the caller naming itself.
+    # `Win32_System_IO` because `ConnectNamedPipe` takes an `OVERLAPPED`.
+    # Same reasoning as the notes above: feature flags on a crate already in
+    # `Cargo.lock`, no new package, so `--offline --locked` is unaffected.
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[[bin]]
+name = "veltris-node"
+path = "src/econ_node_cli.rs"
+
+[[bin]]
+name = "veltris-ops"
+path = "src/econ_ops_cli.rs"
+
+[[bin]]
+name = "veltris-faucet"
+path = "src/econ_faucet_cli.rs"
+
+[[bin]]
+name = "storage-cert"
+path = "src/storage_cert.rs"
+
+[[bin]]
+name = "ap1-client"
+path = "src/bin/ap1-client.rs"
+required-features = ["experimental-ap1-adapter"]

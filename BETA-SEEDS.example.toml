@@ -1,0 +1,25 @@
+# LEGACY — not the public mining release. This file belongs to the earlier prototype
+# stack or the closed private beta, not to veltris-node and the public testnet.
+# To mine VLTR, see docs/testnet/Mine-VLTR.md.
+# Veltris PRIVATE BETA — seed node address list (invitation-only)
+#
+# The beta coordinator fills this in and distributes it ONLY to invited testers,
+# out of band (e.g. the private beta channel). It is deliberately kept out of the
+# public repository. Replace the placeholders below with the real private seed
+# endpoints before distributing to testers.
+#
+# Testers: paste these into the `seeds = [...]` line of your beta.example.toml /
+# veltris.toml. Do not repost this list publicly. If a tester's invite is
+# revoked, the coordinator rotates the seed endpoints/ports (see
+# docs/Private-Beta.md > "Access rotation").
+
+# P2P seed endpoints (host:port). Beta P2P default port is 9633.
+beta_seeds = [
+  "BETA_SEED_1_HOST:9633",
+  "BETA_SEED_2_HOST:9633",
+  "BETA_SEED_3_HOST:9633",
+]
+
+# Optional: an independent pool operator's endpoint (host:port). Beta RPC
+# default port is 8945; a pool typically fronts its own share port.
+beta_pool = "BETA_POOL_HOST:8945"

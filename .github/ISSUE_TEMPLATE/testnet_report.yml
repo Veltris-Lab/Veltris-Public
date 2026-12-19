@@ -1,0 +1,85 @@
+name: 🌐 Testnet node problem
+description: A problem running veltris-node on the testnet — install, sync, peers, mining, wallet (NOT a security vulnerability)
+labels: ["testnet", "bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Veltris. Testnet coins have **no value**; nothing you lose here is real money.
+
+        **Never paste** your wallet file (`wallet.vwlt`), seed phrases, private keys, or the full contents of your data directory.
+        Security problems go to **SECURITY.md** privately, not here.
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Before you file
+      options:
+        - label: This is not a security vulnerability.
+          required: true
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: I ran `veltris-node check --dir <my-dir>` and included its output below (or it does not apply).
+          required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: What kind of problem?
+      options:
+        - Installing / first start
+        - Connecting to peers / syncing
+        - Mining
+        - Wallet / addresses / sending
+        - Crash or hang
+        - Wrong or confusing documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The exact commands you ran, in order.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: Output of `veltris-node version`
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install Veltris?
+      options:
+        - Release bundle (Windows .zip)
+        - Release bundle (Linux .tar.gz)
+        - Built from source
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows 10/11, Linux (Debian/Ubuntu), Linux (other), macOS, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: Output of `veltris-node check --dir <your-dir>`
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: The lines around the problem. Redact IP addresses if you prefer. Never include keys or wallet files.
+      render: text

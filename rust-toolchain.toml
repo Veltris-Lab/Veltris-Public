@@ -1,0 +1,12 @@
+# The toolchain every Veltris release is built with (Phase 125).
+#
+# Pinned, not floating: two builds of the same commit must use the same compiler
+# or comparing their output proves nothing. `rustup` reads this file and installs
+# this exact version on first `cargo` invocation in this directory.
+#
+# Raising it is a deliberate act. See docs/release/Reproducible-Builds.md for
+# what has to be re-verified when it changes.
+[toolchain]
+channel = "1.97.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

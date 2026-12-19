@@ -1,0 +1,11 @@
+# The URLs below name the public repository. In this tree they carry the
+# placeholder OWNER/REPO; scripts/public-snapshot.sh --repo-url replaces it when
+# the public snapshot is made (docs/release/Public-Snapshot.md).
+blank_issues_enabled: false
+contact_links:
+  - name: 🔒 Report a security vulnerability (private)
+    url: https://github.com/Veltris-Lab/Veltris-Public/security/advisories/new
+    about: Do NOT open a public issue with security details. Use private vulnerability reporting if it is enabled; otherwise see SECURITY.md for the fallback.
+  - name: 📖 Documentation
+    url: https://github.com/Veltris-Lab/Veltris-Public/blob/main/docs/README.md
+    about: Read the docs index before filing an issue.

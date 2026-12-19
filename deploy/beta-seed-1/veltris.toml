@@ -1,0 +1,28 @@
+# LEGACY — not the public mining release. This file belongs to the earlier prototype
+# stack or the closed private beta, not to veltris-node and the public testnet.
+# To mine VLTR, see docs/testnet/Mine-VLTR.md.
+# Veltris (VLTR) PRIVATE BETA seed node #1 - node configuration.
+# Self-contained deployment dir. Copy this whole folder to the seed host.
+# NON-MINING seed. Fill placeholder seed hosts with real private endpoints (out
+# of band). Never commit a filled-in copy or any wallet file.
+network = "beta"
+data_dir = "beta-seed1-data"
+wallet_path = "beta-seed1-wallet.json"
+# FIREWALL: open P2P (9633) to the internet; keep RPC (8945)/explorer (8950) on 127.0.0.1.
+p2p_port = 9633
+rpc_port = 8945
+explorer_port = 8950
+seeds = [
+  # "BETA_SEED_2_HOST:9635",
+  # "BETA_SEED_3_HOST:9637",
+]
+peers = []
+headless = true
+max_mempool_txs = 10000
+max_mempool_per_address = 100
+min_relay_fee = "0.000001"
+ban_threshold = 100
+ban_duration_seconds = 3600
+log_level = "info"
+log_file = "beta-seed1.log"
+# AUTO-MINING DISABLED (no mine_interval on a seed).

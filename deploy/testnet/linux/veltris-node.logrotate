@@ -1,0 +1,48 @@
+# /etc/logrotate.d/veltris-node
+#
+# ============================================================================
+#  VALIDATED on Debian 13 / logrotate 3.22.0 in M3B (F-B3-10) -- see
+#  docs/release/M3B-Linux-Validation-Report.md.
+#
+#  copytruncate NEEDS AN APPENDING WRITER: systemd's StandardOutput=append:, or
+#  >> in a shell. With a plain > the node keeps writing at its old offset after
+#  each truncation, and the file fills with NUL bytes up to that offset. And
+#  because copytruncate never creates a file, the `create` line below has no
+#  effect; ownership is whatever the redirect created.
+# ============================================================================
+#
+# ONLY NEEDED IF YOU REDIRECT TO A FILE. The shipped systemd unit logs to the
+# journal, which rotates itself; installing this alongside it does nothing but
+# create an empty file. Use it when a deployment sends the node's output to
+# /var/log/veltris/node.log instead.
+#
+# Volume, so the numbers below mean something: at log_level = "info" a node
+# writes a heartbeat every 30 seconds plus a line per block and per sync
+# advance -- a few MB a month at testnet rates. At "warn" a healthy node writes
+# essentially nothing, and setting that is a better answer than rotating
+# harder.
+
+/var/log/veltris/*.log {
+    daily
+    rotate 14
+    maxsize 100M
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 veltris veltris
+
+    # copytruncate, NOT create-and-signal.
+    #
+    # The node opens its output stream once, at start, and holds it. Renaming
+    # the file underneath it does not give it a new one -- it keeps writing to
+    # the renamed inode, and the fresh node.log stays empty forever while the
+    # disk fills with a file nobody is looking at. There is no reopen signal to
+    # send instead, because the node does not implement one.
+    #
+    # copytruncate has a real cost: writes landing during the copy are lost.
+    # For an operator log that is an acceptable trade, and it is the honest
+    # option available today. A node that reopened on SIGHUP would be better,
+    # and is not what this ships.
+    copytruncate
+}

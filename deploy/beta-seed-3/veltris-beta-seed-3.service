@@ -1,0 +1,24 @@
+# LEGACY — not the public mining release. This file belongs to the earlier prototype
+# stack or the closed private beta, not to veltris-node and the public testnet.
+# To mine VLTR, see docs/testnet/Mine-VLTR.md.
+# systemd unit for Veltris private beta seed #3 (Linux; provided but UNVALIDATED).
+# Install: copy to /etc/systemd/system/, adjust User/paths, then
+#   sudo systemctl daemon-reload && sudo systemctl enable --now veltris-beta-seed-3
+[Unit]
+Description=Veltris private beta seed node #3
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=veltris
+WorkingDirectory=/opt/veltris/beta-seed-3
+Environment=VELTRIS_DISABLE_CUDA=1
+ExecStart=/opt/veltris/beta-seed-3/node --config /opt/veltris/beta-seed-3/veltris.toml
+Restart=on-failure
+RestartSec=5
+StartLimitIntervalSec=60
+StartLimitBurst=5
+StandardOutput=append:/var/log/veltris/beta-seed-3.out
+StandardError=append:/var/log/veltris/beta-seed-3.err
+[Install]
+WantedBy=multi-user.target

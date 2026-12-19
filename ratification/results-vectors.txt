@@ -1,0 +1,354 @@
+========================================================================
+Vector section 1 — compact target decode (spec S6), no POW_LIMIT ceiling
+========================================================================
+[PASS] S1 decode #1
+       input   : nbits=0x1e010000
+       expected: "OK 0000010000000000000000000000000000000000000000000000000000000000"
+       got     : "OK 0000010000000000000000000000000000000000000000000000000000000000"
+[PASS] S1 decode #2
+       input   : nbits=0x1f080000
+       expected: "OK 0008000000000000000000000000000000000000000000000000000000000000"
+       got     : "OK 0008000000000000000000000000000000000000000000000000000000000000"
+[PASS] S1 decode #3
+       input   : nbits=0x0300ffff
+       expected: "NON_CANONICAL_MANTISSA"
+       got     : "NON_CANONICAL_MANTISSA"
+[PASS] S1 decode #4
+       input   : nbits=0x03010000
+       expected: "OK 0000000000000000000000000000000000000000000000000000000000010000"
+       got     : "OK 0000000000000000000000000000000000000000000000000000000000010000"
+[PASS] S1 decode #5
+       input   : nbits=0x20010000
+       expected: "OK 0100000000000000000000000000000000000000000000000000000000000000"
+       got     : "OK 0100000000000000000000000000000000000000000000000000000000000000"
+[PASS] S1 decode #6
+       input   : nbits=0x21010000
+       expected: "TARGET_OVERFLOW"
+       got     : "TARGET_OVERFLOW"
+[PASS] S1 decode #7
+       input   : nbits=0x1e00ffff
+       expected: "NON_CANONICAL_MANTISSA"
+       got     : "NON_CANONICAL_MANTISSA"
+[PASS] S1 decode #8
+       input   : nbits=0x1e800000
+       expected: "OK 0000800000000000000000000000000000000000000000000000000000000000"
+       got     : "OK 0000800000000000000000000000000000000000000000000000000000000000"
+[PASS] S1 decode #9
+       input   : nbits=0x1effffff
+       expected: "OK 0000ffffff000000000000000000000000000000000000000000000000000000"
+       got     : "OK 0000ffffff000000000000000000000000000000000000000000000000000000"
+
+========================================================================
+Vector section 2 — compact target encode round trip (spec S5)
+========================================================================
+[PASS] S2 encode #1
+       input   : target=2^232
+       expected: "nbits=0x1e010000 roundtrip=true"
+       got     : "nbits=0x1e010000 roundtrip=true"
+[PASS] S2 encode #2
+       input   : target=2^243
+       expected: "nbits=0x1f080000 roundtrip=true"
+       got     : "nbits=0x1f080000 roundtrip=true"
+[PASS] S2 encode #3
+       input   : target=2^16
+       expected: "nbits=0x03010000 roundtrip=true"
+       got     : "nbits=0x03010000 roundtrip=true"
+[PASS] S2 encode #4
+       input   : target=2^24
+       expected: "nbits=0x04010000 roundtrip=true"
+       got     : "nbits=0x04010000 roundtrip=true"
+[PASS] S2 encode #5
+       input   : target=2^255
+       expected: "nbits=0x20800000 roundtrip=true"
+       got     : "nbits=0x20800000 roundtrip=true"
+[PASS] S2 encode #6
+       input   : target=2^100
+       expected: "nbits=0x0d100000 roundtrip=true"
+       got     : "nbits=0x0d100000 roundtrip=true"
+
+========================================================================
+Vector section 3 — target comparison (spec S7), target 2^232
+========================================================================
+[PASS] S3 compare #1
+       input   : note=all zero
+       expected: true
+       got     : true
+[PASS] S3 compare #2
+       input   : note=digest == target (inclusive <=)
+       expected: true
+       got     : true
+[PASS] S3 compare #3
+       input   : note=target - 1
+       expected: true
+       got     : true
+[PASS] S3 compare #4
+       input   : note=target + 1
+       expected: false
+       got     : false
+[PASS] S3 compare #5
+       input   : note=all ones
+       expected: false
+       got     : false
+[PASS] S3 endianness #be
+       input   : digest with only H[31]=0x01, big-endian read
+       expected: true
+       got     : true
+       trace   : be256=1
+[PASS] S3 endianness #le
+       input   : same bytes reversed (little-endian reading)
+       expected: false
+       got     : false
+       trace   : reversed value=2^248 > 2^232
+
+========================================================================
+Vector section 4 — chain work (spec S8)
+========================================================================
+[PASS] S4 work #1
+       input   : target=2^232
+       expected: "16777215"
+       got     : "16777215"
+[PASS] S4 work #2
+       input   : target=2^243
+       expected: "8191"
+       got     : "8191"
+[PASS] S4 work #3
+       input   : target=2^224
+       expected: "4294967295"
+       got     : "4294967295"
+[PASS] S4 work #4
+       input   : target=2^200
+       expected: "72057594037927935"
+       got     : "72057594037927935"
+[PASS] S4 work #5
+       input   : target=2^255
+       expected: "1"
+       got     : "1"
+[PASS] S4 boundary #t=1
+       input   : target=1
+       expected: "57896044618658097711785492504343953926634992332820282019728792003956564819968"
+       got     : "57896044618658097711785492504343953926634992332820282019728792003956564819968"
+[PASS] S4 boundary #t=max
+       input   : target=2^256-1
+       expected: "1"
+       got     : "1"
+[PASS] S4 monotonicity #b in [1,254]
+       input   : work never increases as target increases
+       expected: true
+       got     : true
+
+========================================================================
+Vector section 5 — ASERT adjustment (spec S10), anchor 2^232
+========================================================================
+[PASS] S5 asert #1
+       input   : dt=150 dh=0 (exactly on schedule)
+       expected: ["0","0","0","0","65536","0000010000000000000000000000000000000000000000000000000000000000"]
+       got     : ["0","0","0","0","65536","0000010000000000000000000000000000000000000000000000000000000000"]
+       trace   : decoded anchor=0000010000000000000000000000000000000000000000000000000000000000 | exponent_num=0 | exponent=0 | integer shift=0 | frac=0 | poly(frac)=0 | factor=65536 | final target=0000010000000000000000000000000000000000000000000000000000000000 | nbits=0x1e010000 | work=16777215
+[PASS] S5 asert #2
+       input   : dt=0 dh=0 (instant block)
+       expected: ["-9830400","-2730","-1","62806","127349","000000f8ba800000000000000000000000000000000000000000000000000000"]
+       got     : ["-9830400","-2730","-1","62806","127349","000000f8ba800000000000000000000000000000000000000000000000000000"]
+       trace   : decoded anchor=0000010000000000000000000000000000000000000000000000000000000000 | exponent_num=-9830400 | exponent=-2730 | integer shift=-1 | frac=62806 | poly(frac)=61813 | factor=127349 | final target=000000f8ba800000000000000000000000000000000000000000000000000000 | nbits=0x1df8ba80 | work=17267691
+[PASS] S5 asert #3
+       input   : dt=3750 dh=0 (one half-life slow (clamped at POW_LIMIT))
+       expected: ["235929600","65536","1","0","65536","0000010000000000000000000000000000000000000000000000000000000000"]
+       got     : ["235929600","65536","1","0","65536","0000010000000000000000000000000000000000000000000000000000000000"]
+       trace   : decoded anchor=0000010000000000000000000000000000000000000000000000000000000000 | exponent_num=235929600 | exponent=65536 | integer shift=1 | frac=0 | poly(frac)=0 | factor=65536 | final target=0000010000000000000000000000000000000000000000000000000000000000 | nbits=0x1e010000 | work=16777215
+[PASS] S5 asert #4
+       input   : dt=-3450 dh=0 (one half-life fast)
+       expected: ["-235929600","-65536","-1","0","65536","0000008000000000000000000000000000000000000000000000000000000000"]
+       got     : ["-235929600","-65536","-1","0","65536","0000008000000000000000000000000000000000000000000000000000000000"]
+       trace   : decoded anchor=0000010000000000000000000000000000000000000000000000000000000000 | exponent_num=-235929600 | exponent=-65536 | integer shift=-1 | frac=0 | poly(frac)=0 | factor=65536 | final target=0000008000000000000000000000000000000000000000000000000000000000 | nbits=0x1d800000 | work=33554431
+[PASS] S5 asert #5
+       input   : dt=15000 dh=99 (100 blocks on schedule)
+       expected: ["0","0","0","0","65536","0000010000000000000000000000000000000000000000000000000000000000"]
+       got     : ["0","0","0","0","65536","0000010000000000000000000000000000000000000000000000000000000000"]
+       trace   : decoded anchor=0000010000000000000000000000000000000000000000000000000000000000 | exponent_num=0 | exponent=0 | integer shift=0 | frac=0 | poly(frac)=0 | factor=65536 | final target=0000010000000000000000000000000000000000000000000000000000000000 | nbits=0x1e010000 | work=16777215
+[PASS] S5 asert #6
+       input   : dt=7500 dh=99 (100 blocks at 2x speed)
+       expected: ["-491520000","-136533","-3","60075","123728","0000003c6a000000000000000000000000000000000000000000000000000000"]
+       got     : ["-491520000","-136533","-3","60075","123728","0000003c6a000000000000000000000000000000000000000000000000000000"]
+       trace   : decoded anchor=0000010000000000000000000000000000000000000000000000000000000000 | exponent_num=-491520000 | exponent=-136533 | integer shift=-3 | frac=60075 | poly(frac)=58192 | factor=123728 | final target=0000003c6a000000000000000000000000000000000000000000000000000000 | nbits=0x1d3c6a00 | work=71092178
+[PASS] S5 asert #7
+       input   : dt=30000 dh=99 (100 blocks at half speed (clamped))
+       expected: ["983040000","273066","4","10922","73568","0000010000000000000000000000000000000000000000000000000000000000"]
+       got     : ["983040000","273066","4","10922","73568","0000010000000000000000000000000000000000000000000000000000000000"]
+       trace   : decoded anchor=0000010000000000000000000000000000000000000000000000000000000000 | exponent_num=983040000 | exponent=273066 | integer shift=4 | frac=10922 | poly(frac)=8032 | factor=73568 | final target=0000010000000000000000000000000000000000000000000000000000000000 | nbits=0x1e010000 | work=16777215
+[PASS] S5 asert #8
+       input   : dt=0 dh=99 (100 blocks in zero time)
+       expected: ["-983040000","-273066","-5","54614","116785","0000000e41880000000000000000000000000000000000000000000000000000"]
+       got     : ["-983040000","-273066","-5","54614","116785","0000000e41880000000000000000000000000000000000000000000000000000"]
+       trace   : decoded anchor=0000010000000000000000000000000000000000000000000000000000000000 | exponent_num=-983040000 | exponent=-273066 | integer shift=-5 | frac=54614 | poly(frac)=51249 | factor=116785 | final target=0000000e41880000000000000000000000000000000000000000000000000000 | nbits=0x1d0e4188 | work=301274753
+
+--- exact-halving vectors, anchor 2^200, POW_LIMIT 2^232 ---
+[PASS] S5 halving #half-life slow
+       input   : dt=3750 dh=0 anchor=2^200
+       expected: ["65536","1","0","0000000000000200000000000000000000000000000000000000000000000000"]
+       got     : ["65536","1","0","0000000000000200000000000000000000000000000000000000000000000000"]
+       trace   : factor=65536 nbits=0x1a020000 (EXACT, no residue)
+[PASS] S5 halving #half-life fast
+       input   : dt=-3450 dh=0 anchor=2^200
+       expected: ["-65536","-1","0","0000000000000080000000000000000000000000000000000000000000000000"]
+       got     : ["-65536","-1","0","0000000000000080000000000000000000000000000000000000000000000000"]
+       trace   : factor=65536 nbits=0x19800000 (EXACT, no residue)
+
+========================================================================
+Vector section 6 — ASERT fractional factor (spec S10 poly)
+========================================================================
+[PASS] S6 poly #f=0
+       input   : f=0
+       expected: "65536"
+       got     : "65536"
+[PASS] S6 poly #f=1
+       input   : f=1
+       expected: "65537"
+       got     : "65537"
+[PASS] S6 poly #f=8192
+       input   : f=8192
+       expected: "71475"
+       got     : "71475"
+[PASS] S6 poly #f=16384
+       input   : f=16384
+       expected: "77938"
+       got     : "77938"
+[PASS] S6 poly #f=32768
+       input   : f=32768
+       expected: "92674"
+       got     : "92674"
+[PASS] S6 poly #f=49152
+       input   : f=49152
+       expected: "110225"
+       got     : "110225"
+[PASS] S6 poly #f=65535
+       input   : f=65535
+       expected: "131071"
+       got     : "131071"
+[PASS] S6 property #monotonic
+       input   : poly non-decreasing over all 65536 inputs
+       expected: true
+       got     : true
+[PASS] S6 property #poly(0)
+       input   : on-schedule adjustment is exactly neutral
+       expected: "0"
+       got     : "0"
+[PASS] S6 margin #sum@65535
+       input   : worst-case pre-shift sum
+       expected: "18446563080438344768"
+       got     : "18446563080438344768"
+       trace   : u64::MAX=18446744073709551615 margin=180993271206847
+[PASS] S6 margin #delta
+       input   : margin to u64::MAX
+       expected: "180993271206847"
+       got     : "180993271206847"
+[PASS] S6 property #u64
+       input   : no intermediate overflows u64 at any input
+       expected: true
+       got     : true
+
+========================================================================
+Vector section 7 — truncating vs flooring division (spec S11.1)
+========================================================================
+[PASS] S7 trunc #n=-65536
+       input   : divide -65536 by 3600 (trunc-normative, floor-for-contrast)
+       expected: ["-18","-19"]
+       got     : ["-18","-19"]
+       trace   : implementation uses the trunc column in the exponent division
+[PASS] S7 trunc #n=-65535
+       input   : divide -65535 by 3600 (trunc-normative, floor-for-contrast)
+       expected: ["-18","-19"]
+       got     : ["-18","-19"]
+       trace   : implementation uses the trunc column in the exponent division
+[PASS] S7 trunc #n=-100000
+       input   : divide -100000 by 3600 (trunc-normative, floor-for-contrast)
+       expected: ["-27","-28"]
+       got     : ["-27","-28"]
+       trace   : implementation uses the trunc column in the exponent division
+[PASS] S7 trunc #n=-3
+       input   : divide -3 by 3600 (trunc-normative, floor-for-contrast)
+       expected: ["0","-1"]
+       got     : ["0","-1"]
+       trace   : implementation uses the trunc column in the exponent division
+[PASS] S7 trunc #n=3
+       input   : divide 3 by 3600 (trunc-normative, floor-for-contrast)
+       expected: ["0","0"]
+       got     : ["0","0"]
+       trace   : implementation uses the trunc column in the exponent division
+[PASS] S7 trunc #n=100000
+       input   : divide 100000 by 3600 (trunc-normative, floor-for-contrast)
+       expected: ["27","27"]
+       got     : ["27","27"]
+       trace   : implementation uses the trunc column in the exponent division
+[PASS] S7 trunc #n=65535
+       input   : divide 65535 by 3600 (trunc-normative, floor-for-contrast)
+       expected: ["18","18"]
+       got     : ["18","18"]
+       trace   : implementation uses the trunc column in the exponent division
+
+========================================================================
+Vector section 8 — median time past (spec S3)
+========================================================================
+[PASS] S8 mtp #1
+       input   : ancestors=[100] (single block)
+       expected: "100"
+       got     : "100"
+[PASS] S8 mtp #2
+       input   : ancestors=[100,200] (even count — lower median)
+       expected: "100"
+       got     : "100"
+[PASS] S8 mtp #3
+       input   : ancestors=[100,200,300] (three blocks)
+       expected: "200"
+       got     : "200"
+[PASS] S8 mtp #4
+       input   : ancestors=[300,100,200] (unsorted input — must sort first)
+       expected: "200"
+       got     : "200"
+[PASS] S8 mtp #5
+       input   : ancestors=[1,2,3,4,5,6,7,8,9,10,11] (full window)
+       expected: "6"
+       got     : "6"
+[PASS] S8 mtp #6
+       input   : ancestors=[1,2,3,4,5,6,7,8,9,10,11,12] (window takes the LAST 11, not the first)
+       expected: "7"
+       got     : "7"
+
+========================================================================
+Vector section 9 — timestamp validation (spec S2)
+========================================================================
+[PASS] S9 setup #mtp
+       input   : ancestors 1800000150..1800001650 step 150
+       expected: "1800000900"
+       got     : "1800000900"
+[PASS] S9 timestamp #1
+       input   : ts=1800000900 now=1800002000 (equal to MTP — strict bound)
+       expected: "TIMESTAMP_TOO_OLD"
+       got     : "TIMESTAMP_TOO_OLD"
+[PASS] S9 timestamp #2
+       input   : ts=1800000901 now=1800002000 (one second above MTP)
+       expected: "VALID"
+       got     : "VALID"
+[PASS] S9 timestamp #3
+       input   : ts=1800000899 now=1800002000 (below MTP)
+       expected: "TIMESTAMP_TOO_OLD"
+       got     : "TIMESTAMP_TOO_OLD"
+[PASS] S9 timestamp #4
+       input   : ts=1800003800 now=1800002000 (exactly at the drift limit — inclusive)
+       expected: "VALID"
+       got     : "VALID"
+[PASS] S9 timestamp #5
+       input   : ts=1800003801 now=1800002000 (one second past — deferred, not invalid)
+       expected: "TOO_FAR_IN_FUTURE"
+       got     : "TOO_FAR_IN_FUTURE"
+[PASS] S9 timestamp #6
+       input   : ts=18446744073709551615 now=1800002000 (maximum u64)
+       expected: "TOO_FAR_IN_FUTURE"
+       got     : "TOO_FAR_IN_FUTURE"
+[PASS] S9 saturation #u64max
+       input   : ts=u64::MAX and now=u64::MAX
+       expected: "VALID"
+       got     : "VALID"
+       trace   : now+MAX_DRIFT saturates at u64::MAX; a wrapping implementation misclassifies
+
+========================================================================
+RESULT: 73 vector checks passed, 0 failed.
+========================================================================

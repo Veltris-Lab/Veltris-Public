@@ -1,0 +1,111 @@
+# --- Rust build output ---
+/target/
+**/*.rs.bk
+fuzz/target/
+
+# --- Fuzzing artifacts (keep fuzz/corpus and fuzz/fuzz_targets — useful) ---
+fuzz/artifacts/**
+!fuzz/artifacts/README.md
+
+# --- Wallets & secrets (NEVER commit private keys) ---
+# Match wallet files by any prefix/suffix, e.g. wallet.json, wallet1.json,
+# beta-wallet.json, my-wallet.json.
+wallet*.json
+*wallet*.json
+*.wallet
+*.key
+*.pem
+
+# --- Local node configuration (operators keep this out of the repo) ---
+# Anchored to the repo root so it ignores an operator's local ./veltris.toml but
+# NOT the committed seed-node config templates under deploy/beta-seed-*/.
+/veltris.toml
+# Keep the seed deployment templates tracked (placeholders only, no secrets).
+!deploy/beta-seed-1/veltris.toml
+!deploy/beta-seed-2/veltris.toml
+!deploy/beta-seed-3/veltris.toml
+
+# --- Generated data directories written by the binaries into the CWD ---
+/devnet/
+/soak/
+/storage-v2-soak/
+/rc-soak/
+/rc-soak-archive-*/
+/net-sim/
+/attack-sim/
+/fuzz-smoke/
+/bench/
+/stress/
+/dist/
+/dist-testnet/
+/dist-beta/
+# Private beta node data + archives (never publish beta chain data / secrets).
+# No trailing slash, so the pattern matches whether or not the path exists yet.
+/beta-data
+/beta-seed1-data
+/beta-seed2-data
+/beta-seed3-data
+/beta-archive
+BETA-SEEDS.toml
+# Real (filled) tester roster + GPU results stay LOCAL — only the *.example.* are committed.
+tester-roster.csv
+deploy/tester-roster.csv
+gpu-validation-*.txt
+gpu-validation-*.csv
+
+# --- Node runtime data (chain, indexes, storage, peers) ---
+chain.json
+chain.json.bak
+index.json
+index.json.bak
+blocks.dat
+blocks.idx
+chainstate.dat
+metadata.json
+peers.json
+.lock
+
+# --- Logs & reports ---
+*.log
+report.json
+timeseries.csv
+events.log
+# Raw validate-deployment.sh output: names this host and its paths. Only the
+# sanitized report under docs/release/ is committed.
+/m13-report.txt
+/m3b-report.txt
+checkpoint.json
+
+# --- OS / editor cruft ---
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+/rc-soak-72h/
+/rc-soak-72h-r2/
+
+# --- Editing backups and merge leftovers (added 2026-12-12, cycle 28) ---
+# A reconciliation staged 25 untracked files that were one `git add -A` away
+# from entering history: compiled binaries, .bak copies and a checkpoints tree.
+# Nothing matching these was tracked when the rules were added, so none of them
+# hides an already-committed file.
+*.bak
+*.orig
+*.rej
+
+# --- Native build artifacts, chiefly from the CUDA kernel work ---
+# NOT *.cu or *.h: cuda/veltrishash.cu and its header are tracked source, and
+# cuda/device_check.cu and cuda/seed_hash_check.cu are source too, left
+# untracked rather than ignored so the decision to commit them stays open.
+*.exe
+*.obj
+*.lib
+*.exp
+*.pdb
+
+# --- Scratch files written beside the source by ad-hoc test runs ---
+*.tmp
+
+# --- Point-in-time source copies kept while optimizing (not history) ---
+/checkpoints/

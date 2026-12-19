@@ -1,0 +1,103 @@
+name: 🧪 Private beta report
+description: Report an issue observed during the invitation-only private beta (NOT a security vulnerability)
+labels: ["beta"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For the **private `beta` network** only. The repository is private during the beta.
+        **Do not report security vulnerabilities here** — use the private process in [SECURITY.md](../blob/main/SECURITY.md).
+        **Never paste `beta-wallet.json`, private keys, or seed phrases.** Remove IPs and user paths from logs (see docs/Beta-Telemetry-Privacy.md).
+  - type: checkboxes
+    attributes:
+      label: Pre-flight
+      options:
+        - label: This is not a security vulnerability (those go to SECURITY.md privately).
+          required: true
+        - label: My node reports network "beta" (chain_id "veltris-beta") — I verified identity before mining.
+          required: true
+        - label: I removed private keys, wallet files, IP addresses, and personal paths from anything I attach.
+          required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      description: See docs/Beta-Triage-Policy.md.
+      options:
+        - beta-crash
+        - sync-failure
+        - mining-failure
+        - gpu-mismatch
+        - wallet-problem
+        - pool-problem
+        - storage-recovery
+        - performance
+        - documentation
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity (your assessment)
+      description: Coordinator will confirm. See docs/Beta-Triage-Policy.md.
+      options:
+        - critical
+        - high
+        - medium
+        - low
+        - informational
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Clear description and impact.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands and order.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. actual
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Build version + commit
+      description: From manifest.json (`version` + `git_commit`) or `node status`.
+      placeholder: "0.1.37 (3c45b39)"
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: OS + CPU/GPU model (voluntary)
+      description: Helps track compatibility. Optional.
+      placeholder: "Windows 11, Ryzen 7, RTX 4070"
+    validations:
+      required: false
+  - type: dropdown
+    id: storage
+    attributes:
+      label: Storage format
+      options:
+        - v1 (default)
+        - v2 (opt-in)
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized log excerpt
+      description: Relevant lines only, with IPs and user paths removed. No wallet files or keys.
+      render: shell
+    validations:
+      required: false

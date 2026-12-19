@@ -1,0 +1,39 @@
+# LEGACY — not the public mining release. This file belongs to the earlier prototype
+# stack or the closed private beta, not to veltris-node and the public testnet.
+# To mine VLTR, see docs/testnet/Mine-VLTR.md.
+# systemd unit for a Veltris testnet node (Linux).
+# Install: copy to /etc/systemd/system/veltris-node.service, then
+#   sudo useradd -r -s /usr/sbin/nologin veltris
+#   sudo mkdir -p /var/lib/veltris && sudo chown veltris /var/lib/veltris
+#   sudo systemctl daemon-reload && sudo systemctl enable --now veltris-node
+#
+# RPC/explorer bind 127.0.0.1; only the P2P port should be firewalled open.
+
+[Unit]
+Description=Veltris testnet node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=veltris
+Group=veltris
+ExecStart=/usr/local/bin/node \
+  --network testnet \
+  --data /var/lib/veltris \
+  --wallet /var/lib/veltris/wallet.json \
+  --port 9700 --rpc-port 9800 --explorer-port 9801 \
+  --headless \
+  --seeds seed1.testnet.example:9700,seed2.testnet.example:9700 \
+  --log-level info
+Restart=on-failure
+RestartSec=5
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/veltris
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

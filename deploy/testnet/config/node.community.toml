@@ -1,0 +1,50 @@
+# Veltris community node — veltris-private-testnet-1
+#
+# What somebody joining the network runs. It follows the chain, relays
+# transactions, and does not mine.
+#
+# `data_dir` is rewritten by install-node.ps1 / install-node.sh.
+
+network = "veltris-private-testnet-1"
+data_dir = "REPLACED_AT_INSTALL"
+# At least two, from different operators. A node with one peer is trusting that
+# peer for its entire view of the chain, and no amount of software fixes that —
+# only the configuration can.
+peers = []
+relay_peers = []
+seeds = []
+log_level = "info"
+
+[services]
+p2p_enabled = true
+p2p_port = 28444
+relay_enabled = true
+relay_port = 28445
+# Loopback works: a node behind NAT can still pull from peers, because
+# propagation is pull-based. Set 0.0.0.0 (and open the ports) if you want to
+# serve others as well as follow them — the network is better for it.
+bind_address = "127.0.0.1"
+explorer_enabled = true
+observe_enabled = true
+observe_port = 28446
+observe_bind = "127.0.0.1"
+
+[mining]
+enabled = false
+payout_address = ""
+max_hashes_per_round = 200000
+coinbase_tag = "veltris-node/1"
+
+[hardening]
+enabled = true
+max_connections = 128
+max_connections_per_ip = 8
+accept_burst = 64
+accepts_per_sec = 32
+request_burst = 240
+requests_per_sec = 60
+idle_timeout_secs = 300
+handshake_timeout_secs = 30
+ban_threshold = 100
+ban_duration_secs = 600
+max_tracked_peers = 1024

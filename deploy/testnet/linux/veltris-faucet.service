@@ -1,0 +1,120 @@
+# Veltris faucet -- systemd unit for veltris-private-testnet-1.
+#
+# ============================================================================
+#  VALIDATED on Debian 13 / systemd 257 in M3B (F-B3-11) -- see
+#  docs/release/M3B-Linux-Validation-Report.md. Rendered under a scratch name with every sandbox directive as shipped:
+#  it loaded, served /health, and stopped cleanly on SIGINT.
+# ============================================================================
+#
+# The faucet is a node with a hot key. Everything in veltris-node.service
+# applies, plus one thing that does not: this unit's data directory holds a
+# private key that pays strangers, so its permissions are the deployment.
+#
+# Install:
+#   sudo useradd --system --home /var/lib/veltris-faucet --shell /usr/sbin/nologin veltris-faucet
+#   sudo install -d -o veltris-faucet -g veltris-faucet -m 0700 /var/lib/veltris-faucet
+#   sudo -u veltris-faucet veltris-node   init --dir /var/lib/veltris-faucet \
+#        --wallet-encryption none|passphrase
+#   # passphrase only: store the node wallet's passphrase as an encrypted
+#   # credential (host key), which the directive below imports at start:
+#   #   sudo install -d -m 0700 /etc/credstore.encrypted
+#   #   systemd-ask-password -n "Wallet passphrase:" | sudo systemd-creds encrypt \
+#   #        --with-key=host --name=veltris-wallet-passphrase \
+#   #        - /etc/credstore.encrypted/veltris-wallet-passphrase
+#   # Both shipped units (node and faucet) import this same credential name.
+#   # On a host that runs both with encrypted wallets from the same credential
+#   # store, the one stored value is what each wallet is unlocked with, so it
+#   # must open both wallets. Co-location itself is allowed.
+#   # edit node.toml: at least one peer, relay_enabled = true
+#   sudo -u veltris-faucet veltris-faucet init --dir /var/lib/veltris-faucet
+#   # write 64 hex characters to /var/lib/veltris-faucet/faucet.key
+#   sudo chown veltris-faucet:veltris-faucet /var/lib/veltris-faucet/faucet.key
+#   sudo chmod 0600 /var/lib/veltris-faucet/faucet.key
+#   sudo -u veltris-faucet veltris-faucet check --dir /var/lib/veltris-faucet
+#   sudo systemctl enable --now veltris-faucet
+#
+# The key file is read at startup and nowhere else. There is no compiled-in
+# fallback and no environment variable -- deliberately, so that a key cannot
+# arrive by accident.
+
+[Unit]
+Description=Veltris faucet (veltris-private-testnet-1)
+Documentation=https://github.com/Veltris-Lab/Veltris-Public/blob/main/docs/testnet/Faucet-Operations.md
+After=network-online.target
+Wants=network-online.target
+# A faucet that will not start is usually a faucet whose ledger is corrupt or
+# whose key is missing, and both are terminal by design -- restarting cannot fix
+# either. A tight limit turns a restart loop into a visible failed unit.
+# In [Unit], where systemd reads them (F-A6-1).
+StartLimitBurst=5
+StartLimitIntervalSec=300
+
+[Service]
+Type=simple
+User=veltris-faucet
+Group=veltris-faucet
+ExecStart=/usr/local/bin/veltris-faucet serve --dir /var/lib/veltris-faucet
+WorkingDirectory=/var/lib/veltris-faucet
+
+# The node wallet's passphrase, for a wallet with `[wallet] encryption =
+# "passphrase"` (M-13) -- the faucet runs a node, so its wallet follows the
+# same rules. This imports a credential of this name from systemd's credential
+# stores (/etc/credstore, /etc/credstore.encrypted, ...) into
+# $CREDENTIALS_DIRECTORY, readable only by this unit; the passphrase is never
+# on the command line, in the environment, or in node.toml. Importing is not
+# encryption: whether it is encrypted at rest depends on how it was stored
+# (store it encrypted, as above). TPM2-sealed credentials are not a validated
+# path with this unit (PrivateDevices=true), and no TPM access is granted.
+# A missing credential is not an error to systemd, so a plaintext wallet needs
+# nothing here; the faucet itself refuses to start an encrypted wallet without
+# it (and is never prompted), and refuses a credential supplied for a plaintext
+# wallet. This is the node wallet only: faucet.key is a separate key file and
+# is unaffected (OPEN-8).
+ImportCredential=veltris-wallet-passphrase
+
+KillSignal=SIGINT
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=10
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RemoveIPC=true
+ReadWritePaths=/var/lib/veltris-faucet
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# 0077 so the ledger and anything else the faucet writes is unreadable to other
+# accounts by default. The key file itself should be 0400 and owned by this
+# user; this only covers what the process creates.
+UMask=0077
+
+LimitNOFILE=8192
+MemoryMax=2G
+TasksMax=256
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=veltris-faucet
+
+[Install]
+WantedBy=multi-user.target

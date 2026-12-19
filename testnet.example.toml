@@ -1,0 +1,63 @@
+# LEGACY — not the public mining release. This file belongs to the earlier prototype
+# stack or the closed private beta, not to veltris-node and the public testnet.
+# To mine VLTR, see docs/testnet/Mine-VLTR.md.
+# Veltris (VLTR) — public testnet node configuration (EXAMPLE)
+#
+# Copy this to `testnet.toml`, edit the values, and start a node with:
+#   node --config testnet.toml
+#
+# CLI flags override any value set here. Unknown keys are REJECTED, so a private
+# key can never live in this file — the wallet is referenced by path only.
+#
+# SECURITY: never put a private key or seed phrase in this file or share it.
+# Back up your wallet.json separately and keep it secret.
+
+# --- network ---
+# testnet is a public, resettable network. mainnet is NOT launchable in this
+# build.
+network = "testnet"
+
+# --- data + wallet ---
+# The data directory is locked to one network's genesis. Do NOT point a testnet
+# node at a devnet data directory (the node will refuse to start).
+data_dir = "testnet-data"
+wallet_path = "testnet-wallet.json"
+
+# --- ports (testnet defaults) ---
+# p2p is the peer port to open in your firewall/router for inbound peers.
+# rpc + explorer are local HTTP APIs and bind to 127.0.0.1 only.
+p2p_port = 9433
+rpc_port = 8745
+explorer_port = 8750
+
+# --- seed / peer bootstrap ---
+# Seeds are contacted on startup to discover the network. Replace the
+# placeholders with real testnet seed addresses before joining. Seed failures do
+# not prevent startup.
+seeds = [
+  # "seed1.testnet.veltris.example:9433",
+  # "seed2.testnet.veltris.example:9433",
+]
+# Additional persistent peers (kept in peers.json). Optional.
+peers = []
+
+# --- mempool policy (anti-spam) ---
+max_mempool_txs = 10000
+max_mempool_per_address = 100
+# Minimum relay fee in VLTR (decimal, up to 8 places).
+min_relay_fee = "0.000001"
+
+# --- peer misbehavior / ban policy ---
+ban_threshold = 100
+ban_duration_seconds = 3600
+
+# --- logging ---
+# log_level: error | warn | info | debug   (default: info, concise console)
+log_level = "info"
+# log_file: optional path; the file is size-capped and rotated to <file>.1.
+# log_file = "veltris-testnet.log"
+
+# --- mining ---
+# No auto-mining by default. To mine on this node, set mine_interval (seconds)
+# or run the external `miner` / `gpu-miner` against this node's RPC instead.
+# mine_interval = 15

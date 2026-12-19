@@ -1,0 +1,142 @@
+name: testnet release bundles
+
+# Builds the reproducible testnet binaries and bundles on Windows and Linux, and
+# uploads them as workflow artifacts for review. It never creates or publishes a
+# GitHub Release: attaching reviewed artifacts to a release is a separate, human
+# step (docs/release/Testnet-Release-Process.md).
+#
+# Run it manually from a clean, tagged commit for a release; the bundle manifest
+# records the commit and whether the tree was clean. It also runs on pull
+# requests that touch the release or deployment files, so the Linux bundle and
+# the Linux install path are exercised on a real systemd host before a merge.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "scripts/build-release.*"
+      - "scripts/package-testnet.*"
+      - "src/econ_node/**"
+      - ".github/workflows/testnet-release.yml"
+
+permissions:
+  contents: read
+
+env:
+  # Release binaries are CPU-only: no NVIDIA dependency, and the same bytes no
+  # matter which builder happens to have a CUDA toolkit installed.
+  VELTRIS_DISABLE_CUDA: "1"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bundle:
+    name: bundle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported runner, not ubuntu-latest: a binary built
+          # against a newer glibc will not start on the Debian 12 / Ubuntu 22.04
+          # hosts the quick start promises. The smoke test checks the result.
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+          - os: windows-latest
+            platform: windows-x86_64
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml pins the exact compiler; rustup installs it on the
+      # first cargo invocation.
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: build (Linux)
+        if: runner.os == 'Linux'
+        run: bash ./scripts/build-release.sh
+      - name: bundle (Linux)
+        if: runner.os == 'Linux'
+        run: bash ./scripts/package-testnet.sh --out-dir out/linux
+
+      # The bundle as a user unpacks it, on a real Linux host with systemd: the
+      # scripts parse, the binary runs, and the installer, the service unit and
+      # verify-deployment.sh work end to end. While the public-testnet launch
+      # lock holds, `init --network veltris-public-testnet-1` must be refused and
+      # leave nothing behind, and the private testnet is installed instead so the
+      # install path is still exercised. Once a build lifts the lock, the same
+      # step installs seed-1.toml for the public testnet.
+      - name: Linux install smoke test
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          cd "$(ls -d out/linux/veltris-testnet-*-linux-x86_64)"
+          find . -name '*.sh' -print0 | xargs -0 -n1 bash -n
+          ./veltris-node version
+
+          # Debian 12 ships glibc 2.36 and Ubuntu 22.04 glibc 2.35.
+          for b in veltris-node veltris-ops; do
+            [ -f "$b" ] || continue
+            need="$(objdump -T "$b" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n1)"
+            echo "$b requires glibc $need"
+            if [ "$(printf '%s\n2.35\n' "$need" | sort -V | tail -n1)" != "2.35" ]; then
+              echo "::error::$b requires glibc $need, newer than 2.35"; exit 1
+            fi
+          done
+
+          probe="$RUNNER_TEMP/probe"
+          if out="$(./veltris-node init --dir "$probe" --network veltris-public-testnet-1 --wallet-encryption none 2>&1)"; then
+            echo "public testnet is available in this build: installing seed-1.toml"
+            sudo ./deploy/testnet/linux/install-node.sh --binary ./veltris-node --wallet-encryption none \
+                 --network veltris-public-testnet-1 --config ./deploy/public-testnet/seed-1.toml
+            sudo apt-get install -y -qq nftables >/dev/null
+            sudo ./deploy/testnet/linux/firewall-node.sh allow --network veltris-public-testnet-1   # preview only
+          else
+            echo "$out"
+            grep -q "cannot be run yet" <<<"$out" || { echo "::error::unexpected init failure"; exit 1; }
+            if [ -e "$probe/node.toml" ] || [ -e "$probe/wallet.vwlt" ]; then
+              echo "::error::a refused init left files behind"; exit 1
+            fi
+            echo "public testnet locked, as expected before launch: installing the private testnet"
+            sudo ./deploy/testnet/linux/install-node.sh --binary ./veltris-node --wallet-encryption none
+          fi
+
+          sudo install -m 0644 deploy/testnet/linux/veltris-node.service /etc/systemd/system/
+          sudo systemctl daemon-reload
+          sudo systemctl start veltris-node
+          sleep 20
+          sudo systemctl --no-pager status veltris-node
+          sudo ./deploy/testnet/linux/verify-deployment.sh --dir /var/lib/veltris --min-free-gb 1
+          sudo systemctl stop veltris-node
+          sudo journalctl -u veltris-node --no-pager | tail -n 40
+
+      - name: build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/build-release.ps1
+      - name: bundle (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-testnet.ps1 -OutDir "out/veltris-testnet-${{ matrix.platform }}"
+
+      # The Linux packager writes its own reproducible archive, checksum and
+      # release manifest (SHA256SUMS.txt); the Windows bundle is zipped here.
+      - name: archive and checksum (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd out
+          name="veltris-testnet-${{ matrix.platform }}"
+          (cd "$name" && sha256sum -c --quiet SHA256SUMS.txt)
+          7z a -tzip "$name.zip" "$name" >/dev/null
+          sha256sum "$name.zip" >"$name.zip.sha256"
+          cat ./*.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veltris-testnet-${{ matrix.platform }}
+          path: |
+            out/*.zip
+            out/*.sha256
+            out/linux/*.tar.gz
+            out/linux/*.sha256
+            out/linux/SHA256SUMS.txt*
+          if-no-files-found: error

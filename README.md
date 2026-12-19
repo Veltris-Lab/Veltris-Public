@@ -1,0 +1,269 @@
+<h1 align="center">Veltris (VLTR)</h1>
+
+<p align="center">
+  <b>A proof-of-work cryptocurrency built from scratch in Rust.</b><br>
+  <i>No premine, no privileged keys, every coin mined.</i>
+</p>
+
+<p align="center">
+  <img alt="status: pre-release" src="https://img.shields.io/badge/status-pre--release-orange">
+  <img alt="public testnet: not running" src="https://img.shields.io/badge/public%20testnet-not%20running-lightgrey">
+  <img alt="mainnet: not launched" src="https://img.shields.io/badge/mainnet-not%20launched-lightgrey">
+  <img alt="external audit: none" src="https://img.shields.io/badge/external%20audit-none-lightgrey">
+  <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green">
+</p>
+
+> ⚠️ **Read this first.** Veltris is **experimental, pre-release software**.
+>
+> - **The public testnet, `veltris-public-testnet-1`, is not running.** No
+>   genesis or seed list for it is published in this repository, so the node
+>   refuses that network until they are. A fuller record of its operational history will be published separately.
+> - **There is no mainnet**, and running the public testnet is not a claim that
+>   the mainnet criteria are met ([Mainnet-Criteria](docs/Mainnet-Criteria.md)).
+> - **Testnet VLTR is test currency.** It does not carry over to any future
+>   mainnet, and a test network can be reset. Do not buy, sell, or trade it.
+> - **There has been no independent external security audit.** Reviews so far
+>   are the project's own ([SECURITY-AUDIT.md](SECURITY-AUDIT.md)).
+>
+> See [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md).
+
+---
+
+## Volunteer security review — open now
+
+**This repository is source published for independent review, not a release.**
+Experienced reviewers are invited to examine four areas:
+
+- **Consensus and chain selection** — block and header validation, difficulty, reorganisation, fork choice
+- **Persistent storage and recovery** — on-disk formats, atomicity, crash and power-loss behaviour, repair
+- **Cryptography, proof-of-work and wallet protection** — the custom PoW, signing and sighash, key handling, wallet encryption at rest
+- **Peer-to-peer networking and protocol handling** — framing, parsing, resource limits, peer and message handling
+
+Start with the **[reviewer onboarding package](docs/review/Reviewer-Onboarding.md)**
+and the **[community review programme](docs/review/Community-Review-Program.md)**:
+they set out the review tracks, how to record scope and findings, the severity
+method adopted before any finding was received, and the conflict-of-interest
+declaration.
+
+**Report anything security-relevant privately** through this repository's
+private vulnerability reporting — see **[SECURITY.md](SECURITY.md)**. Please do
+not open a public issue for a security problem.
+
+**Nothing is offered in exchange.** No payment, no bug bounty, no tokens, no
+allocation, and no promise of any. Reviewers are credited by name if they wish.
+
+How this snapshot was produced, what the screens do and do not prove, and the
+open test failures: **[PUBLICATION.md](PUBLICATION.md)**.
+
+---
+## Start here
+
+| | |
+|---|---|
+| **[Mine VLTR](docs/testnet/Mine-VLTR.md)** | get and verify Veltris, create an encrypted wallet, mine, check your balance, send |
+| **[Run a node](docs/testnet/Node-Operator-Guide.md)** | configuration, logging, upgrades; as a service: [Deployment-Guide](docs/testnet/Deployment-Guide.md) |
+| **[Keep your wallet safe](docs/testnet/Mine-VLTR.md#5-back-up-the-wallet)** | back up `wallet.vwlt`; never share it or the passphrase |
+| **[Verify a release](#verifying-a-release)** | check the signature and checksums before you run anything |
+| **[Build from source](#build-from-source)** | the same binaries, from this source tree |
+| **[Report a security problem](SECURITY.md)** | privately — never in a public issue |
+
+## What is Veltris?
+
+Veltris is a from-scratch proof-of-work cryptocurrency written in Rust. Its
+native coin is **VLTR**. The chain, the peer-to-peer protocols, the UTXO
+transaction model, storage, the wallet, and the proof-of-work function —
+**VeltrisHash**, a memory-hard, integer-only hash — are implemented directly in
+this repository, not forked from another chain.
+
+| | |
+|---|---|
+| **Coin** | VLTR · 1 VLTR = 100,000,000 stardust |
+| **Maximum supply** | **40,000,000 VLTR**, all of it mined. 100 VLTR per block, halving every 210,000 blocks; the block subsidy ends after height 940,000, when issuance reaches the cap exactly. Fees continue |
+| **Consensus** | Proof of work (VeltrisHash) with ASERT difficulty adjustment, 150-second target — [Economic-Consensus-v1](docs/consensus/Economic-Consensus-v1.md) |
+| **Premine** | **None.** The public testnet and mainnet genesis blocks mint nothing |
+| **Founder / developer allocation** | **None.** No founder reward, no developer fee, no faucet allocation, no privileged key, no admin key |
+| **License** | MIT |
+
+## Principles
+
+These are architectural requirements, not aspirations:
+
+- **Fair launch.** No premine, no founder or developer allocation, no
+  developer fee, and no conversion or airdrop of test coins to mainnet. See
+  [Fair-Launch-Policy](docs/Fair-Launch-Policy.md).
+- **No backdoors.** The code contains no privileged key, account or server with
+  power over balances, consensus or the chain. Consensus changes follow the
+  public process in [GOVERNANCE.md](GOVERNANCE.md).
+- **Community-operated infrastructure.** Seed nodes, explorers and pools are run
+  by independent operators. The project itself funds **no recurring
+  infrastructure** — no servers, domains or paid services — and runs no
+  permanent service that the network depends on.
+- **Open source, community owned.** Everything needed to build, verify and run
+  Veltris is in this repository.
+- **Honest status.** Limitations are written down. Nothing here is represented
+  as audited, production-ready or mainnet-ready.
+
+## Current status
+
+Pre-release. The public testnet is not running, and there is no mainnet.
+
+**What exists and has been exercised:**
+
+- **A node** (`veltris-node`) that synchronizes, relays transactions and blocks,
+  mines on the CPU (one core), and holds a wallet. It publishes its own
+  transactions and blocks over the connections it opens, which is what a node
+  behind NAT needs; this is tested locally, **not yet across real NAT routers**.
+- **A wallet inside the node**, **encrypted at rest** with a passphrase when you
+  choose it: `veltris-node address` prints the payout address, `veltris-node
+  status` the balance, `veltris-node send` pays — the last two answered by the
+  running node. No separate wallet application, no HD derivation.
+- **The public testnet profile** — fair-launch genesis rules, real difficulty —
+  waiting for its genesis ceremony and its seed operators.
+- **Deployment** as a service with install, upgrade and rollback scripts,
+  validated on **Debian 13**
+  ([M3B report](docs/release/M3B-Linux-Validation-Report.md)).
+- **Privacy-safe, reproducible release builds** with a checksum manifest and
+  minisign signing tooling ([Reproducible-Builds](docs/release/Reproducible-Builds.md),
+  [Release-Authentication](docs/release/Release-Authentication.md)).
+- **A faucet** (`veltris-faucet`) and **operator tooling** (`veltris-ops`).
+
+**What does not exist yet, or has not been shown:**
+
+- The public testnet's genesis, its seed nodes, and a published seed list.
+- Validation across separate hosts, real NAT routers and the open internet.
+- A published release, or the release-signing key.
+- GPU or pool mining for `veltris-node` — see [Mining](#mining).
+- Windows and macOS releases.
+- An independent external security audit.
+- Anything about mainnet.
+
+---
+
+## Mining
+
+`veltris-node` mines on the CPU, one core, when started with `--mine` — **the
+only mining path for this release.** [Mine VLTR](docs/testnet/Mine-VLTR.md)
+walks through it.
+
+The repository also contains a CUDA implementation of VeltrisHash and external
+`miner`, `gpu-miner` and `pool` programs. **Those belong to the earlier
+prototype stack** ([below](#the-earlier-prototype-stack)) and speak an API that
+`veltris-node` does not serve: there is no GPU or pool mining for the public
+testnet.
+
+---
+
+## Build from source
+
+Needs [Rust via rustup](https://rustup.rs). The compiler version is pinned in
+[`rust-toolchain.toml`](rust-toolchain.toml) and installed automatically on the
+first build; dependencies are pinned by the committed `Cargo.lock`.
+
+```bash
+./scripts/build-release.sh
+```
+
+It builds `veltris-node`, `veltris-ops` and `veltris-faucet` into
+`target/release/`, writes `SHA256SUMS.txt`, and refuses the result if a binary
+contains a path or name of the building machine. `scripts/package-testnet.sh`
+then assembles the Linux release bundle from those binaries. No git history is
+needed: a build records a fingerprint of the source it came from
+(`scripts/source-identity.sh`), and packaging refuses binaries built from other
+source. What the reproducibility claim does and does not cover:
+[Reproducible-Builds](docs/release/Reproducible-Builds.md).
+
+Running the tests:
+
+```bash
+cargo test --locked
+```
+
+## Verifying a release
+
+No release has been published yet. A release is an archive, its checksum
+manifest `SHA256SUMS.txt`, and a minisign signature `SHA256SUMS.txt.minisig`
+over the manifest. Verify both before running anything:
+
+```bash
+minisign -V -P <published public key> -m SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt
+```
+
+A checksum alone proves the download is intact, not who produced it. A release
+carrying `SHA256SUMS.txt.UNSIGNED` is not authenticated. **No signing key has
+been created yet.** You can also rebuild from source and compare checksums
+([Reproducible-Builds](docs/release/Reproducible-Builds.md) §6). Full
+procedure: [Release-Authentication](docs/release/Release-Authentication.md).
+
+## Run a node
+
+[Mine VLTR](docs/testnet/Mine-VLTR.md) is the short path. The rest:
+
+- [Public-Testnet-Guide](docs/testnet/Public-Testnet-Guide.md) — what the network is and is not
+- [Node-Operator-Guide](docs/testnet/Node-Operator-Guide.md) — install, run, maintain
+- [Deployment-Guide](docs/testnet/Deployment-Guide.md) — run it as a service; upgrade and roll back
+- [CLI-Reference](docs/testnet/CLI-Reference.md) — every command, generated from `--help`
+- [Troubleshooting](docs/testnet/Troubleshooting.md) · [Runbooks](docs/testnet/Runbooks.md)
+- [Static-Bootstrap-Policy](docs/testnet/Static-Bootstrap-Policy.md) — how community-run seeds are listed and replaced
+
+---
+
+## The earlier prototype stack
+
+The repository still contains the project's earlier prototype: the `veltris`
+launcher, `node`, `miner`, `gpu-miner`, `pool`, `faucet`, `wallet_gen`,
+`devnet` and several simulation harnesses. It runs **different, incompatible
+networks** (`devnet`, an invitation-only `beta`, and a SHA-256 `testnet`),
+reached a private beta release candidate (`v0.1.37-beta-rc3`, a tag in the
+private development history), and is kept for
+research and test harnesses. Its append-only Storage v2 engine passed a 72-hour
+certification soak
+([report](docs/release/Storage-v2-72h-Certification-2026-09-22.md)); that
+certification is of the prototype's storage, not of `veltris-node`. **It is not the network being prepared for public
+testing.** Most pages directly under `docs/` (outside `docs/testnet/`,
+`docs/release/` and `docs/consensus/`) describe that stack; the
+[documentation index](docs/README.md) says which is which.
+
+## Repository layout
+
+```
+src/            library crate and binaries (econ_node*, econ_ops*, econ_faucet*: the current stack)
+docs/testnet/   operator documentation for the current node
+docs/release/   release, build, reproducibility, and phase records
+docs/consensus/ consensus specification and implementation status
+deploy/testnet/ service, install, upgrade and firewall files (Linux and Windows)
+scripts/        release build, privacy check, documentation check, public snapshot
+tests/, fuzz/   integration tests and fuzzing
+```
+
+## Documentation
+
+Start at the **[documentation index](docs/README.md)**.
+
+**About commit hashes and tags in the documents.** The public source is a clean
+snapshot of the project, published without its development history. Historical
+records cite commits and tags (`aeb6204`, `v0.1.37-beta-rc1`, …) from that
+private history; they identify what was tested at the time and are **not
+expected to exist** in a public clone.
+
+## Contributing
+
+Contributions are welcome — code, documentation, testing, and operating nodes.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[Code of Conduct](CODE_OF_CONDUCT.md). Consensus, proof of work, supply,
+serialization, wallet format and the P2P protocols change only through
+[GOVERNANCE.md](GOVERNANCE.md).
+
+## Security
+
+**Do not report vulnerabilities in public issues.** [SECURITY.md](SECURITY.md)
+describes the private reporting path — including, honestly, its current state.
+Never share or commit a wallet file or private key.
+
+## Support
+
+See [SUPPORT.md](SUPPORT.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -1,0 +1,56 @@
+# LEGACY — not the public mining release. This file belongs to the earlier prototype
+# stack or the closed private beta, not to veltris-node and the public testnet.
+# To mine VLTR, see docs/testnet/Mine-VLTR.md.
+# Veltris (VLTR) — public testnet SEED node #2 (EXAMPLE)
+#
+# Second of three geographically separated seeds. Deploy on a different host in
+# a different region from seed 1. See seed-1.example.toml for the full notes.
+#
+# Copy to `seed-2.toml`, edit for your host, and start with:
+#   node --config seed-2.toml
+#
+# Unknown keys are REJECTED — never put a private key here.
+
+# --- network ---
+network = "testnet"
+
+# --- data + wallet ---
+data_dir = "seed2-data"
+wallet_path = "seed2-wallet.json"
+
+# --- ports (distinct from seed 1 so both can run on one host for testing) ---
+# FIREWALL: open the P2P port (TCP) inbound; keep RPC + explorer local only.
+p2p_port = 9435
+rpc_port = 8746
+explorer_port = 8751
+
+# --- seed / peer bootstrap ---
+# Bootstraps from seeds 1 and 3.
+seeds = [
+  # "seed1.testnet.veltris.example:9433",
+  # "seed3.testnet.veltris.example:9437",
+]
+peers = []
+
+# --- mempool policy (anti-spam) ---
+max_mempool_txs = 10000
+max_mempool_per_address = 100
+min_relay_fee = "0.000001"
+
+# --- peer misbehavior / ban policy ---
+ban_threshold = 100
+ban_duration_seconds = 3600
+
+# --- logging ---
+log_level = "info"
+log_file = "seed2.log"
+
+# --- mining ---
+# AUTO-MINING DISABLED (seeds do not mine).
+
+# ---------------------------------------------------------------------------
+# SYSTEM REQUIREMENTS (seed node)
+#   OS: Windows 10/11 x86-64  |  CPU: 2+ cores  |  RAM: 2 GB min / 4 GB rec
+#   Disk: 10 GB SSD  |  Network: public static IP/DNS, inbound P2P reachable
+#   Uptime: 24/7, auto-restart on reboot.  Region: separate from seeds 1 & 3.
+# ---------------------------------------------------------------------------

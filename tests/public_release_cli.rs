@@ -1,0 +1,361 @@
+//! The public mining release, Batch A, through the real `veltris-node` binary
+//! with synthetic passphrases only: `status` and `address` while the node
+//! runs (answered by the node, no passphrase read), the same commands on a
+//! stopped node, and the public testnet refused until its genesis ceremony.
+// The encrypted-wallet helpers serve only the Unix tests (OPEN-6).
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const NODE: &str = env!("CARGO_BIN_EXE_veltris-node");
+const SECRET: &str = "synthetic-public-release-passphrase";
+const PUBLIC: &str = "veltris-public-testnet-1";
+
+fn scratch(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir =
+        std::env::temp_dir().join(format!("vltr_pubrel_{tag}_{}_{nanos}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn d(p: &Path) -> &str {
+    p.to_str().unwrap()
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+/// Run with stdin closed, or with `input` piped; never with a credential.
+fn run(args: &[&str], input: Option<&[u8]>) -> Output {
+    let mut c = Command::new(NODE);
+    c.args(args).env_remove("CREDENTIALS_DIRECTORY");
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    match input {
+        None => {
+            c.stdin(Stdio::null());
+            c.output().expect("run veltris-node")
+        }
+        Some(bytes) => {
+            c.stdin(Stdio::piped());
+            let mut child = c.spawn().expect("spawn veltris-node");
+            let _ = child.stdin.take().unwrap().write_all(bytes);
+            child.wait_with_output().expect("wait veltris-node")
+        }
+    }
+}
+
+fn secret() -> Vec<u8> {
+    format!("{SECRET}\n").into_bytes()
+}
+
+/// A spare loopback port: bound, read, released.
+fn spare_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A new encrypted private-testnet directory on spare ports, and its address.
+fn encrypted(tag: &str) -> (PathBuf, String) {
+    let dir = scratch(tag).join("node");
+    let o = run(
+        &[
+            "init",
+            "--dir",
+            d(&dir),
+            "--wallet-encryption",
+            "passphrase",
+            "--passphrase-fd",
+            "0",
+        ],
+        Some(&secret()),
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let address = text(&o)
+        .lines()
+        .find_map(|l| l.strip_prefix("payout address "))
+        .map(|a| a.trim().to_string())
+        .expect("init prints the address");
+    let path = dir.join("node.toml");
+    let toml = std::fs::read_to_string(&path).unwrap();
+    let toml = toml
+        .replace("p2p_port = 28444", &format!("p2p_port = {}", spare_port()))
+        .replace(
+            "relay_port = 28445",
+            &format!("relay_port = {}", spare_port()),
+        )
+        .replace(
+            "observe_port = 28446",
+            &format!("observe_port = {}", spare_port()),
+        );
+    std::fs::write(&path, toml).unwrap();
+    (dir, address)
+}
+
+/// Start a mining node on `dir`, its passphrase on stdin.
+fn start_mining(dir: &Path) -> Child {
+    let mut child = Command::new(NODE)
+        .args(["start", "--dir", d(dir), "--mine", "--passphrase-fd", "0"])
+        .env_remove("CREDENTIALS_DIRECTORY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start veltris-node");
+    child.stdin.take().unwrap().write_all(&secret()).unwrap();
+    child
+}
+
+fn field(output: &str, name: &str) -> Option<String> {
+    output
+        .lines()
+        .find_map(|l| l.strip_prefix(name))
+        .map(|v| v.trim().to_string())
+}
+
+#[test]
+#[cfg(unix)] // a passphrase source: none on Windows yet (OPEN-6)
+fn status_and_address_are_answered_by_the_running_node_without_a_passphrase() {
+    let (dir, address) = encrypted("running");
+
+    // Stopped: the passphrase opens it, as before.
+    let o = run(
+        &["status", "--dir", d(&dir), "--passphrase-fd", "0"],
+        Some(&secret()),
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(field(&text(&o), "height").as_deref(), Some("0"));
+    assert!(text(&o).contains("wallet     0 confirmed / 0 available (stardust)"));
+    // Stopped, with no passphrase source: refused, nothing opened.
+    let o = run(&["status", "--dir", d(&dir)], None);
+    assert!(!o.status.success(), "{}", text(&o));
+
+    let mut node = start_mining(&dir);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let answer = loop {
+        let o = run(&["status", "--dir", d(&dir)], None);
+        let t = text(&o);
+        if o.status.success()
+            && field(&t, "height")
+                .and_then(|h| h.parse::<u64>().ok())
+                .is_some_and(|h| h >= 2)
+        {
+            break t;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no answer from the running node: {t}"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    // The balance of an encrypted wallet, while it runs, with no passphrase.
+    let wallet = field(&answer, "wallet").expect("a wallet line");
+    let confirmed: u64 = wallet.split_whitespace().next().unwrap().parse().unwrap();
+    assert!(confirmed >= 2 * 100 * 100_000_000, "{answer}");
+    assert_eq!(
+        field(&answer, "network").as_deref(),
+        Some("veltris-private-testnet-1")
+    );
+
+    let o = run(&["address", "--dir", d(&dir)], None);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), address);
+    // A passphrase source given anyway is not read, and says so.
+    let o = run(
+        &["address", "--dir", d(&dir), "--passphrase-fd", "0"],
+        Some(&secret()),
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("the passphrase was not read"),
+        "{}",
+        text(&o)
+    );
+
+    for t in [&answer, &text(&o)] {
+        assert!(!t.contains(SECRET), "the passphrase leaked");
+        assert!(!t.contains("Restore wallet.vwlt"), "{t}");
+    }
+    // Every query cleaned up after itself.
+    let left = std::fs::read_dir(dir.join("query")).unwrap().count();
+    assert_eq!(left, 0, "query files left behind");
+
+    let _ = node.kill();
+    let _ = node.wait();
+
+    // Stopped again: the ordinary path, which needs the passphrase.
+    let o = run(
+        &["address", "--dir", d(&dir), "--passphrase-fd", "0"],
+        Some(&secret()),
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), address);
+}
+
+/// PRESERVED AS THE HISTORICAL RECORD OF THE PRE-RESTORATION STATE.
+///
+/// Every assertion here was true and is now false, because Decision 1 restored
+/// the five historically launched public-testnet constants -- including
+/// `LAUNCH_LOCKED = false`. This test is what "the public testnet is not
+/// available in this build" looked like when encoded as behaviour:
+///
+///   * `init --network veltris-public-testnet-1` had to FAIL and create
+///     nothing, naming "genesis ceremony";
+///   * `genesis --network veltris-public-testnet-1` had to fail the same way;
+///   * and the build's DEFAULT network had to remain the private testnet.
+///
+/// It is kept verbatim rather than edited, because its text is the evidence of
+/// what the build used to refuse. Rewriting it in place would erase the record
+/// that the behaviour changed, and would leave no way to see that the change
+/// was the intended effect of a restoration rather than a regression.
+///
+/// `the_public_testnet_is_available_and_is_now_the_default` below asserts the
+/// state that replaced it, and `the_mainnet_is_still_refused_until_its_own_
+/// ceremony` asserts the part that did NOT change -- which is the part that
+/// matters, since the restoration must not have opened the mainnet too.
+#[test]
+#[ignore = "pre-Decision-1 record; superseded by the two tests below"]
+fn historical_the_public_testnet_is_refused_until_its_genesis_ceremony() {
+    let dir = scratch("public").join("node");
+    let o = run(
+        &[
+            "init",
+            "--dir",
+            d(&dir),
+            "--network",
+            PUBLIC,
+            "--wallet-encryption",
+            "none",
+        ],
+        None,
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains(PUBLIC), "{}", text(&o));
+    assert!(text(&o).contains("genesis ceremony"), "{}", text(&o));
+    assert!(!dir.exists(), "nothing created");
+
+    let o = run(&["genesis", "--network", PUBLIC], None);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("genesis ceremony"), "{}", text(&o));
+
+    // Until then, the default stays the private testnet, unchanged.
+    let o = run(&["version"], None);
+    assert!(o.status.success());
+    assert!(
+        text(&o).contains("network veltris-private-testnet-1"),
+        "{}",
+        text(&o)
+    );
+    let o = run(&["genesis"], None);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("network    veltris-private-testnet-1"));
+    assert!(text(&o).contains("pow limit  2^250"));
+    assert!(text(&o).contains("target     2^248"));
+}
+
+/// THE PUBLIC TESTNET IS AVAILABLE, AND IS NOW WHAT A BARE `init` CHOOSES.
+///
+/// The restoration's visible effect, asserted directly. The second half is the
+/// part that surprised this cycle and broke eight integration tests:
+/// `NetworkProfile::default_for_init` switches to the public testnet once the
+/// build carries the launch values, so `init` with no `--network` no longer
+/// produces a private-testnet directory. That is by design -- see the doc
+/// comment on `requested_profile` -- and a test that depends on the network
+/// must name it.
+#[test]
+fn the_public_testnet_is_available_and_is_now_the_default() {
+    // Named explicitly: it initializes, where it used to refuse.
+    let dir = scratch("public_open").join("node");
+    let o = run(
+        &[
+            "init",
+            "--dir",
+            d(&dir),
+            "--network",
+            PUBLIC,
+            "--wallet-encryption",
+            "none",
+        ],
+        None,
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let written = std::fs::read_to_string(dir.join("node.toml")).unwrap();
+    assert!(written.contains(PUBLIC), "{written}");
+
+    // `genesis` reports it instead of refusing it, and reports the launched
+    // values -- the same ones the sealed 2026-11-04 transcript carries.
+    let o = run(&["genesis", "--network", PUBLIC], None);
+    assert!(o.status.success(), "{}", text(&o));
+    let g = text(&o);
+    assert!(g.contains(PUBLIC), "{g}");
+    assert!(
+        g.contains("005f52bbf8b19404486ab415fa43616e3b496f3f2f0d60f99cb3fccfce05a0ab"),
+        "the launched genesis hash should be reported: {g}"
+    );
+
+    // AND THE DEFAULT MOVED. This is the consequence to be explicit about.
+    let dir2 = scratch("public_default").join("node");
+    let o = run(
+        &["init", "--dir", d(&dir2), "--wallet-encryption", "none"],
+        None,
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let bare = std::fs::read_to_string(dir2.join("node.toml")).unwrap();
+    assert!(
+        bare.contains(PUBLIC),
+        "a bare `init` should now choose the public testnet: {bare}"
+    );
+}
+
+/// WHAT THE RESTORATION DID *NOT* OPEN.
+///
+/// The negative control for Decision 1. Restoring the public testnet's launch
+/// values must not have made the mainnet available, and must not have bypassed
+/// the Decision 2 ceremony gate. If either of those moved, the restoration was
+/// wider than it was authorized to be.
+#[test]
+fn the_mainnet_is_still_refused_until_its_own_ceremony() {
+    let dir = scratch("mainnet_closed").join("node");
+    let o = run(
+        &[
+            "init",
+            "--dir",
+            d(&dir),
+            "--network",
+            "veltris-mainnet",
+            "--wallet-encryption",
+            "none",
+        ],
+        None,
+    );
+    assert!(
+        !o.status.success(),
+        "THE MAINNET IS OPEN. Decision 1 restored the public testnet only: {}",
+        text(&o)
+    );
+    assert!(!dir.exists(), "nothing created");
+
+    // And the private testnet is still there, still serving, still itself --
+    // it was the default before and must remain selectable by name.
+    let o = run(&["genesis", "--network", "veltris-private-testnet-1"], None);
+    assert!(o.status.success(), "{}", text(&o));
+    let g = text(&o);
+    assert!(g.contains("veltris-private-testnet-1"), "{g}");
+    assert!(g.contains("pow limit  2^250"), "{g}");
+    assert!(g.contains("target     2^248"), "{g}");
+}

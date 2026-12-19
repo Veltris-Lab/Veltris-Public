@@ -1,0 +1,186 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# GitHub-hosted runners have NO GPU/CUDA. Every job builds the CPU fallback via
+# VELTRIS_DISABLE_CUDA=1. CUDA/GPU validation is manual or self-hosted — see
+# docs/Testing.md.
+env:
+  VELTRIS_DISABLE_CUDA: "1"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  format:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  hygiene:
+    name: repository hygiene (secret scan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan for secrets / sensitive files
+        run: |
+          set -e
+          echo "Checking for committed wallets, keys, or node data..."
+          # Fail if any private key material or wallet file is tracked.
+          if git ls-files | grep -E '(^|/)wallet.*\.json$|\.pem$|\.key$|(^|/)blocks\.dat$|(^|/)chain\.json$' ; then
+            echo "::error::Sensitive/generated file is tracked — remove it and update .gitignore."; exit 1
+          fi
+          # Fail if a private key literal is present in tracked text files.
+          if git grep -nI 'BEGIN [A-Z ]*PRIVATE KEY' -- . ; then
+            echo "::error::Private key material found in tracked files."; exit 1
+          fi
+          echo "OK: no tracked secrets or generated data."
+
+  build-test:
+    name: build & test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo check
+        run: cargo check --all-targets
+      - name: cargo test
+        run: cargo test
+      - name: cargo build --release
+        run: cargo build --release
+
+  harness:
+    name: harness integrity + the suites that need only this tree
+    # Windows because the harness drives Windows process, ACL and path
+    # behaviour directly. It is NOT skipped on Linux by being absent from the
+    # matrix -- the linux job below reports it as skipped, on purpose, so a
+    # green Linux run never reads as "the Windows acceptance suites passed".
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: the harness tree is what this commit says it is
+        shell: bash
+        run: |
+          set -e
+          # These files are LF and this runner is Windows, so without
+          # harness/** text eol=lf in .gitattributes every line below fails --
+          # which is the point of checking it in CI rather than trusting the
+          # machine that wrote the manifest.
+          sha256sum -c harness/MANIFEST.current.sha256
+      - name: and its divergence from the import is accounted for
+        shell: bash
+        run: |
+          # MANIFEST.sha256 pins the harness to the frozen review snapshot
+          # codex-rereview-2026-12-11-CYCLE27. A deliberately corrected file
+          # makes its line here FAIL, by design -- the manifest records the
+          # ORIGIN and is never edited to agree with a later change. So this
+          # step does not fail the build on a mismatch; it PRINTS the
+          # divergence, and tests/harness_guard.rs is what fails if
+          # harness/CHANGES-SINCE-IMPORT.md does not explain it.
+          sha256sum -c harness/MANIFEST.sha256 2>/dev/null | grep -v ': OK$' \
+            | sed 's/^/  diverged from import: /' || true
+          echo "see harness/CHANGES-SINCE-IMPORT.md; the guard test enforces it"
+      - name: the guard on harness/ (secrets, armed mutations, protections, provenance)
+        run: cargo test --locked --test harness_guard
+      - name: suite-outcome classification -- zero assertions is not a pass
+        shell: powershell
+        working-directory: harness
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tests\suite-state.tests.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "suite-state.tests.ps1 exited $LASTEXITCODE" }
+      - name: runner argument encoding
+        shell: powershell
+        working-directory: harness
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass `
+            -File "tests\argument-encoding.tests.ps1" `
+            -ArgvLib ".\VeltrisArgv.ps1" -RunnerPath ".\Invoke-VeltrisRegression.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "argument-encoding.tests.ps1 exited $LASTEXITCODE" }
+      # The remaining 30 suites are NOT run here and are not claimed. Ten need
+      # `rust-oracle` and eighteen need `launcher.ps1`, the launcher libraries
+      # or a built node; those are separate deliverables and separate
+      # decisions. They fail closed when their prerequisite is absent, so
+      # adding them here without their inputs would turn this job red rather
+      # than green-by-accident -- but it would also not be verification.
+      # See harness/README.md.
+
+  harness-skipped-on-linux:
+    name: harness (skipped -- Windows only, NOT passed)
+    runs-on: ubuntu-latest
+    steps:
+      - name: say so explicitly
+        run: |
+          echo "::notice title=Harness skipped::The Windows regression harness did not run on this platform. SKIPPED is not PASSED; see harness/README.md."
+          echo "Windows-only suites: 22 PowerShell + 10 Node. Executed here: 0."
+
+  simulations:
+    name: simulations (deterministic)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: build release binaries
+        run: cargo build --release --bin fuzz-smoke --bin attack-sim --bin net-sim
+      - name: fuzz-smoke
+        run: ./target/release/fuzz-smoke
+      - name: attack-sim
+        run: ./target/release/attack-sim
+      - name: net-sim (short, non-blocking — spawns processes)
+        continue-on-error: true
+        run: ./target/release/net-sim --scenario normal
+
+  package:
+    name: package + checksum verification
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: build release
+        run: cargo build --release
+      - name: assemble package
+        run: cargo run --release --bin package -- --out dist-ci
+      - name: verify checksums
+        shell: pwsh
+        run: |
+          $dir = Get-ChildItem -Recurse -Filter SHA256SUMS.txt | Select-Object -First 1 | Split-Path
+          Push-Location $dir
+          $ok = $true
+          Get-Content SHA256SUMS.txt | ForEach-Object {
+            $parts = $_ -split '\s+'; if ($parts.Count -lt 2) { return }
+            $hash = (Get-FileHash $parts[1] -Algorithm SHA256).Hash.ToLower()
+            if ($hash -ne $parts[0].ToLower()) { Write-Error "checksum mismatch: $($parts[1])"; $ok = $false }
+          }
+          if (-not $ok) { exit 1 }
+          Write-Host "All checksums verified."
+
+  # ---------------------------------------------------------------------------
+  # CUDA / GPU verification is NOT run on GitHub-hosted runners (no GPU). To
+  # validate the GPU backend, run on a self-hosted runner with an NVIDIA GPU +
+  # CUDA toolkit (see docs/Testing.md):
+  #
+  #   gpu-verify:
+  #     runs-on: [self-hosted, gpu, cuda]
+  #     steps:
+  #       - uses: actions/checkout@v4
+  #       - uses: dtolnay/rust-toolchain@stable
+  #       - run: cargo build --release --bin gpu-miner
+  #       - run: ./target/release/gpu-miner --verify-gpu
+  # ---------------------------------------------------------------------------

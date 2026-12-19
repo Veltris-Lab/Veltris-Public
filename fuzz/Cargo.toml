@@ -1,0 +1,185 @@
+# cargo-fuzz manifest (Phase 52). Linux/macOS + nightly + libFuzzer:
+#   cargo install cargo-fuzz
+#   cargo +nightly fuzz run <target>
+# This crate is NOT part of the root build (root has no [workspace]); it links
+# the parent `veltris` lib and wraps each `veltris::fuzz::*` body as a libFuzzer
+# target. On Windows use the `fuzz-smoke` binary instead (same target bodies).
+[package]
+name = "veltris-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.veltris]
+path = ".."
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "tx_json"
+path = "fuzz_targets/tx_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tx_verify"
+path = "fuzz_targets/tx_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "block_json"
+path = "fuzz_targets/block_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "block_validate"
+path = "fuzz_targets/block_validate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "merkle_proof"
+path = "fuzz_targets/merkle_proof.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "p2p_message"
+path = "fuzz_targets/p2p_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpc_route"
+path = "fuzz_targets/rpc_route.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "explorer_decode"
+path = "fuzz_targets/explorer_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wallet_json"
+path = "fuzz_targets/wallet_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chain_json"
+path = "fuzz_targets/chain_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "index_recovery"
+path = "fuzz_targets/index_recovery.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pool_share"
+path = "fuzz_targets/pool_share.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mining_template"
+path = "fuzz_targets/mining_template.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "veltrishash_input"
+path = "fuzz_targets/veltrishash_input.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "vfp1_frame"
+path = "fuzz_targets/vfp1_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vbp1_frame"
+path = "fuzz_targets/vbp1_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vtp1_frame"
+path = "fuzz_targets/vtp1_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "econ_tx"
+path = "fuzz_targets/econ_tx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "econ_body"
+path = "fuzz_targets/econ_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vwlt_wallet"
+path = "fuzz_targets/vwlt_wallet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "send_request"
+path = "fuzz_targets/send_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "node_toml"
+path = "fuzz_targets/node_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seed_list"
+path = "fuzz_targets/seed_list.rs"
+test = false
+doc = false
+bench = false

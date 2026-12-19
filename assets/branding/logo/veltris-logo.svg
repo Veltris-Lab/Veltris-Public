@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Veltris">
+  <title>Veltris</title>
+  <desc>Official Veltris logo: a metallic gold circle enclosing a bold V and three diagonal stripes, on Ink Black. Faithful vector reconstruction of the canonical mark.</desc>
+  <defs>
+    <linearGradient id="veltrisGold" x1="0" y1="0.30" x2="0" y2="0.80">
+      <stop offset="0" stop-color="#D8BC7E"/>
+      <stop offset="1" stop-color="#C4A15C"/>
+    </linearGradient>
+  </defs>
+  <!-- Ink Black background (canonical). Remove this rect for a transparent lockup. -->
+  <rect id="background" width="1024" height="1024" fill="#0A0A0A"/>
+  <!-- Circle ring -->
+  <circle cx="512" cy="512" r="327.68" fill="none" stroke="url(#veltrisGold)" stroke-width="17.4"/>
+  <!-- Bold V (thick left arm, thinner right arm, single bottom point) -->
+  <polygon fill="url(#veltrisGold)" points="307.2,358.4 440.32,358.4 524.29,634.88 599.04,358.4 665.6,358.4 558.08,819.2"/>
+  <!-- Diagonal stripe 2 -->
+  <polygon fill="url(#veltrisGold)" points="691.2,358.4 742.4,358.4 667.14,680.96 615.94,680.96"/>
+  <!-- Diagonal stripe 3 -->
+  <polygon fill="url(#veltrisGold)" points="757.76,358.4 796.67,358.4 736.97,614.4 698.06,614.4"/>
+</svg>

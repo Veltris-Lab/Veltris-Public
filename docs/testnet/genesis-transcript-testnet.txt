@@ -1,0 +1,137 @@
+=======================================================================
+VELTRIS FROZEN VELTRISHASH TESTNET — GENESIS CEREMONY TRANSCRIPT
+(Phase 98 — TESTNET ONLY; does NOT define the mainnet genesis)
+=======================================================================
+
+--- CEREMONY DECLARATION (fixed before the search) ---
+================= VELTRIS FROZEN TESTNET GENESIS CEREMONY DECLARATION =================
+project:                 Veltris
+network:                 frozen VeltrisHash testnet (VLTT)
+source commit:           e4a7554f0520f0050555b4b93289ca619c831c7e
+selected Unix timestamp: 1784822388
+selected UTC timestamp:  2026-07-23T15:59:48Z
+network magic:           0x564C5454  (little-endian bytes: 54 54 4C 56)
+nBits:                   0x1F080000
+target:                  2^243 (0008000000000000000000000000000000000000000000000000000000000000)
+nonce start:             0
+nonce increment:         1 (no gaps, no randomization)
+rule:                    canonical nonce = smallest nonce with be256(VeltrisHash(BLAKE3(magic_le || 92-byte header))) <= 2^243
+PoW params:              VeltrisHash 16 MiB scratchpad, 2^19 iterations
+worker count:            16
+chunk size:              1048576 (2^20)
+scope:                   TESTNET ONLY — this ceremony does NOT define or affect the mainnet genesis
+=======================================================================================
+
+--- ENVIRONMENT ---
+source commit:  e4a7554f0520f0050555b4b93289ca619c831c7e (Phase 97)
+rustc:          1.97.0 (2d8144b78 2026-07-07), host x86_64-pc-windows-msvc
+cargo:          1.97.0 (c980f4866 2026-06-30)
+OS:             Microsoft Windows 11 Pro 10.0.26200 (64-bit)
+CPU:            13th Gen Intel(R) Core(TM) i5-13400F (10 cores / 16 threads)
+CPU features:   AES-NI backend enabled (portable/AES-NI proven bit-identical)
+build:          cargo build --release
+
+--- THROUGHPUT MEASUREMENTS (VeltrisHash 16 MiB / 2^19, full mainnet tier) ---
+single-worker (isolated):          12.33 hashes/sec (81.09 ms/hash)
+16-worker total (short burst):     66.59 hashes/sec  (4.16 per-worker)
+sustained multi-minute aggregate:  ~35 hashes/sec (all-core thermal/power throttle)
+effective ordered-prefix rate @ chunk 2^20: ~4.16 hashes/sec
+   (the whole expected prefix [0, ~8192) lies inside chunk 0 => ONE worker
+    controls finalization while 15 workers scan useless high chunks and
+    saturate memory bandwidth => ~33 min expected; this, NOT a geometric tail,
+    is why the first two runs did not finish)
+
+--- CHUNK-SIZE SELECTION (noncanonical benchmark timestamps 19000000xx) ---
+Measured find time vs chunk size (real target 2^243, 16 workers):
+   chunk=64    found=10894  elapsed=308.9s  35.3 found/s   max straggler tail 1024
+   chunk=128   found=8137   elapsed=223.5s  36.4 found/s   max straggler tail 2048
+   chunk=256   found=4145   elapsed=222.3s  18.6 found/s   max straggler tail 4096
+   chunk=512   found=4661   elapsed=216.1s  21.6 found/s   max straggler tail 8192
+   chunk=1024  found=4313   elapsed=380.4s  11.3 found/s   max straggler tail 16384
+DECISION: chunk_size = 64 (workers 16). Best measured rate; minimal straggler
+tail (workers over-grab at most 16*C nonces past the finalizing chunk); keeps
+>=16 chunks in the prefix for any plausible nonce so all 16 workers stay busy.
+Smallest-valid-nonce correctness is chunk-size-independent (Phase 97
+chunk_size_does_not_change_the_result + completion-barrier proof); no code change.
+
+--- RUN HISTORY (timestamp 1784822388 fixed throughout; never rolled) ---
+Run 1 (foreground, chunk 2^20): started from nonce 0; terminated by the 10-min
+   execution limit; NO checkpoint and NO result produced.
+Run 2 (background, chunk 2^20): started from nonce 0; intentionally stopped
+   (process killed) after discovering the inefficient chunk-size configuration;
+   NO canonical output produced (DONE_EXIT=1, no record/checkpoint); NOT canonical.
+Run 3 (background, chunk 64): CANONICAL run below. Full restart from nonce 0 with
+   the SAME timestamp and SAME source commit re-examines the complete prefix and
+   cannot skip a lower nonce.
+
+--- CANONICAL SEARCH COMMAND ---
+./target/release/genesis-search.exe --network testnet --timestamp 1784822388 --start-nonce 0 --workers 16 --chunk-size 64 --output docs/testnet/genesis-search-record-testnet.json --transcript <transcript> --progress <progress> --source-commit e4a7554f0520f0050555b4b93289ca619c831c7e
+
+--- CANONICAL SEARCH STDOUT ---
+smallest valid nonce: 1614
+no_smaller_nonce_confirmed: true
+record written to docs/testnet/genesis-search-record-testnet.json
+wall time: ~43s; tool elapsed_seconds: 32.28
+
+--- TOOL TRANSCRIPT (veltris-genesis-search) ---
+veltris-genesis-search transcript
+network: testnet
+network_magic: 0x564c5454
+timestamp: 1784822388
+nbits: 0x1f080000
+target: 0008000000000000000000000000000000000000000000000000000000000000
+pow_params: 16777216 bytes, 524288 iterations
+range: [0, 18446744073709551615) chunk_size 64 workers 16
+genesis_nonce: 1614
+veltrishash_digest: 0006e0b3f2785a88fe88e5275573628821dbcbbfe434b961a0706fba11d67fcd
+proof be256(H) <= target: true
+watermark: 1615
+scanned_count: 1615
+no_smaller_nonce_confirmed: true
+
+--- PROGRESS LOG (finalized prefix, 26 chunks 0..25) ---
+chunk 0..24: lowest_valid=null, 64 nonces each (fully scanned, rejected)
+{"chunk_index":25,"lowest_valid":1614,"range_end_exclusive":1664,"range_start":1600,"scanned":15}
+no_smaller_nonce_confirmed: true; scanned [0,1615); smallest valid nonce = 1614
+
+=======================================================================
+INDEPENDENT VERIFICATION
+=======================================================================
+##### VERIFIER A — production Rust (serializer + BLAKE3 preimage + VeltrisHash + target compare) #####
+--- Verifier A (production) vs record ---
+timestamp = 1784822388, nonce = 1614
+OK   92-byte header hex
+OK   BLAKE3 seed hex
+OK   VeltrisHash digest hex
+OK   digest_be256 hex
+OK   decoded target hex
+OK   PoW valid
+OK   nonce-1 (1613) is invalid (be256=4c97785eb0b9fd9763f404f72ec254ce8fab02d66dbe57199e5359c38a835981 > target)
+no_smaller_nonce_confirmed (from record) = true
+searched_nonce_range (from record) = {"end_exclusive":1615,"requested_end_exclusive":18446744073709551615,"start":0}
+
+VERIFIER A: ALL PRODUCTION CHECKS PASS
+
+##### VERIFIER B — independent (92-byte serializer + magic prefix + from-scratch BLAKE3 + BigInt target compare; VeltrisHash reused, disclosed) #####
+BLAKE3 self-test: PASS (official empty + abc vectors match)
+BLAKE3 96-byte cross-check: PASS (6 deterministic inputs match production Rust)
+--- Verifier B (independent) vs record ---
+OK   magic_le prefix (54 54 4c 56)
+OK   92-byte header hex
+OK   preimage (magic||header) hex
+OK   BLAKE3 seed hex
+OK   digest_be256 hex
+OK   decoded target hex (2^243)
+OK   PoW valid (be256 <= 2^243)
+DISCLOSURE: the VeltrisHash digest (seed -> 32-byte digest) is reused from the
+production record; Verifier B independently reproduces serialization, magic
+prefix, BLAKE3 seed, digest interpretation, and target comparison.
+
+VERIFIER B: ALL INDEPENDENT CHECKS PASS
+
+Both verifiers AGREE on: timestamp, nonce, 92-byte header hex, BLAKE3 seed,
+VeltrisHash digest, big-endian digest value, decoded target, PoW validity,
+and the completed search range [0,1615). Verifier A confirms nonce-1 (1613)
+is invalid. The gap-free audited search record proves every prior nonce invalid.
+
+SCOPE: TESTNET ONLY. This ceremony does not define or affect the mainnet genesis.

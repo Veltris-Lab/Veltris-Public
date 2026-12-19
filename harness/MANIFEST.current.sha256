@@ -1,0 +1,58 @@
+# Veltris Windows regression harness -- CURRENT manifest
+#
+# SHA-256 of every harness file as this commit leaves it. This is the manifest
+# CI verifies, and the one that answers "is the working tree what this commit
+# says it is?".
+#
+#   sha256sum -c harness/MANIFEST.current.sha256   (from the repository root)
+#
+# It is NOT the provenance record. `harness/MANIFEST.sha256` is: it pins the
+# harness to the frozen review snapshot it came from and must never be edited
+# to agree with a later change. Where the two disagree,
+# `harness/CHANGES-SINCE-IMPORT.md` says which file, which commit and why, and
+# `tests/harness_guard.rs` fails if a divergence is not explained there.
+#
+03600970394d6513217d421b305ace46c01c574d6de9f2d3af4aaf709e98e76e  harness/CHANGES-SINCE-IMPORT.md
+933ce83a864ca19c59ab4b9832966a891d454df4a406e5c66390a488bf2768f0  harness/Compare-VeltrisBuild.mjs
+8274c07b287994b7b7ccaedb91873f3cb70b05baf5fb9465c1fbeb740d5df12e  harness/Invoke-VeltrisBootstrapDiagnostic.ps1
+ca33672a5e3607b52e6489444f0f48ef891442e9c2e5b03a7f21fd614589e8dd  harness/Invoke-VeltrisMiningAcceptance.ps1
+9e2b0a0b18c99b7b741266b96593968cfce865ace6e14e7fe91af4ba42607749  harness/Invoke-VeltrisRegression.ps1
+3125f484434667bd2da313b3522ad4d8fac82dbcbdd4c885d911f2f818725086  harness/Invoke-VeltrisTorSafetyCheck.ps1
+097fbd72114d68e4e75bcc3d3e1bfe598d152dd34688ece482c53dae595a66c5  harness/Invoke-VeltrisWalletMigration.ps1
+536f748be85fb411a0bb3d1a955b0e2b26e13410a92d7260c27b90e546b91dd8  harness/MANIFEST.sha256
+47eeb9edee44794a3a82d96cc6c060bb9794fcb3213b9985aa2d9eafe1bbc583  harness/README.md
+b871291988d686d99984062cc2ddd5d746abb34a0a6cef9f1873486727bf1a45  harness/VeltrisArgv.ps1
+c665fa5ba9c74b0561cf6a74a08cc6bee391bf18a55e9bcfdc7b8e5527ce3b46  harness/VeltrisNodeToml.ps1
+3a52df04db9b40d188c91f53fe7a8742422524fb367d0c52b33dd0f67c6f6b9d  harness/VeltrisSuiteState.ps1
+5ed2b700440a963c31cef3fc2e4fcbebd4a22a5225064e26098b9897ee477314  harness/tests/argument-encoding.tests.ps1
+5992aa5fa63ddd6496c9dd5f143610ad6112c788718a0d0b9f7a9d34bf8824d5  harness/tests/bootstrap-diagnostic.tests.ps1
+ef05ee8674b62362f74e4fdb3e84f2a9929c31919656084fae58328b03971606  harness/tests/bootstrap-mock-node.ps1
+97728626be57f9a916bfde85e2dba83c26d1b8fb92e4fe92d1478ccfae0fc0a0  harness/tests/build-identity-cli.mjs
+a5002dfda747024226fd930a802dae024b8b179b68207cc3fab2d01b43198d68  harness/tests/build-identity.mjs
+874a3a262ea648855fb5a7a0ebf6432c8697839c06559454331e62bca1a468f6  harness/tests/build-identity.test.mjs
+64d5ffd628ba93511a39c4e7bbecd4475025c3d19b9b7f791814e27778f6dd60  harness/tests/build-provenance.test.mjs
+a84729c11c4061b005b8766b3ebf21e90fad0d05dc7709196ea25be21596acdb  harness/tests/chainview.tests.ps1
+d02df1ba31ba8a177dcd9b64fe5bb6a6f993c6e819bc388f2cfa6a311ca9362d  harness/tests/dependency-closure.tests.ps1
+759644d2e19a413bb3c484439c8b80e37fe84b22c5ff2124769d3c1203430ddd  harness/tests/distribution.tests.ps1
+e2cac628ba273f3a1c01a94342132dff8ea03d581eda9f52259bb1f9a821e315  harness/tests/econ-mining.test.mjs
+627168b808bac615706c5d1ec910ac776fd07eef9413363174af052c9fd3ceb0  harness/tests/feature-matrix.tests.ps1
+db09bfa672dab40120606c54e61e2392dc7ab85c592f4eac70aa9860806a31d4  harness/tests/integrated-rpc.test.mjs
+679e5f2727ee229a2075d263d638feda4ab334f81ab1542b82c52f8fe9326c6e  harness/tests/launcher-wallet-policy.tests.ps1
+99ee0aa06f45168c2752ea0fb2e95e8651a89188bbd8db3e442d81d3286e4f5b  harness/tests/mainnet-genesis.test.mjs
+28d8ddbd212f2678f1b47ade5daee91175d99c0320105d6d18c8862b9e918f34  harness/tests/menu-e2e.ps1
+4833d4c6746d742133e8fa324b5b3e4dd1b8e96733bcf1cb8af18536e1afbff4  harness/tests/miner-control.test.mjs
+5ce90b26f882bef9822e558617eed3ac1aa00f6f33d4b14144e2c3519bff5855  harness/tests/node-lifecycle.tests.ps1
+dcb27d3c033f28b18b3c8c9e9bd001b93fd9b9b889ab0573ae1c7ff636fa329e  harness/tests/node-lock-race.tests.ps1
+ac6476c0412362198dda3766e0b7d59387aaccb21aba3de61f2847b1db116f29  harness/tests/package-identity.tests.ps1
+cb47fd78d5daa1c2b3f379f95e06042885394294d450049791e3bde8d6066556  harness/tests/rpc-binding.test.mjs
+ca0282bffb20661a6b814aabaebfab47b7972870376f8e935055bf54ca80d4ac  harness/tests/rust-library.tests.ps1
+d46e11a851f603e130b28c55948d0aea6ac5bd08635f1f0e83a03c2beb20f48b  harness/tests/security-blockers.tests.ps1
+7045e6863a4ab8570cba85c3d2502bd76ad4482a782778275dc757a045527e8c  harness/tests/suite-state.tests.ps1
+2b14ccc1397cb25327150dd371d0c81a016997cd77662cc1999658d2221ae3b5  harness/tests/tor-safety.tests.ps1
+cece8522f1c23816a599ecbf57a7f678a3a7a32824af69e9f73c4c1611dae198  harness/tests/transport-safety.test.mjs
+08eba828d6ce5603373d628fb945f6bbcf8c0c11dab8d3318563e762f5693976  harness/tests/txview.tests.ps1
+575258b210b6d1681fc61a1c7dcd6830fe848f6aadc5d08081f7c8f21f40edad  harness/tests/verify-codec.ps1
+1cb684f84fc152e400b3c72e593fe83bf5133121e1ff1bf564a5c7ee76c20f9a  harness/tests/wallet-backup.tests.ps1
+e148da42c65722adb004ae8db9a768a92ae9c8f82ec7e3db0b57c639992a283a  harness/tests/wallet-encryption.tests.ps1
+070726f8559efb384219168d89a79eafed5cdf5b9b1551dfd61ba9f1050ef816  harness/tests/wallet-migration.tests.ps1
+a63acd7c9c3988f846ac1b6472ea4e2ceaecfa875adab6659a7ed4d368e0d04c  harness/tests/wallet-toctou.tests.ps1

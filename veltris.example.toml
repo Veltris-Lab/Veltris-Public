@@ -1,0 +1,74 @@
+# LEGACY — not the public mining release. This file belongs to the earlier prototype
+# stack or the closed private beta, not to veltris-node and the public testnet.
+# To mine VLTR, see docs/testnet/Mine-VLTR.md.
+# Veltris node configuration - example.
+#
+# Copy this file to veltris.toml, adjust, and start the node with:
+#   node --config veltris.toml
+#
+# Every value is optional; CLI flags always override config values.
+#
+# SECURITY: never put a private key in this file. `wallet_path` points at
+# the wallet JSON created by wallet_gen; the key stays in that file only.
+# A config containing unknown keys (including anything key-like) is
+# rejected at startup.
+
+# Which network to join: devnet, testnet, or mainnet. A data directory is
+# locked to one network's genesis, so don't point different networks at the
+# same data_dir.
+network = "devnet"
+
+# Where the chain (chain.json) and peer list (peers.json) live.
+data_dir = "data"
+
+# The wallet file to load (create one with: wallet_gen --out wallet.json).
+wallet_path = "wallet.json"
+
+# P2P listener port for block sync and tx relay.
+p2p_port = 9333
+
+# Local HTTP JSON API port.
+rpc_port = 8645
+
+# Local HTML block explorer + wallet UI port.
+explorer_port = 8650
+
+# Mine automatically every N seconds (omit to disable auto-mining).
+mine_interval = 150
+
+# Run without the interactive CLI (stop with Ctrl+C).
+headless = false
+
+# Peers added to peers.json at startup.
+peers = ["127.0.0.1:9444"]
+
+# Anti-spam mempool policy (CLI flags --max-mempool-txs,
+# --max-mempool-per-address, --min-relay-fee override these).
+#
+# Maximum pending transactions held at once. When the pool is full, a new
+# transaction is admitted only by evicting the cheapest pending tx, and only
+# if it pays a higher fee.
+max_mempool_txs = 10000
+
+# Maximum pending transactions from any single sender address.
+max_mempool_per_address = 100
+
+# Minimum fee (decimal VLTR) a transaction must pay to be admitted or relayed.
+min_relay_fee = "0.000001"
+
+# Peer misbehavior policy. Bad handshakes, invalid blocks/txs, malformed
+# messages, and connection errors add points to a peer's score; a peer whose
+# score reaches ban_threshold is temporarily banned for ban_duration_seconds
+# (skipped during sync, and refused tx submission / self-announcement).
+ban_threshold = 100
+ban_duration_seconds = 3600
+
+# Inbound P2P connection limits (DoS hardening). The listener admits at most
+# max_inbound_connections at once, and at most max_inbound_connections_per_ip
+# from any single remote host, so one peer cannot exhaust the allowance.
+# Connections over a cap are closed immediately (not banned). Both must be
+# nonzero and the per-IP cap cannot exceed the total. Outbound dials are
+# counted separately and are not capped by these values.
+# CLI equivalents: --max-inbound / --max-inbound-per-ip.
+max_inbound_connections = 128
+max_inbound_connections_per_ip = 8

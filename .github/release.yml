@@ -1,0 +1,42 @@
+# Configuration for GitHub's automatically generated release notes.
+# https://docs.github.com/repositories/releasing-projects-on-github/automatically-generated-release-notes
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+      - duplicate
+  categories:
+    - title: ⚠️ Consensus / Protocol (requires coordinated upgrade)
+      labels:
+        - consensus
+    - title: 🔒 Security
+      labels:
+        - security
+    - title: 🚀 Features
+      labels:
+        - enhancement
+        - feature
+    - title: 🐛 Bug fixes
+      labels:
+        - bug
+    - title: 🐢 Performance
+      labels:
+        - performance
+    - title: 💾 Storage
+      labels:
+        - storage
+    - title: ⛏️ Mining / GPU / Pool
+      labels:
+        - mining
+        - gpu
+    - title: 🌐 Networking / RPC / Explorer
+      labels:
+        - networking
+        - rpc
+        - explorer
+    - title: 📖 Documentation
+      labels:
+        - documentation
+    - title: 🧰 Tooling / CI / Other
+      labels:
+        - "*"

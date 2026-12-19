@@ -1,0 +1,66 @@
+name: fuzz
+
+# Deterministic fuzz-smoke on every push/PR (fast, no nightly/sanitizers), plus
+# a documented longer Linux libFuzzer run for nightly. See docs/Fuzzing.md.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # Short, deterministic sweep of every fuzz target. Runs on stable Rust on any
+  # OS. A failure prints the crashing input (hex) and a reproduction command,
+  # and fails the job.
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    env:
+      VELTRIS_DISABLE_CUDA: "1"   # no GPU on CI runners
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build fuzz-smoke
+        run: cargo build --release --bin fuzz-smoke
+      - name: Deterministic fuzz-smoke (all targets)
+        run: |
+          target/release/fuzz-smoke --target all --seed 1 --iterations 2000
+          target/release/fuzz-smoke --target all --seed 2 --iterations 2000
+      - name: Property tests
+        run: cargo test --release --test properties
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+
+  # LONGER libFuzzer run — enable on a nightly schedule. Left as workflow_dispatch
+  # so it is opt-in (libFuzzer needs nightly + sanitizers; Linux/macOS only).
+  #
+  #   Uncomment the schedule to run nightly:
+  #     on:
+  #       schedule:
+  #         - cron: "0 3 * * *"
+  nightly-libfuzzer:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz
+      - name: Fuzz each target for 3 minutes
+        run: |
+          for t in $(cargo +nightly fuzz list); do
+            echo "=== fuzzing $t ==="
+            cargo +nightly fuzz run "$t" -- -max_total_time=180 -rss_limit_mb=4096 || {
+              echo "target $t found a crash; artifacts in fuzz/artifacts/$t";
+              exit 1;
+            }
+          done
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: libfuzzer-artifacts
+          path: fuzz/artifacts/

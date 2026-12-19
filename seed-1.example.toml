@@ -1,0 +1,74 @@
+# LEGACY — not the public mining release. This file belongs to the earlier prototype
+# stack or the closed private beta, not to veltris-node and the public testnet.
+# To mine VLTR, see docs/testnet/Mine-VLTR.md.
+# Veltris (VLTR) — public testnet SEED node #1 (EXAMPLE)
+#
+# A seed node is a stable, always-on node that new nodes contact first to
+# discover the network. Run at least three seeds on geographically separated
+# hosts (e.g. one each in North America, Europe, Asia) so the testnet keeps
+# bootstrapping even if one region is offline.
+#
+# Copy to `seed-1.toml`, edit for your host, and start with:
+#   node --config seed-1.toml
+#
+# CLI flags override this file. Unknown keys are REJECTED — never put a private
+# key or seed phrase here. Keep the wallet.json this references secret and
+# backed up separately.
+
+# --- network ---
+network = "testnet"
+
+# --- data + wallet ---
+data_dir = "seed1-data"
+wallet_path = "seed1-wallet.json"
+
+# --- ports ---
+# The three example seeds use distinct ports so all three can also be run on a
+# single host for local testing. On a real deployment each seed is on its own
+# host and MAY use the testnet defaults (9433 / 8745 / 8750).
+#
+# FIREWALL: open the P2P port (TCP) to the public internet for inbound peers.
+#           Do NOT expose the RPC or explorer ports — they bind to 127.0.0.1
+#           and must stay local (use an SSH tunnel for remote admin).
+p2p_port = 9433
+rpc_port = 8745
+explorer_port = 8750
+
+# --- seed / peer bootstrap ---
+# Seed 1 bootstraps from the other two seeds so the mesh self-heals. Replace
+# these placeholders with the real public hostnames of seeds 2 and 3.
+seeds = [
+  # "seed2.testnet.veltris.example:9435",
+  # "seed3.testnet.veltris.example:9437",
+]
+peers = []
+
+# --- mempool policy (anti-spam) ---
+max_mempool_txs = 10000
+max_mempool_per_address = 100
+min_relay_fee = "0.000001"
+
+# --- peer misbehavior / ban policy ---
+ban_threshold = 100
+ban_duration_seconds = 3600
+
+# --- logging ---
+# Seeds run unattended: log to a rotated file at info level.
+log_level = "info"
+log_file = "seed1.log"
+
+# --- mining ---
+# AUTO-MINING DISABLED. A seed's job is peer discovery and relay, not mining.
+# (mine_interval is intentionally omitted.)
+
+# ---------------------------------------------------------------------------
+# SYSTEM REQUIREMENTS (seed node)
+#   OS:        Windows 10/11 x86-64 (this build) or a always-on VM
+#   CPU:       2+ cores
+#   RAM:       2 GB minimum, 4 GB recommended
+#   Disk:      10 GB SSD (chain + logs grow over time)
+#   Network:   public static IP or stable DNS; inbound P2P port reachable;
+#              steady, uncapped connection (seeds serve many peers)
+#   Uptime:    24/7 — restart automatically on crash/reboot (see the
+#              operator guide, docs/Run-a-Testnet-Node.md)
+# ---------------------------------------------------------------------------

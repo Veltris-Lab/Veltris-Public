@@ -1,0 +1,41 @@
+# LEGACY — not the public mining release. This file belongs to the earlier prototype
+# stack or the closed private beta, not to veltris-node and the public testnet.
+# To mine VLTR, see docs/testnet/Mine-VLTR.md.
+# Veltris testnet: a node plus an optional faucet.
+# Usage: docker compose -f deploy/docker-compose.yml up -d
+#
+# The node RPC/explorer bind inside the container; only the P2P port is exposed
+# publicly here. Do NOT publish the RPC port (9800) to the internet — it can
+# spend the node wallet via /wallet/send.
+
+services:
+  node:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: veltris/node:testnet
+    command:
+      - "--network=testnet"
+      - "--data=/data"
+      - "--wallet=/data/wallet.json"
+      - "--port=9700"
+      - "--rpc-port=9800"
+      - "--explorer-port=9801"
+      - "--headless"
+      - "--seeds=seed1.testnet.example:9700,seed2.testnet.example:9700"
+      - "--log-level=info"
+    ports:
+      - "9700:9700"        # P2P (public)
+      - "127.0.0.1:9800:9800"   # RPC (localhost only)
+      - "127.0.0.1:9801:9801"   # explorer (localhost only)
+    volumes:
+      - veltris-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "sh", "-c", "wget -qO- http://127.0.0.1:9800/ready || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  veltris-data:

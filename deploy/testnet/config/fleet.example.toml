@@ -1,0 +1,128 @@
+# Veltris multi-host validation inventory -- an example.
+#
+# Describes a fleet for `veltris-ops multihost`. Copy it, edit the addresses,
+# and run:
+#
+#   veltris-ops multihost --inventory fleet.toml
+#   veltris-ops multihost --inventory fleet.toml --json run.json --csv run.csv
+#
+# The harness reaches every host through the read-only operator surface
+# (/health, /status, /metrics). It cannot spend, sign, or stop anything it did
+# not start, so pointing it at a live fleet is safe.
+#
+# THE SURFACE MUST BE ON. A host with `observe_enabled = false` in its node.toml
+# cannot be measured at all, and the harness reports it as unreachable -- which
+# is true, and not the reason you would guess.
+#
+# Every host comes back in one of three states, never two:
+#
+#   up           answered, and the answer was a node status
+#   unhealthy    ANSWERED, and is not fit to read -- a node reporting itself
+#                unavailable, a wrong port, a proxy error page
+#   unreachable  nothing answered at all
+#
+# `reachability` and `health` are separate scenarios for that reason: a firewall
+# and a node that cannot read its own state need different things looked at.
+
+network = "veltris-private-testnet-1"
+
+[deadlines]
+# Per-probe socket timeout.
+probe_secs = 5
+# How long the fleet may take to agree on one tip.
+converge_secs = 120
+# How long a restarted node may take to answer again.
+restart_secs = 60
+# How long the chain is watched for a new block.
+progress_secs = 90
+# How long one remote stop or start command may run (see `control` below).
+control_secs = 60
+# How long `tx-relay` waits for each node to be seen holding its transaction.
+relay_secs = 60
+# How long `clean-join` waits for a clean node to catch up.
+join_secs = 300
+
+# --- a seed on another machine, reached through a tunnel ---------------------
+#
+# The operator surface belongs on loopback, so a remote host is measured over an
+# SSH tunnel opened beforehand:
+#
+#   ssh -L 28446:127.0.0.1:28446 seed1.example
+#
+# `dir` is absent, so the harness never starts it and cannot sample its memory
+# and CPU: those come back null rather than zero. The `control` block lets the
+# lifecycle scenarios stop and start it through SSH and systemd -- but only when
+# the run is given --allow-control. Without that flag this host is read-only.
+#
+# The harness runs, with no shell on this side:
+#   ssh -o BatchMode=yes -o ConnectTimeout=10 admin@seed1.example sudo -n systemctl stop veltris-node
+# and the same with `start`. The seed needs a sudoers rule for exactly those two
+# commands; see docs/testnet/Multi-Host-Validation.md section 3.1.
+[[host]]
+name = "seed-1"
+role = "seed"
+observe = "http://127.0.0.1:28446"
+p2p = "203.0.113.4:28444"
+relay = "203.0.113.4:28445"
+
+[host.control]
+ssh = "admin@seed1.example"
+unit = "veltris-node"
+
+# --- a second seed, through a second tunnel --------------------------------
+#
+# Each seed's operator surface stays on its own loopback, by the port matrix, so
+# each gets its own local tunnel port:
+#
+#   ssh -L 28456:127.0.0.1:28446 seed2.example
+[[host]]
+name = "seed-2"
+role = "seed"
+observe = "http://127.0.0.1:28456"
+p2p = "203.0.113.5:28444"
+relay = "203.0.113.5:28445"
+
+# --- a node on THIS machine -------------------------------------------------
+#
+# `dir` present means the harness can start it with --start-local, stop it,
+# restart it, and sample its memory and CPU. That is the only way the resource
+# columns get filled in: the harness measures processes it owns, and nothing
+# else. Two scenarios -- restart-recovery and peer-loss-and-catch-up -- need at
+# least one host like this, or one with `control` and --allow-control, and are
+# reported as skipped without one.
+[[host]]
+name = "miner-1"
+role = "miner"
+observe = "http://127.0.0.1:28502"
+p2p = "127.0.0.1:28500"
+relay = "127.0.0.1:28501"
+dir = "/var/lib/veltris-miner"
+
+# --- the faucet, for the opt-in `tx-relay` scenario --------------------------
+#
+# `--scenario tx-relay` asks THIS host's faucet for one payout, and then asks
+# every other host's relay listener (`relay`, port 28445) whether it holds that
+# transaction. Nothing else in a run ever contacts the faucet.
+[[host]]
+name = "faucet-1"
+role = "faucet"
+observe = "http://127.0.0.1:28466"
+p2p = "203.0.113.9:28444"
+relay = "203.0.113.9:28445"
+faucet = "http://127.0.0.1:28450"
+
+# --- the clean node `clean-join` starts --------------------------------------
+#
+# `--scenario clean-join` starts a node on THIS machine in a new directory, with
+# `peer`'s p2p address as its only peer and no seeds, and checks it reaches the
+# established chain from genesis. veltris-node accepts only IP-address peers, so
+# that host's `p2p` must be an IP. The directory is kept afterwards as evidence.
+#
+# With `--seed-list published-seeds.toml` the clean node is given ONLY the
+# published seed list instead -- verbatim, default ports, no peers -- and must
+# also serve one faucet transaction through relay (SB-1, M4.5). `peer` is then
+# only the listed seed whose height it must reach. See
+# docs/testnet/Multi-Host-Validation.md section 5.3.
+[join]
+peer = "seed-1"
+min_height = 1

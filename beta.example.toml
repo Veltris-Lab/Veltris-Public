@@ -1,0 +1,40 @@
+# LEGACY — not the public mining release. This file belongs to the earlier prototype
+# stack or the closed private beta, not to veltris-node and the public testnet.
+# To mine VLTR, see docs/testnet/Mine-VLTR.md.
+# Veltris — PRIVATE BETA node configuration (invitation-only)
+#
+# This connects a node to the isolated `beta` network. Beta is fully separate
+# from devnet, public testnet, and mainnet: distinct network magic, chain id,
+# genesis block, and default ports. Beta coins are TEST-ONLY and will never
+# become public-mainnet balances (see docs/Fair-Launch-Policy.md).
+#
+# Copy this file to `veltris.toml` (or pass it with `--config`) and edit the
+# seed addresses your invitation provided. Do NOT share this file publicly.
+
+network = "beta"
+
+# Isolated data directory — keep beta chain data separate from any other network.
+data_dir = "beta-data"
+
+# Your own local wallet. Generate it yourself with `wallet_gen` and keep the
+# private key secret. NEVER use a wallet file someone else sent you.
+wallet_path = "beta-wallet.json"
+
+# Default beta ports (override only if they clash locally).
+p2p_port = 9633
+rpc_port = 8945
+explorer_port = 8950
+
+# Run without the interactive TUI (recommended for miners/seed operators).
+headless = true
+
+# Private beta seed nodes. Replace with the host:port list from your invitation.
+# These are NOT public — do not post them anywhere.
+seeds = ["BETA_SEED_1_HOST:9633", "BETA_SEED_2_HOST:9633"]
+
+# Storage format. v1 is the current default; pass --storage-format v2 to a node
+# to exercise the append-only store (still under certification).
+# storage_format = "v1"
+
+# Log level: error | warn | info | debug
+log_level = "info"

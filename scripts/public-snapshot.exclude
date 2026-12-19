@@ -1,0 +1,31 @@
+# Paths removed from the public source snapshot by scripts/public-snapshot.sh.
+#
+# One path per line, relative to the repository root; a directory removes
+# everything under it. `#` starts a comment. Every entry is listed in the
+# snapshot manifest, so a removal is always visible to the reviewer.
+#
+# Use this for files that are appropriate in the private development repository
+# but not in the public one. Files that are merely old stay: the public tree is
+# the project's record, and historical documents say they are historical.
+#
+# Decided for the public mining release (Batch B, 2026-10-05): private
+# operational records. Each is a point-in-time account of runs on the project's
+# own machines or of the closed private beta -- host-specific checksums and
+# environment details, private-repository references, internal status -- with
+# no use to a public reader. References to them elsewhere are plain text marked
+# as private development records, and scripts/package-testnet.sh refuses a
+# bundled link to any path listed here. The Debian 13 deployment evidence a
+# public reader needs stays: docs/release/M3B-Linux-Validation-Report.md,
+# redacted of local evidence paths and boot identifiers.
+
+# M-13 local validation on the development machine (self-labelled private).
+docs/release/M13-Local-Validation-Report.md
+# First release-checklist run: one machine's checksums and environment.
+docs/release/Release-Checklist-Run-2026-09-28.md
+# Prototype-era status reports: private-repository name, hardware details.
+RC-STATUS-REPORT.md
+Release-Candidate-Report.md
+# Closed private beta: invitation readiness, operations and issue tracking.
+PRIVATE-BETA-READINESS.md
+BETA-OPERATIONS-READY.md
+docs/BETA-TRACKER.md

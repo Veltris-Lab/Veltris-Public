@@ -1,0 +1,16 @@
+# Files that run or are read on Linux must have LF line endings in every
+# checkout. Without this, a Windows checkout (core.autocrlf=true) turns them into
+# CRLF, and a release bundle built on Windows ships shell scripts that fail on
+# Linux with `$'\r': command not found`.
+*.sh          text eol=lf
+*.service     text eol=lf
+*.logrotate   text eol=lf
+deploy/testnet/linux/*.conf  text eol=lf
+
+# The imported Windows regression harness is verified by digest against the
+# frozen review snapshot it came from (harness/MANIFEST.sha256). Those files
+# are LF in the snapshot, so a checkout must give LF back: with
+# core.autocrlf=true and no rule here, Windows would write CRLF and EVERY
+# manifest line would fail on a fresh clone, making the manifest a claim that
+# only holds on the machine that wrote it. PowerShell and node read LF fine.
+harness/**    text eol=lf

@@ -1,0 +1,7 @@
+invitation_label,platform,cpu,gpu,cuda_available,node_operator,pool_operator,timezone,exercises_assigned,acknowledgment_received,issues_reported
+# TEMPLATE ONLY - copy to deploy/tester-roster.csv (git-ignored) and fill locally.
+# Do NOT record private keys, wallet files, wallet balances, or unnecessary
+# personal information. Identify testers by invitation label only.
+beta-tester-01,Windows 11 x64,Ryzen 7 5800X,RTX 4070,yes,yes,no,UTC-5,"Day1-7",yes,0
+beta-tester-02,Windows 10 x64,Core i5-12400,GTX 1660,yes,yes,yes,UTC+1,"Day1-4;pool",no,0
+beta-tester-03,Windows 11 x64,Ryzen 5 5600,RX 6700 (no CUDA),no,yes,no,UTC+9,"Day1-3;fallback",yes,1

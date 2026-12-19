@@ -1,0 +1,72 @@
+# LEGACY — not the public mining release. This file belongs to the earlier prototype
+# stack or the closed private beta, not to veltris-node and the public testnet.
+# To mine VLTR, see docs/testnet/Mine-VLTR.md.
+# Veltris (VLTR) — PRIVATE BETA seed node #1  (invitation-only)
+#
+# A beta seed is a stable, always-on, NON-MINING node that invited testers
+# contact first to discover the private `beta` network. Run at least three seeds
+# on separate hosts/providers so the beta keeps bootstrapping if one is offline.
+#
+# Copy to `beta-seed-1.toml`, edit for YOUR host, and start with:
+#   node --config beta-seed-1.toml
+#
+# CLI flags override this file. Unknown keys are REJECTED. NEVER put a private
+# key or seed phrase here. Keep the wallet.json this references secret and backed
+# up separately. Do NOT commit a filled-in copy (see .gitignore).
+
+# --- network (isolated private beta) ---
+network = "beta"
+
+# --- data + wallet (UNIQUE per seed — generate locally with wallet_gen) ---
+data_dir = "beta-seed1-data"
+wallet_path = "beta-seed1-wallet.json"
+
+# --- ports ---
+# Distinct ports let all three seeds also run on a single host for local
+# testing. On a real deployment each seed is on its own host and MAY use the
+# beta defaults (9633 / 8945 / 8950).
+#
+# FIREWALL:
+#   - OPEN the P2P port (TCP 9633) to the public internet for inbound peers
+#     (IPv4, and IPv6 where available).
+#   - Do NOT expose the RPC (8945) or explorer (8950) ports. They bind to
+#     127.0.0.1 and must stay local. For remote admin/telemetry use an SSH
+#     tunnel (see docs/Beta-Seed-Deployment.md).
+p2p_port = 9633
+rpc_port = 8945
+explorer_port = 8950
+
+# --- seed / peer bootstrap ---
+# Seed 1 bootstraps from seeds 2 and 3 so the mesh self-heals. Replace the
+# placeholders with the real PRIVATE hostnames/IPs (distribute out of band).
+seeds = [
+  # "BETA_SEED_2_HOST:9635",
+  # "BETA_SEED_3_HOST:9637",
+]
+peers = []
+
+# --- run unattended ---
+headless = true
+
+# --- mempool policy (anti-spam) ---
+max_mempool_txs = 10000
+max_mempool_per_address = 100
+min_relay_fee = "0.000001"
+
+# --- peer misbehavior / ban policy ---
+ban_threshold = 100
+ban_duration_seconds = 3600
+
+# --- logging (rotated by the node up to a size cap; see deployment doc) ---
+log_level = "info"
+log_file = "beta-seed1.log"
+
+# --- mining ---
+# AUTO-MINING DISABLED. A seed discovers peers and relays; it does not mine.
+# (mine_interval is intentionally omitted — do NOT add it on a seed.)
+
+# ---------------------------------------------------------------------------
+# SYSTEM REQUIREMENTS (beta seed): 2+ cores, 2-4 GB RAM, 10 GB SSD, stable
+# public IPv4 (IPv6 optional), inbound P2P reachable, 24/7 uptime with
+# restart-on-failure. See docs/Beta-Seed-Deployment.md.
+# ---------------------------------------------------------------------------

@@ -1,0 +1,11 @@
+# Deliberately empty, and it should stay that way.
+#
+# This list exempts a WHOLE FILE in a WHOLE CATEGORY, which is too coarse to
+# review honestly: a real disclosure added to an exempted file, in the same
+# category, would pass unseen. Its one entry (src/econ_ops/tests.rs, any-home —
+# the fake host paths the log-sanitizer test strips) was migrated on 2026-12-16
+# to scripts/privacy-exceptions.tsv, where an entry is keyed on the SHA-256 of
+# one matched line and exempts nothing else.
+#
+# Put new exceptions there. The mechanism below is kept only so that an older
+# snapshot can still be rebuilt by the script that produced it.

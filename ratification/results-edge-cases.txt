@@ -1,0 +1,95 @@
+== ASERT exponent edges ==
+[PASS] exponent exactly zero -> target unchanged
+       expected=1606938044258990275541962092341162602522202993782792835301376  got=1606938044258990275541962092341162602522202993782792835301376  | exponent=0 factor=65536
+[PASS] exactly one half-life ahead -> exact doubling
+       expected=3213876088517980551083924184682325205044405987565585670602752  got=3213876088517980551083924184682325205044405987565585670602752  | exponent=65536 shifts=1 frac=0
+[PASS] exactly one half-life behind -> exact halving
+       expected=803469022129495137770981046170581301261101496891396417650688  got=803469022129495137770981046170581301261101496891396417650688  | exponent=-65536 shifts=-1 frac=0
+[PASS] negative numerator smaller than denominator: trunc_div(-3,3600) = 0
+       expected=0  got=0  | floor gives -1; four of seven S7 vectors differ
+[PASS] ASERT path for dt-ideal=-3: exponent_num=-196608, trunc exponent=-54
+       expected=-54  got=-54  | floor would give -55; frac=65482 shifts=-1
+[PASS]   ...and the target shrinks slightly (harder)
+       expected=true  got=true
+[PASS] large positive exponent (1000 half-lives) -> << overflow -> POW_LIMIT
+       expected=1809251394333065553493296640760748560207343510400633813116524750123642650624  got=1809251394333065553493296640760748560207343510400633813116524750123642650624  | shifts=1000 overflowSubstituted=true
+[PASS] large negative exponent (fast chain, 200k blocks at 1s) -> underflow clamp to 1
+       expected=1  got=1  | shifts=-8278 (right shift far beyond 256 bits -> 0 -> clamp 1)
+[PASS]   ...clamped value 1 is NOT canonically encodable (defect D-1)
+       expected=true  got=true
+
+== compact-target edges ==
+[PASS] minimum canonical target decodes
+       expected=OK:10000  got=OK:10000
+[PASS] minimum canonical target encodes
+       expected=50397184  got=50397184
+[PASS] maximum permitted target (POW_LIMIT 2^232) decodes under limit
+       expected=OK:10000000000000000000000000000000000000000000000000000000000  got=OK:10000000000000000000000000000000000000000000000000000000000
+[PASS] target above POW_LIMIT rejected
+       expected=TARGET_ABOVE_LIMIT  got=TARGET_ABOVE_LIMIT
+[PASS] doc note: decode vector 5 fails limit in consensus
+       expected=TARGET_ABOVE_LIMIT  got=TARGET_ABOVE_LIMIT
+[PASS] doc note: decode vector 9 fails limit in consensus
+       expected=TARGET_ABOVE_LIMIT  got=TARGET_ABOVE_LIMIT
+[PASS] zero target unreachable: m=0 hits mantissa rule first
+       expected=NON_CANONICAL_MANTISSA  got=NON_CANONICAL_MANTISSA  | TARGET_ZERO is dead code given the mantissa band (observation O-1)
+[PASS] noncanonical: m just below band
+       expected=NON_CANONICAL_MANTISSA  got=NON_CANONICAL_MANTISSA
+[PASS] noncanonical: Bitcoin-style low mantissa
+       expected=NON_CANONICAL_MANTISSA  got=NON_CANONICAL_MANTISSA
+[PASS] exponent below 3
+       expected=INVALID_EXPONENT  got=INVALID_EXPONENT
+[PASS] check order: bad mantissa AND bad exponent -> mantissa reported first
+       expected=NON_CANONICAL_MANTISSA  got=NON_CANONICAL_MANTISSA  | S6 lists the mantissa check first
+[PASS] mantissa boundary 0x010000 ok
+       expected=OK:10000  got=OK:10000
+[PASS] mantissa boundary 0xFFFFFF ok
+       expected=OK:ffffff000000000000000000000000000000000000000000000000000000  got=OK:ffffff000000000000000000000000000000000000000000000000000000
+[PASS] exponent boundary: shift == 256 rejected
+       expected=TARGET_OVERFLOW  got=TARGET_OVERFLOW  | e=35 -> shift 8*(35-3)=256
+[PASS] exponent boundary: e=33 m=2^16 -> exactly 2^256 -> overflow
+       expected=TARGET_OVERFLOW  got=TARGET_OVERFLOW
+[PASS] exponent boundary: e=32 m=0xFFFFFF largest representable, decodes
+       expected=OK:ffffff0000000000000000000000000000000000000000000000000000000000  got=OK:ffffff0000000000000000000000000000000000000000000000000000000000  | top byte of the 256-bit value is 0xFF
+[PASS] encode truncates toward harder: encode(2^24+1) -> 0x04010000
+       expected=67174400  got=67174400
+[PASS]   decoded-back value does not exceed the input
+       expected=true  got=true
+[PASS] encode(T) is the largest representable <= T
+       expected=true  got=true  | T=0xabcdef0000000000000000000012345 enc=0x100abcde dec=0xabcde00000000000000000000000000
+
+== PoW comparison edges ==
+[PASS] digest exactly equal to target -> valid
+       expected=true  got=true
+[PASS] digest one greater than target -> invalid
+       expected=false  got=false
+[PASS] all-zero digest -> valid
+       expected=true  got=true
+[PASS] all-ones digest -> invalid
+       expected=false  got=false
+[PASS] H[31]=01 read big-endian is 1 -> valid
+       expected=true  got=true
+[PASS] H[0]=01 read big-endian is 2^248 -> invalid
+       expected=false  got=false
+[PASS] explicit reversal flips the verdict
+       expected=false  got=false
+
+== work / accumulation edges ==
+[PASS] W(1) = 2^255
+       expected=57896044618658097711785492504343953926634992332820282019728792003956564819968  got=57896044618658097711785492504343953926634992332820282019728792003956564819968
+[PASS] W(2^256-1) = 1 (total function)
+       expected=1  got=1
+[PASS] W(2^232) = 2^24 - 1 (the -1 matters)
+       expected=16777215  got=16777215
+[PASS] cumulative-work saturation at 2^128-1
+       expected=340282366920938463463374607431768211455  got=340282366920938463463374607431768211455  | wrapping accumulation is a chain-split condition (S8)
+[PASS] cumulative-work below cap is exact
+       expected=170141183460469231731687303715884105735  got=170141183460469231731687303715884105735
+
+== timestamp edges ==
+[PASS] now near u64::MAX saturates (wraps would misclassify)
+       expected=VALID  got=VALID
+[PASS] R1 checked before R2: too-old AND too-future reports TOO_OLD
+       expected=TIMESTAMP_TOO_OLD  got=TIMESTAMP_TOO_OLD  | S17: permanently-invalid must not be deferred forever
+
+EDGE-CASE RESULT: 42 passed, 0 failed.

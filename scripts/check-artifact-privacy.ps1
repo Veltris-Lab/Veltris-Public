@@ -1,0 +1,286 @@
+<#
+.SYNOPSIS
+    Refuse release artifacts that name the machine or the person that built them.
+
+.DESCRIPTION
+    The Windows counterpart of check-artifact-privacy.sh, with the same
+    categories and the same rules:
+
+      home         this account's profile directory (USERPROFILE)
+      checkout     this repository's absolute path
+      cargo-home   CARGO_HOME (default %USERPROFILE%\.cargo)
+      rustup-home  RUSTUP_HOME (default %USERPROFILE%\.rustup)
+      username     the account name, in path and name@ forms (bare as well when
+                   it is 5 characters or longer)
+      hostname     the computer name (same length rule; never "localhost")
+      identity     full names ("First Last") and e-mail addresses of this
+                   repository's commit authors, plus every line of
+                   -IdentityFile and of $env:VELTRIS_PRIVACY_IDENTITY
+      any-home     any <drive>:\Users\<name>\, /home/<name>/ or /Users/<name>/
+
+    SEPARATOR SPELLINGS. A Windows path is not only written one way, and a scan
+    that knows one spelling is a scan that can be walked past. Every path needle
+    and the any-home pattern accept, at each separator position:
+
+        \     a plain backslash, as a compiled binary carries it
+        \\    a doubled backslash, as a JSON, JavaScript, C or Rust string
+              literal must spell it
+        /     a forward slash, which Windows accepts everywhere
+        \/    an escaped solidus, which JSON permits
+
+    EXCEPTIONS. -Exceptions names a file of reviewed exceptions, one per line:
+
+        <path> TAB privacy TAB <category> TAB <sha256> TAB <reason>
+
+    where <sha256> is the digest of the exact matched LINE with its trailing
+    newline and any carriage return removed. One exception exempts one known
+    piece of synthetic fixture content and nothing else: any other match in the
+    same file, on any other line, still fails. No directory, file extension or
+    whole file is ever exempt. Entries matching nothing are reported as stale.
+    Binary files take no exceptions: a release artifact is never a fixture.
+
+    Each artifact is searched as raw bytes and with NUL bytes removed, so UTF-16
+    strings are found too. Windows paths are matched case-insensitively and with
+    any of the separator spellings above. Findings are reported by category;
+    values only with -Show.
+
+    Exit status: 0 clean, 1 something found, 2 usage or I/O error.
+
+.EXAMPLE
+    ./scripts/check-artifact-privacy.ps1 target/release/veltris-node.exe
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true, Position = 0, ValueFromRemainingArguments = $true)]
+    [string[]]$Artifact,
+    [string]$IdentityFile,
+    [string]$Exceptions,
+    [string]$RelativeTo,
+    [switch]$Show
+)
+
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+# Paths in the exceptions file are relative to this: the repository root by
+# default, or the tree that -RelativeTo names.
+$relRoot = $root
+if ($RelativeTo) {
+    if (-not (Test-Path $RelativeTo)) { [Console]::Error.WriteLine('-RelativeTo: no such directory'); exit 2 }
+    $relRoot = (Resolve-Path $RelativeTo).Path
+}
+
+$needles = New-Object System.Collections.Generic.List[object]
+function Add-Needle([string]$Category, [string]$Value) {
+    if ([string]::IsNullOrEmpty($Value) -or $Value.Length -lt 3) { return }
+    # Every spelling a file might carry: plain, doubled, forward, escaped solidus.
+    $forms = New-Object System.Collections.Generic.List[string]
+    $forms.Add($Value)
+    if ($Value.Contains('\')) {
+        $forms.Add($Value.Replace('\', '\\'))
+        $forms.Add($Value.Replace('\', '/'))
+        $forms.Add($Value.Replace('\', '\/'))
+    }
+    if ($Value.Contains('/')) {
+        $forms.Add($Value.Replace('/', '\/'))
+    }
+    foreach ($v in ($forms | Select-Object -Unique)) {
+        if ($v.Length -lt 3) { continue }
+        if (-not ($needles | Where-Object { $_.Value -eq $v })) {
+            $needles.Add([pscustomobject]@{ Category = $Category; Value = $v })
+        }
+    }
+}
+function Resolve-Or([string]$Path) {
+    if ($Path -and (Test-Path $Path)) { return (Resolve-Path $Path).Path }
+    return $Path
+}
+
+$profileDir = $env:USERPROFILE
+if (-not $profileDir) { $profileDir = $env:HOME }
+Add-Needle 'home' $profileDir
+Add-Needle 'home' (Resolve-Or $profileDir)
+Add-Needle 'checkout' $root
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path "$profileDir" '.cargo' }
+$rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path "$profileDir" '.rustup' }
+Add-Needle 'cargo-home' (Resolve-Or $cargoHome)
+Add-Needle 'rustup-home' (Resolve-Or $rustupHome)
+
+foreach ($u in @($env:USERNAME, $env:USER) | Where-Object { $_ } | Select-Object -Unique) {
+    Add-Needle 'username' "\Users\$u\"
+    Add-Needle 'username' "/home/$u/"
+    Add-Needle 'username' "$u@"
+    if ($u.Length -ge 5) { Add-Needle 'username' $u }
+}
+foreach ($h in @($env:COMPUTERNAME, [System.Net.Dns]::GetHostName()) | Where-Object { $_ } | Select-Object -Unique) {
+    if ($h -eq 'localhost') { continue }
+    Add-Needle 'hostname' "@$h"
+    if ($h.Length -ge 5) { Add-Needle 'hostname' $h }
+}
+
+$git = Get-Command git -ErrorAction SilentlyContinue
+if ($git) {
+    $people = & git -C $root log --all --format='%an%n%ae%n%cn%n%ce' 2>$null | Sort-Object -Unique
+    foreach ($p in $people) {
+        if ($p -match '@' -or $p -match ' ') { Add-Needle 'identity' $p }
+    }
+}
+if ($IdentityFile) {
+    if (-not (Test-Path $IdentityFile)) { [Console]::Error.WriteLine("cannot read $IdentityFile"); exit 2 }
+    Get-Content $IdentityFile | ForEach-Object { Add-Needle 'identity' $_ }
+}
+if ($env:VELTRIS_PRIVACY_IDENTITY) {
+    $env:VELTRIS_PRIVACY_IDENTITY -split "`n" | ForEach-Object { Add-Needle 'identity' $_.Trim() }
+}
+
+# A separator in any of the four spellings. Longest alternative first so that a
+# doubled backslash is consumed as one separator rather than half of one.
+$sep = '(\\\\|\\/|[\\/])'
+# Matched case-SENSITIVELY, as the shell screen does. The POSIX branches are
+# case-sensitive on purpose: a URL path such as /users/alice/ is not a home
+# directory, and flagging one is how a screen earns being switched off. The
+# Windows branch spells its own case classes, so a drive path still matches
+# either way.
+$anyHome = '(/home/[A-Za-z0-9._-]+/|/Users/[A-Za-z0-9._-]+/|[A-Za-z]:' + $sep + '[Uu][Ss][Ee][Rr][Ss]' + $sep + '[A-Za-z0-9._ -]+' + $sep + ')'
+$latin1 = [System.Text.Encoding]::GetEncoding(28591)
+
+# Reviewed exceptions, keyed path|category|digest-of-the-matched-line.
+$exempt = @{}
+$exemptHit = @{}
+if ($Exceptions) {
+    if (-not (Test-Path $Exceptions)) { [Console]::Error.WriteLine("cannot read $Exceptions"); exit 2 }
+    foreach ($line in (Get-Content $Exceptions)) {
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        $f = $line -split "`t"
+        if ($f.Count -lt 5) { continue }
+        if ($f[1] -ne 'privacy') { continue }
+        if (-not $f[3] -or -not $f[4]) {
+            [Console]::Error.WriteLine("exception for $($f[0]) has no digest or no reason"); exit 2
+        }
+        $exempt["$($f[0])|$($f[2])|$($f[3])"] = $true
+    }
+}
+$sha = [System.Security.Cryptography.SHA256]::Create()
+function Get-LineDigest([string]$Line) {
+    # Hash the line's bytes, trailing CR removed — byte-identical to the shell's
+    # printf '%s' "$line" | sha256sum, because the text was decoded as latin1.
+    $t = $Line.TrimEnd([char]13)
+    $b = $latin1.GetBytes($t)
+    return -join ($sha.ComputeHash($b) | ForEach-Object { $_.ToString('x2') })
+}
+
+function Count-Of([string]$Text, [string]$Needle) {
+    $n = 0; $i = 0
+    while (($i = $Text.IndexOf($Needle, $i, [System.StringComparison]::OrdinalIgnoreCase)) -ge 0) {
+        $n++; $i += $Needle.Length
+    }
+    return $n
+}
+
+$status = 0
+foreach ($a in $Artifact) {
+    if (-not (Test-Path $a -PathType Leaf)) { [Console]::Error.WriteLine("no such file: $a"); exit 2 }
+    $full = (Resolve-Path $a).Path
+    $bytes = [System.IO.File]::ReadAllBytes($full)
+    $raw = $latin1.GetString($bytes)
+    $wide = $raw.Replace([string][char]0, '')
+
+    # Path as the exceptions file spells it: repository-relative, forward slashes.
+    $rel = $full
+    if ($full.StartsWith($relRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $rel = $full.Substring($relRoot.Length).TrimStart("\", "/")
+    }
+    $rel = $rel.Replace('\', '/')
+
+    # What findings are labelled with: the path relative to $relRoot when the
+    # file is inside it, and otherwise only the leaf. An absolute path printed
+    # into a CI log would publish the very thing this screen guards.
+    $disp = Split-Path $a -Leaf
+    if ($rel -notmatch '^([A-Za-z]:|[\\/])') { $disp = $rel }
+    # A NUL byte means binary: no exception applies to a compiled artifact.
+    $textual = $false
+    if ($Exceptions -and ($bytes -notcontains [byte]0)) { $textual = $true }
+    $lines = @()
+    if ($textual) { $lines = $raw -split "`n" }
+
+    $seen = [ordered]@{}
+    $skipped = 0
+    foreach ($n in $needles) {
+        $c = [Math]::Max((Count-Of $raw $n.Value), (Count-Of $wide $n.Value))
+        if ($c -le 0) { continue }
+        if ($textual) {
+            $ex = 0
+            foreach ($l in $lines) {
+                if ((Count-Of $l $n.Value) -le 0) { continue }
+                $d = Get-LineDigest $l
+                $k = "$rel|$($n.Category)|$d"
+                if ($exempt.ContainsKey($k)) { $ex += (Count-Of $l $n.Value); $exemptHit[$k] = $true }
+            }
+            $c -= $ex
+            $skipped += $ex
+            if ($c -le 0) { continue }
+        }
+        $key = if ($Show) { "$($n.Category) ($($n.Value))" } else { $n.Category }
+        $seen[$key] = [int]$seen[$key] + $c
+    }
+
+    $generic = [regex]::Matches($wide, $anyHome)
+    $genericCount = $generic.Count
+    if ($genericCount -gt 0 -and $textual) {
+        $ex = 0
+        foreach ($l in $lines) {
+            $m = [regex]::Matches($l, $anyHome)
+            if ($m.Count -le 0) { continue }
+            $d = Get-LineDigest $l
+            $k = "$rel|any-home|$d"
+            if ($exempt.ContainsKey($k)) { $ex += $m.Count; $exemptHit[$k] = $true }
+        }
+        $genericCount -= $ex
+        $skipped += $ex
+        if ($genericCount -lt 0) { $genericCount = 0 }
+    }
+    if ($genericCount -gt 0) {
+        if ($Show) {
+            foreach ($m in $generic) { $seen["any-home ($($m.Value))"] = [int]$seen["any-home ($($m.Value))"] + 1 }
+        }
+        else { $seen['any-home'] = $genericCount }
+    }
+
+    $name = $disp
+    if ($seen.Count -eq 0) {
+        if ($skipped -gt 0) { Write-Host "clean     $name  ($skipped reviewed exception(s) applied)" }
+        else { Write-Host "clean     $name" }
+    }
+    else {
+        $status = 1
+        Write-Host "LEAKS     $name"
+        foreach ($k in ($seen.Keys | Sort-Object)) { Write-Host ("          {0,-12} {1} occurrence(s)" -f $k, $seen[$k]) }
+        if ($skipped -gt 0) { Write-Host ("          {0,-12} {1} reviewed exception(s) applied" -f '(exempt)', $skipped) }
+        if ($Show -and $textual) {
+            Write-Host '          -- line digests, for writing a reviewed exception --'
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+                if ([regex]::Matches($lines[$i], $anyHome).Count -gt 0) {
+                    Write-Host ("          any-home  line {0,-6} {1}" -f ($i + 1), (Get-LineDigest $lines[$i]))
+                }
+            }
+        }
+    }
+}
+
+$stale = 0
+foreach ($k in $exempt.Keys) {
+    if ($exemptHit.ContainsKey($k)) { continue }
+    if ($stale -eq 0) { Write-Host ''; Write-Host 'STALE exception(s) - listed but matched nothing in the files scanned:' }
+    $stale++
+    Write-Host "  $k"
+}
+
+Write-Host ''
+if ($status -ne 0) {
+    Write-Host 'privacy scan FAILED: the artifacts above name this machine or its user.'
+    Write-Host 'Build them with scripts/build-release.ps1, which remaps these paths.'
+    if (-not $Show) { Write-Host 'Re-run with -Show to see the matched values (do not paste them publicly).' }
+}
+else {
+    Write-Host "privacy scan passed: $($Artifact.Count) artifact(s), $($needles.Count) needle(s) plus any-home paths"
+}
+exit $status

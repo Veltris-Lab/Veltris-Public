@@ -1,0 +1,48 @@
+# Veltris faucet — veltris-private-testnet-1
+#
+# Goes next to a node.toml, in the same data directory: the faucet IS a node.
+# It carries a full chain and serves the relay listener, because relay is
+# pull-based and a transaction it signs can only reach the network by being
+# pulled from it. A faucet with no peers signs payouts that never leave.
+#
+# Everything below is the shipped default except where a comment says otherwise.
+
+# The signing key, relative to the data directory. 64 hex characters, one line,
+# readable only by the service account. There is no compiled-in fallback and no
+# environment variable: a missing key file is a startup failure.
+key_file = "faucet.key"
+
+# The HTTP front door. Loopback, with a reverse proxy in front for TLS and
+# coarse rate limiting. `veltris-faucet check` warns when this is anything else.
+bind = "127.0.0.1"
+port = 28450
+
+# A payout is refused unless a synchronization round succeeded this recently.
+# A faucet paying from a stale view is guessing at its own balance.
+max_sync_age_secs = 300
+
+# How long a payout may go unseen in chain and mempool before it is expired.
+pending_expiry_secs = 3600
+
+# Validate, build, and sign — but never admit or relay, and never record.
+# Turn this on for a rehearsal; a rehearsal that consumed a budget would make
+# the rehearsal the thing to be careful about.
+dry_run = false
+
+[limits]
+# 10 VLTR per request.
+payout_stardust = 1000000000
+per_request_max_stardust = 1000000000
+# A day per address, an hour per source. Deliberately tight: loosening them
+# should be a decision, not an accident.
+per_address_cooldown_secs = 86400
+per_ip_cooldown_secs = 3600
+# A rolling budget that refills — 200 VLTR an hour.
+window_secs = 3600
+window_max_stardust = 20000000000
+# A budget that never refills — 2000 VLTR, a quarter of the genesis allocation.
+# 0 means unbounded, which is a value you have to type on purpose.
+lifetime_max_stardust = 200000000000
+# Audit records kept. Must comfortably exceed the longest cooldown, or a
+# legitimate retry can age out of the replay window and be paid twice.
+audit_retention = 10000
