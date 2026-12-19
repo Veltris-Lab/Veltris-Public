@@ -1,6 +1,6 @@
 # Disclosure: the first block of the public testnet was mined by the founder
 
-**Prepared 2026-12-15. Not published.**
+**Prepared 2026-12-15. Published 2026-12-19 with the initial public commit; the text below is unchanged from the day it was written.**
 
 On **2026-11-12 at 16:01:29 UTC** the Veltris public testnet
 (`veltris-public-testnet-1`) reached height 1. That block was mined by me, the

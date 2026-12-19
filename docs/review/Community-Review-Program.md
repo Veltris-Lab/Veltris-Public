@@ -1,8 +1,10 @@
 # The Veltris community security review programme
 
-**Status: PREPARED, NOT OPEN.** No reviewer has been approached, no repository is
-public, and no finding has been received. Prepared 2026-12-17 under the approved
-community-first audit strategy
+**Status: OPEN FOR REVIEW.** The source is public at
+<https://github.com/Veltris-Lab/Veltris-Public>. **No reviewer has been
+approached, no reviewer of record exists, and no finding has been received** —
+the programme is open, not populated, and an open programme is not an audit.
+Prepared 2026-12-17 under the approved community-first audit strategy
 ([`Community-Audit-Proposal-2026-12-17.md`](../release/Community-Audit-Proposal-2026-12-17.md)).
 
 **M-11 is unchanged and is not being worked around.** This programme exists to
@@ -129,9 +131,11 @@ findings controls its own gate. Three rules make that harder:
 
 * **An unexecuted control is not a passing control.** If a test, check or defence
   does not actually run in the shipped configuration, it is rated as if absent.
-  (The provenance suite's eight strongest controls do not run on the current
-  host; a sanitizer once broke a security assertion that failed only because it
-  was executed rather than read.)
+  (Two provenance controls, `BP401` and `BP411`, fail on the current build host
+  because the rebuild outputs they compare against are gone. They are
+  availability preconditions, so the comparisons behind them are never exercised
+  and are rated unavailable. A sanitizer once broke a security assertion that
+  failed only because it was executed rather than read.)
 * **An unreviewed area is not a passing area.** Tracks with no reviewer of record
   are reported as **unreviewed**, never as clean. This is stated here because the
   instruction establishing this programme requires it, and because it is the

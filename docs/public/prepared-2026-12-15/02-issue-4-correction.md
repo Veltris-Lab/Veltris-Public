@@ -1,6 +1,6 @@
 # Correction to public issue #4
 
-**Prepared 2026-12-15. Not published. Publish together with, or after, the
+**Prepared 2026-12-15. Published 2026-12-19 with the initial public commit. It was written to be published together with, or after, the
 founder-mining disclosure — never before it.**
 
 ---

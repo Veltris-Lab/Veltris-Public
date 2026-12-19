@@ -15,9 +15,12 @@
 
 > ⚠️ **Read this first.** Veltris is **experimental, pre-release software**.
 >
-> - **The public testnet, `veltris-public-testnet-1`, is not running.** No
->   genesis or seed list for it is published in this repository, so the node
->   refuses that network until they are. A fuller record of its operational history will be published separately.
+> - **The public testnet, `veltris-public-testnet-1`, is not running.** It ran
+>   from 2026-11-04 and stopped on 2026-12-05 with one block mined. No seed list
+>   for it is published here, so the node refuses that network. The operational
+>   record, and the disclosure that the single block was mined by the founder,
+>   are in
+>   [docs/public/prepared-2026-12-15/](docs/public/prepared-2026-12-15/).
 > - **There is no mainnet**, and running the public testnet is not a claim that
 >   the mainnet criteria are met ([Mainnet-Criteria](docs/Mainnet-Criteria.md)).
 > - **Testnet VLTR is test currency.** It does not carry over to any future

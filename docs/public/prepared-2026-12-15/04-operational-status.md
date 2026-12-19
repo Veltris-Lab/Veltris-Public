@@ -1,6 +1,6 @@
 # Public testnet: operational status
 
-**Prepared 2026-12-15. Not published.** Accurate as of 2026-12-15.
+**Prepared 2026-12-15. Published 2026-12-19 with the initial public commit; the text below is unchanged from the day it was written.** Accurate as of 2026-12-15.
 
 ## Short version
 

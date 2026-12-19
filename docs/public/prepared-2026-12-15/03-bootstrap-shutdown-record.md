@@ -1,6 +1,6 @@
 # Record: the public-testnet bootstrap shutdown, 2026-12-05
 
-**Prepared 2026-12-15. Not published.**
+**Prepared 2026-12-15. Published 2026-12-19 with the initial public commit; the text below is unchanged from the day it was written.**
 
 This record exists because the shutdown was not recorded anywhere at the time.
 The network stopped serving and no document in the project said so — which is why

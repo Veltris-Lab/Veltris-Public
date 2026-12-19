@@ -1,6 +1,6 @@
 # Proposed recovery and revised validation schedule
 
-**Prepared 2026-12-15. Not published. Nothing in it has been started, and the
+**Prepared 2026-12-15. Published 2026-12-19 with the initial public commit. Nothing in it has been started, and the
 restart itself needs a separate decision.**
 
 ## What makes a recovery possible

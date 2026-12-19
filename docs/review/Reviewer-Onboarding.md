@@ -1,8 +1,11 @@
 # Reviewer onboarding — read this first
 
-**Status: PREPARED, NOT OPEN.** The repository is not public yet and no review
-has begun. When it opens, this is the page a volunteer security reviewer starts
-from.
+**Status: OPEN.** The source is public at
+<https://github.com/Veltris-Lab/Veltris-Public> and independent community review
+is open. This is the page to start from.
+
+**No review has been completed, and none is under way that the project knows of.**
+"Open" means the door is open, nothing more.
 
 You are being asked to look for defects in a from-scratch proof-of-work
 blockchain that has **never been audited by anyone outside the project**. The
@@ -101,9 +104,16 @@ A sample of what is already known and does **not** need rediscovering:
 * **Power-loss durability has never been tested.** Zero evidence, not partial.
 * **Two-account Windows signing IPC has never been exercised live.** It needs
   administrator rights and two disposable accounts.
-* **Eight build-provenance controls do not execute** on the project's current
-  host, because the prior-cycle rebuild artefacts they compare against were
-  swept. They are **unexecuted, not passing**.
+* **Two build-provenance controls FAIL** on the current build host: `BP401`
+  ("the commit-2 rebuild is available for the real comparison") and `BP411`
+  ("the snapshot rebuild is available for the negative control"). The
+  prior-cycle rebuild outputs they compare against were swept from that host.
+  The suite reports **44 unique test ids: 42 passed, 2 failed** — nothing is
+  silently skipped, these two report as failures. But both are *availability
+  preconditions*, so the real rebuild comparison and the negative control they
+  guard are **not exercised at all** and must be read as unavailable rather than
+  as passing. (An earlier revision of this page said *eight* controls do not
+  execute. No run on this host supports that figure; it is withdrawn.)
 * **The `tiny_http` denial behaviour is measured and documented** — oversized
   declared length, stalled `Content-Length`, threads held after disconnect. The
   exposable services were moved off it; three internal ones still use it bound to
@@ -121,11 +131,12 @@ Say that it is a confirmation.
 
 | | |
 |---|---|
-| Library tests | `cargo test --lib` — 2,128 pass / 0 fail / 4 ignored at the audited commit |
-| Integration targets | 92 of 92 green, 2,623 assertions, 18 ignored |
+| Library tests, LATEST FULL RUN | `cargo test --lib` — **2,191 passed / 2 FAILED**. Both failures are open; see section 7. |
+| Library tests, historical | 2,128 passed / 0 failed / 4 ignored **at the earlier audited commit**. History, not the current state, and it does not supersede the line above. |
+| Integration targets, historical | 92 of 92 green, 2,623 assertions, 18 ignored, at that same earlier commit |
 | With the experimental gate | `cargo test --features experimental-ap1 --lib` |
 | Privacy screens | `scripts/check-artifact-privacy.sh`, `scripts/check-private-keys.sh` |
-| Screen self-test | `scripts/privacy-scanner-controls.sh` — 59 controls, including negative ones |
+| Screen self-test | `scripts/privacy-scanner-controls.sh` — reports **69 PASS lines**, which are *not* 69 controls; see section 7 |
 | Snapshot verification | `scripts/verify-snapshot.sh` against the published manifest |
 
 **Intermittency is real and is being tracked.** Several suites have historically
@@ -201,3 +212,28 @@ The third question is the one that matters. There is no premine, so nobody holds
 a pre-genesis stake — but a reviewer who finds a consensus weakness and plans to
 mine at launch has an incentive not to report it. Declaring that does not
 disqualify you. Concealing it is the only answer that does.
+
+---
+
+## 7. Two counts on this page that are easy to misread
+
+**The library result.** The latest full library run is **2,191 passed and 2
+failed**. The two are `econ_node::tests::five_nodes_synchronize` and
+`econ_node::tests::sq783_a_legacy_operation_record_does_not_outrank_a_tombstone`.
+Both passed when re-run on their own. That is evidence of **intermittency, not of
+a clean suite**, and both are open. The earlier 2,128 / 0 / 4 figure belongs to a
+previous commit and is kept above only so the two are not confused. A focused
+re-run does not replace a full-suite failure.
+
+**The screen self-test.** `privacy-scanner-controls.sh` prints `controls: 69
+passed, 0 failed`. That counter increments once per emitted line. The script
+contains **16 distinct control assertions**; loops multiply them — one line per
+fixture, one per shell, and **one line per entry in
+`scripts/privacy-exceptions.tsv`** (8 entries today). So adding a single reviewed
+exception raises the reported number by one **without anyone writing a new
+control**, which is exactly what happened when it went from 68 to 69. Read the 69
+as "every control passed", never as "there are 69 controls".
+
+**Neither number is evidence that this code has been audited.** Nobody outside
+the project has reviewed it. [`PUBLICATION.md`](../../PUBLICATION.md) states the
+same figures from the publication side.

@@ -1,9 +1,13 @@
-# Prepared, not published
+# Records for public-testnet participants
 
-Five records drafted 2026-12-15 for the public-testnet participants. **None of
-these has been published anywhere, and publishing any of them is a separate
-decision.** They are in Git so that what would be said is reviewable before it is
-said, rather than drafted under time pressure on the day.
+Five records drafted 2026-12-15 for the public-testnet participants. They were
+held unpublished while their wording was reviewed, and they became public on
+**2026-12-19** as part of this repository's initial commit. **Their text is
+unchanged from the day each was written** - only the "not published" lines in
+their headers were corrected, because a published page asserting it is
+unpublished is simply wrong. They are in Git so that what would be said was
+reviewable before it was said, rather than drafted under time pressure on the
+day.
 
 | file | what it is |
 |---|---|
