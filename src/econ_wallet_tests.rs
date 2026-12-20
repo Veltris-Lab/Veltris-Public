@@ -1879,13 +1879,25 @@ mod m13 {
         w.set_birth_height(5);
         assert!(w.save().is_err());
 
+        // THE HEX FORMS ARE BOUND TO NAMES FIRST, and must be. Written inline as
+        // `hex::encode(..).as_bytes()` the array borrows a String that is dropped
+        // at the end of that expression -- E0716, three of them, which is what
+        // the first hosted Linux build of this test said. The two raw entries
+        // below are rvalues borrowed directly in a `let`, so temporary lifetime
+        // extension covers them; a method call on the temporary blocks it, which
+        // is why exactly these three were rejected and those two were not.
+        // THIS FILE IS `#[cfg(unix)]` AND CANNOT BE COMPILED ON THE WINDOWS HOST
+        // IT WAS WRITTEN ON -- only CI sees it, so it is checked by eye here.
+        let key_hex = hex::encode([0x5Bu8; 32]);
+        let key_hex_upper = hex::encode_upper([0x5Bu8; 32]);
+        let pkh_hex = hex::encode(pkh_of(0x5B));
         let needles: [&[u8]; 7] = [
             &[0x5Bu8; 32][..],
-            hex::encode([0x5Bu8; 32]).as_bytes(),
-            hex::encode_upper([0x5Bu8; 32]).as_bytes(),
+            key_hex.as_bytes(),
+            key_hex_upper.as_bytes(),
             b"temp-secret-label",
             &pkh_of(0x5B)[..],
-            hex::encode(pkh_of(0x5B)).as_bytes(),
+            pkh_hex.as_bytes(),
             PASS,
         ];
 
