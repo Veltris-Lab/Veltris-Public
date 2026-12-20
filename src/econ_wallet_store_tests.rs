@@ -896,8 +896,36 @@ mod h6 {
         let path = dir.join("wallet.vwlt");
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("occupied"), b"x").unwrap();
-        assert!(save_at(&path, &marked_doc()).is_err());
+        let refused = save_at(&path, &marked_doc());
+        assert!(refused.is_err());
         let tmp = dir.join("wallet.vwlt.tmp");
+        // DIAGNOSTIC, first hosted Linux run (2026-12-20). On Linux this test
+        // fails with NotFound on `tmp`: the temp this test is named after is not
+        // there. The write path was read end to end -- write_atomic ->
+        // stage_volatile -> install -- and nothing in it removes the temp, there
+        // is no Drop on Staged, and settle() returns early off Windows. So the
+        // cause is not established from the source, and this prints the state
+        // rather than letting a bare unwrap report only "No such file".
+        // Remove once the cause is known; do not adjust the assertions to match
+        // whatever Linux happens to do.
+        if !tmp.exists() {
+            eprintln!("H6-DIAG refusal was: {refused:?}");
+            eprintln!("H6-DIAG expected temp absent: {}", tmp.display());
+            match std::fs::read_dir(&dir) {
+                Ok(entries) => {
+                    for e in entries.flatten() {
+                        let md = e.metadata().ok();
+                        eprintln!(
+                            "H6-DIAG   entry {:?} dir={:?} len={:?}",
+                            e.file_name(),
+                            md.as_ref().map(|m| m.is_dir()),
+                            md.as_ref().map(|m| m.len())
+                        );
+                    }
+                }
+                Err(e) => eprintln!("H6-DIAG   the scratch directory itself: {e}"),
+            }
+        }
         assert!(holds_mark(&tmp));
         assert_eq!(mode(&tmp), 0o600);
         let _ = std::fs::remove_dir_all(&dir);
