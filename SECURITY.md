@@ -1,10 +1,23 @@
 # Security Policy
 
-Veltris is **experimental, pre-release software**. There is no mainnet, and no
-public testnet running. There has been **no independent external security audit**.
+Veltris is **experimental, pre-release software**. There is no mainnet. The
+public testnet launched, is currently **suspended**, and its recovered chain has
+been verified but not restarted — see
+[KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md#restoration-status-2026-12-20).
+There has been **no independent external security audit**, and the restoration
+work is not one: it is the same operator measuring their own system.
 This document says how to report a vulnerability, what to expect, and — because
 a reporting channel that does not exist is worse than none — exactly which
 channel exists today.
+
+**Review is wanted, and the most useful place to start** is the storage and
+wallet code paths: a defect was found there on 2026-12-20 in which corruption of
+a committed block body was mistaken for an interrupted write and the file was
+truncated, destroying data silently. It is corrected and has regression
+controls, but it had passed every test for 28 development cycles because the one
+test that covered it asserted a hand-built object instead of the production
+path. Tests that avoid the real entry point are exactly what an outside reader
+notices and the author does not.
 
 ## Status of the reporting channel
 

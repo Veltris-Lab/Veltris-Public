@@ -1,10 +1,62 @@
 # Veltris — Known Limitations
 
 ## Scope
-- **No mainnet, and the public testnet has not launched.** Its genesis and seed
-  list do not exist yet. Testnet VLTR is test currency: it does not carry over
-  to any mainnet, and test networks can be reset.
-- **No independent external security audit** has taken place.
+- **No mainnet.** Testnet VLTR is test currency: it does not carry over to any
+  mainnet, and test networks can be reset.
+- **The public testnet launched and is currently suspended, pending
+  restoration.** Its genesis exists and its chain is recovered; see
+  [Restoration status](#restoration-status-2026-12-20) below. The earlier text
+  here — that the network "has not launched" and that "its genesis and seed list
+  do not exist yet" — was left behind by events and is corrected.
+- **No independent external security audit** has taken place. The invitation in
+  [SECURITY.md](SECURITY.md) is open and remains open: nothing in this file, and
+  nothing in the restoration work, is an independent review.
+
+## Restoration status (2026-12-20)
+
+The public testnet `veltris-public-testnet-1` ran, was suspended, and its chain
+has been recovered and verified. **It has not been restarted.** What is
+established, and what is not:
+
+**Established by measurement.**
+- The recovered chain is the historical one: genesis
+  `005f52bbf8b19404486ab415fa43616e3b496f3f2f0d60f99cb3fccfce05a0ab`, height 1,
+  tip `00a316c1f3fb42fbef3b8514dbcf2eda35450648721418597c5843bd66a8e5d0`,
+  recorded issuance 10,000,000,000 stardust (100 VLTR), no premine.
+- Every block body verifies against its header, and replaying the economic
+  branch from genesis reproduces the persisted UTXO state and issuance
+  (`veltris-node verify-chain`, added for exactly this purpose).
+- A restored node starts, stops and restarts on a copy of that chain without
+  changing a byte of it, with mining off and peers empty.
+
+**Not established, and not claimed.**
+- No independent acceptance of any of the above. One operator measured it.
+- No mainnet readiness. Mainnet is not authorized and has no date.
+- Public onion reachability: unrun. The procedure exists; the service does not.
+- A feature-enabled (`experimental-ap1`) build has **no acceptance run of its
+  own**; the project's own guard test `this_test_run_itself_has_ap1_off` fails
+  by design when the feature is on, precisely to say that a feature-enabled
+  build is **not** the release configuration.
+
+**Corrections this work produced**, both of which are in this repository:
+- The block-body store treated corruption of a committed record as a torn tail
+  and **truncated the file, destroying that body and every body after it**,
+  silently. One flipped byte reduced a 349-byte store to a 12-byte file header
+  while the node started and reported the correct height and tip. Corrected;
+  three regression controls added.
+- On Unix, `init` created its data directory at 0755, and the volatile-backup
+  warning never fired at all because it only recognised Windows' temporary
+  directory. Both corrected.
+
+## Continuous integration
+
+CI runs on this repository (Linux and Windows). **It is not green.** It was
+enabled for the first time on 2026-12-20, having never run before, and the
+first run failed five of eight jobs. The source did not compile on Linux at all
+until then, so no Rust test had ever executed on that platform. Current state
+and the remaining failures are visible in the Actions tab; they are being worked
+through and are not hidden. A reviewer should assume any job not currently
+passing is a real, open item.
 
 ## The current node stack (`veltris-node`, `veltris-faucet`, `veltris-ops`)
 
@@ -13,8 +65,9 @@ The authoritative list is
 §9. In short:
 
 - `veltris-public-testnet-1` (fair launch: no premine, no faucet or creator
-  allocation) waits for its genesis ceremony and its independent seed
-  operators; until then the node refuses it.
+  allocation) **has its genesis and is the default network**; the node no longer
+  refuses it. It still has no independent seed operators — the seed list ships
+  empty and peers must be supplied explicitly.
 - `veltris-private-testnet-1` is a closed test network: its faucet key is
   published, its difficulty is trivial, and it has no seed nodes.
 - No automatic peer discovery: nodes use the seed list the release carries and
@@ -22,9 +75,24 @@ The authoritative list is
   ([Static-Bootstrap-Policy](docs/testnet/Static-Bootstrap-Policy.md)).
 - Mining is built-in CPU mining on one core; no GPU or pool mining interface.
 - The wallet lives in the node: one key, no HD derivation. It can be encrypted
-  at rest with a passphrase (not yet on Windows).
-- Linux x86_64 is the only platform of the initial public release.
-- Every P2P protocol is plaintext.
+  at rest with a passphrase, **on Windows as well as Unix** — the earlier "not
+  yet on Windows" is out of date. A Veltris wallet has **no seed phrase**: the
+  wallet file is the only copy, which is why `wallet verify-backup` exists.
+  Deterministic (HD) derivation exists only on an isolated branch that has not
+  been reviewed, is not in this repository, and is not what a restored node
+  runs.
+- The passphrase is never read from an argument, an environment variable,
+  `node.toml`, or the network: only `--passphrase-fd`, the systemd credential
+  `veltris-wallet-passphrase`, or a no-echo terminal prompt.
+- Linux x86_64 is the only platform of the initial public release. Windows
+  builds and runs, and is the platform most of the test evidence comes from.
+- Every P2P protocol is plaintext. Onion transport is available for OUTBOUND
+  dialling (`[tor.dial]`). **Inbound onion admission in-process
+  (`[tor.ingress]`) is EXPERIMENTAL and every reviewed build refuses it**, by
+  design: "a configuration key is not how an unreviewed network surface gets
+  turned on." Accepting inbound onion peers requires the Tor daemon's own
+  hidden-service mapping onto the node's loopback port, which is the supported
+  route and is not the same thing as enabling the ingress.
 - Behaviour across real NAT routers and the open internet is not yet validated.
 - No published release and no release-signing key yet
   ([Release-Authentication](docs/release/Release-Authentication.md)).
