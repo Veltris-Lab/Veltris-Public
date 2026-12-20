@@ -830,6 +830,21 @@ impl EconomicChain {
         self.bodies.len()
     }
 
+    /// Deeply verify every persisted block body: the store's file header, each
+    /// record's CRC, the header and body decode, the Merkle binding between them,
+    /// and that each record's key equals the recomputed `header_pow_hash`.
+    /// Returns the number of bodies verified.
+    ///
+    /// Opening the chain does NOT do this. The open path replays header
+    /// proof-of-work and checks the economic state's own checksum, but it indexes
+    /// bodies on frame integrity alone and leaves the deep parse to whoever reads
+    /// one. A chain can therefore open, report a correct height and tip, and serve
+    /// `status` without any body ever having been validated. This is the operator's
+    /// way to ask for that validation; nothing calls it on their behalf.
+    pub fn verify_bodies(&self) -> Result<usize, ChainIntegrationError> {
+        self.bodies.verify_store().map_err(Into::into)
+    }
+
     /// The network magic (needed by the body-networking layer to derive identities).
     pub fn network_magic(&self) -> u32 {
         self.config.spec.params().network_magic()

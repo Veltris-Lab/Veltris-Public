@@ -281,7 +281,20 @@ struct RecordLoc {
 /// logical end of intact data (`good_end`). Stops at the first structurally broken
 /// record (a torn tail) without touching earlier records. Only frame integrity and
 /// the record CRC are checked here — the deep header/body parse happens on read.
-fn scan_bytes(buf: &[u8]) -> (HashMap<HeaderId, RecordLoc>, usize) {
+///
+/// The third element distinguishes WHY the scan stopped. A torn tail — the file
+/// ends part-way through a record — is `None`: that is the ordinary state of a
+/// store whose node was interrupted mid-append, and it is recoverable by
+/// truncation. A record that is PRESENT IN FULL but whose CRC does not match is
+/// `Some(CrcMismatch)`: every byte the writer meant to write is there, so the
+/// bytes were altered after they were committed. The two must not be conflated.
+/// Treating the second as a torn tail made `open` truncate committed bodies away
+/// and `fsync` the loss without an error — directly against this module's own
+/// contract that "the loader never silently repairs earlier data". Measured on
+/// the recovered historical testnet: flipping ONE payload byte took a 349-byte
+/// store with the only block's body down to a 12-byte file header, while the node
+/// still started and reported the correct height and tip.
+fn scan_bytes(buf: &[u8]) -> (HashMap<HeaderId, RecordLoc>, usize, Option<BodyStoreError>) {
     let mut index: HashMap<HeaderId, RecordLoc> = HashMap::new();
     let n = buf.len();
     let mut pos = FILE_HEADER_LEN;
@@ -306,7 +319,15 @@ fn scan_bytes(buf: &[u8]) -> (HashMap<HeaderId, RecordLoc>, usize) {
         let crc_off = pos + RECORD_PREFIX + payload_len;
         let stored_crc = read_u32(buf, crc_off);
         if crc32c(&buf[pos..crc_off]) != stored_crc {
-            break; // torn / corrupt tail
+            // The length check above already established that this record is
+            // present in full, so this is NOT a torn tail: the bytes were
+            // altered after the writer committed them. Report it instead of
+            // silently dropping the record and every record after it.
+            return (
+                index,
+                pos,
+                Some(BodyStoreError::CrcMismatch { offset: pos as u64 }),
+            );
         }
         let mut key = [0u8; 32];
         key.copy_from_slice(&buf[pos + 4..pos + 36]);
@@ -321,7 +342,7 @@ fn scan_bytes(buf: &[u8]) -> (HashMap<HeaderId, RecordLoc>, usize) {
         );
         pos += rec_len;
     }
-    (index, pos)
+    (index, pos, None)
 }
 
 // ---------------------------------------------------------------------------
@@ -414,7 +435,14 @@ impl BodyStore {
     pub fn open(cfg: BodyStoreConfig) -> Result<BodyStore, BodyStoreError> {
         let bytes = std::fs::read(&cfg.path).map_err(io_err)?;
         check_file_header(&bytes)?;
-        let (index, good_end) = scan_bytes(&bytes);
+        let (index, good_end, corrupt) = scan_bytes(&bytes);
+        // Corruption of a COMMITTED record is not recoverable by truncation, and
+        // truncating it would destroy that record and every record after it. Fail
+        // before touching the file; `verify_store` names what is wrong, and the
+        // operator decides. Only a torn tail is recovered below.
+        if let Some(e) = corrupt {
+            return Err(e);
+        }
         // Recovery: drop a torn tail so subsequent appends start from clean data.
         if bytes.len() > good_end {
             let f = std::fs::OpenOptions::new()
@@ -451,7 +479,14 @@ impl BodyStore {
     pub fn open_read_only(cfg: BodyStoreConfig) -> Result<BodyStore, BodyStoreError> {
         let bytes = std::fs::read(&cfg.path).map_err(io_err)?;
         check_file_header(&bytes)?;
-        let (index, good_end) = scan_bytes(&bytes);
+        let (index, good_end, corrupt) = scan_bytes(&bytes);
+        // A torn tail is still reported rather than refused, for the reason
+        // above. Corruption of a committed record is different: reporting a
+        // smaller body count as though the store were merely interrupted would
+        // hide it, so it is surfaced. Nothing is written either way.
+        if let Some(e) = corrupt {
+            return Err(e);
+        }
         Ok(BodyStore {
             cfg,
             index,
@@ -621,7 +656,13 @@ impl BodyStore {
             pos += rec_len;
         }
         atomic_write(&self.cfg.path, &out)?;
-        let (index, good_end) = scan_bytes(&out);
+        // The image was rebuilt from records this store had already verified, so
+        // a corruption report here would mean a defect in the rebuild rather than
+        // damage on disk. Surface it either way instead of discarding it.
+        let (index, good_end, corrupt) = scan_bytes(&out);
+        if let Some(e) = corrupt {
+            return Err(e);
+        }
         self.index = index;
         self.valid_len = good_end as u64;
         Ok(())
@@ -1019,8 +1060,19 @@ mod tests {
         let off = FILE_HEADER_LEN + RECORD_PREFIX + 4;
         bytes[off] ^= 0xFF;
         std::fs::write(&path, &bytes).unwrap();
-        // open() treats the broken record as a torn tail and recovers to empty; but a
-        // store that still indexes it (constructed directly) fails verify_store.
+        // open() USED TO treat this broken record as a torn tail and recover to
+        // empty -- silently destroying the committed body. It must refuse, and it
+        // must leave the file alone so the bytes can still be examined.
+        assert!(matches!(
+            BodyStore::open(cfg(path.clone())).unwrap_err(),
+            BodyStoreError::CrcMismatch { .. }
+        ));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bytes,
+            "a refused open must not have truncated or otherwise rewritten the store"
+        );
+        // A store that still indexes it (constructed directly) fails verify_store.
         let store = BodyStore {
             cfg: cfg(path.clone()),
             index: {
@@ -1040,6 +1092,114 @@ mod tests {
             store.verify_store().unwrap_err(),
             BodyStoreError::CrcMismatch { .. }
         ));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// POSITIVE CONTROL. Intact historical-shaped data must still open, index
+    /// every body, verify deeply, and come back off disk byte-for-byte unchanged.
+    /// Without this, a loader that refused everything would pass the negatives.
+    #[test]
+    fn an_intact_store_opens_verifies_and_is_not_rewritten() {
+        let path = tmp("intact");
+        let mut keys = Vec::new();
+        {
+            let mut store = BodyStore::create(cfg(path.clone())).unwrap();
+            for h in 1..=3u64 {
+                let b = coinbase_body(h, h as u8);
+                keys.push(store.store_body(&header_for(h, h, &b), &b).unwrap());
+            }
+        }
+        let before = std::fs::read(&path).unwrap();
+        let store = BodyStore::open(cfg(path.clone())).unwrap();
+        assert_eq!(store.len(), 3);
+        assert_eq!(store.verify_store().unwrap(), 3);
+        for k in &keys {
+            let loaded = store.load_body(k).unwrap();
+            assert_eq!(&loaded.hash, k);
+            assert_eq!(loaded.body.merkle_root(), loaded.header.merkle_root);
+        }
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "opening an intact store must not rewrite it"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// NEGATIVE CONTROL, and the one that matters. Corruption of an EARLY record
+    /// must not be mistaken for a torn tail: the records after it are committed
+    /// data and truncating to the corrupt record's offset would destroy them all.
+    /// Measured against the recovered historical testnet before the correction:
+    /// one flipped byte reduced the body store to its 12-byte file header while
+    /// the node started and reported the correct height and tip.
+    #[test]
+    fn corruption_of_an_early_record_never_destroys_the_records_after_it() {
+        let path = tmp("earlycorrupt");
+        {
+            let mut store = BodyStore::create(cfg(path.clone())).unwrap();
+            for h in 1..=3u64 {
+                let b = coinbase_body(h, h as u8);
+                store.store_body(&header_for(h, h, &b), &b).unwrap();
+            }
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        let len_before = bytes.len();
+        // Inside the FIRST record's payload, with two whole records following it.
+        bytes[FILE_HEADER_LEN + RECORD_PREFIX + 8] ^= 0xFF;
+        std::fs::write(&path, &bytes).unwrap();
+
+        let err = BodyStore::open(cfg(path.clone())).unwrap_err();
+        assert!(
+            matches!(err, BodyStoreError::CrcMismatch { offset } if offset == FILE_HEADER_LEN as u64),
+            "a complete-but-altered record must be reported as corruption at its own \
+             offset, not swallowed as a torn tail: got {err:?}"
+        );
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(
+            after.len(),
+            len_before,
+            "the store was truncated: records committed AFTER the corrupt one were destroyed"
+        );
+        assert_eq!(after, bytes, "the store was rewritten by a failed open");
+        // The read-only path must not hide it either, and must not write.
+        assert!(matches!(
+            BodyStore::open_read_only(cfg(path.clone())).unwrap_err(),
+            BodyStoreError::CrcMismatch { .. }
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The correction must NOT have turned ordinary crash recovery into a refusal.
+    /// A genuinely incomplete trailing record -- fewer bytes than its own framing
+    /// declares -- is still a torn tail, still recovered, and the intact records
+    /// before it are still there.
+    #[test]
+    fn a_genuinely_incomplete_trailing_record_is_still_recovered() {
+        let path = tmp("stilltorn");
+        {
+            let mut store = BodyStore::create(cfg(path.clone())).unwrap();
+            for h in 1..=2u64 {
+                let b = coinbase_body(h, h as u8);
+                store.store_body(&header_for(h, h, &b), &b).unwrap();
+            }
+        }
+        // A record that declares a payload but stops part-way through it: the
+        // writer was interrupted, and the missing bytes are the proof.
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(&RECORD_MAGIC).unwrap();
+            f.write_all(&[0x11; 32]).unwrap(); // key
+            f.write_all(&4096u32.to_le_bytes()).unwrap(); // payload_len it never wrote
+            f.write_all(&[0x22; 64]).unwrap(); // only a fragment of it
+            f.sync_all().unwrap();
+        }
+        let store = BodyStore::open(cfg(path.clone())).unwrap();
+        assert_eq!(store.len(), 2, "the intact records must survive recovery");
+        assert_eq!(store.verify_store().unwrap(), 2);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

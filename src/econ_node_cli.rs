@@ -31,6 +31,16 @@ COMMANDS:
     start     Run the node: serve peers, sync, optionally mine.
     status    Print the node's state and exit.
     check     Validate node.toml and report problems, without starting.
+    verify-chain
+              Deeply verify the chain in this data directory and exit, without
+              starting. Checks every persisted block body -- record CRC, the
+              header and body decode, the Merkle binding, and that each record's
+              key equals the recomputed proof-of-work hash -- and then replays
+              the economic branch from genesis and requires it to reproduce the
+              persisted UTXO state and issuance. Opening a chain does NOT do
+              either of these: a chain can open and report a correct height and
+              tip with no body ever validated. Read-only; writes nothing and
+              takes the chain only as a reader. Needs the node stopped.
     genesis   Print this network's genesis and allocation, and exit.
     address   Print the node wallet's payout address, and exit.
     send      Pay from the running node's wallet: --to <ADDRESS> --amount <VLTR>.
@@ -503,6 +513,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "tx" => tx(&opts),
         "check" => check(&opts),
+        "verify-chain" => verify_chain(&opts),
         "wallet verify-backup" => wallet_verify_backup(&opts),
         "wallet encrypt" => wallet_encrypt(&opts),
         "wallet decrypt" => wallet_decrypt(&opts),
@@ -580,6 +591,114 @@ fn status_when_chain_stayed_held(opts: &Options, config: &NodeConfig) -> Result<
         STATUS_CHAIN_WAIT.as_secs(),
         opts.dir.display()
     ))
+}
+
+/// A 32-byte identity as lower-case hex, the form every other Veltris surface
+/// prints, so an operator can compare it against a recorded value by eye.
+fn hex32(bytes: &[u8; 32]) -> String {
+    use core::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(64), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// `verify-chain`: deep verification of what is on disk, and the answer to a
+/// question `status` cannot answer.
+///
+/// WHY THIS EXISTS. Opening a chain validates less than an operator assumes. The
+/// load path replays header proof-of-work and checks each store's own checksum,
+/// so a header whose nonce was altered is refused -- but bodies are indexed on
+/// frame integrity alone, and the deep parse is left to whoever later reads one.
+/// A chain will therefore open, report the right height and tip, and answer
+/// `status` without a single body having been validated against its header. The
+/// two mechanisms that do validate -- `verify_bodies` and `verify_replay` --
+/// already existed in the library and nothing reachable from the command line
+/// called either of them. This calls both.
+///
+/// It does NOT open the wallet. The chain is what is being verified, so the
+/// wallet policy, the passphrase and the wallet lock are all irrelevant here;
+/// requiring a passphrase to check a chain would be a reason not to check it.
+/// The chain is taken as a READER (`ChainAccess::ReadOnly`), so nothing on disk
+/// is created, recovered, modified or deleted -- including the torn-tail recovery
+/// that a read-write open would perform.
+fn verify_chain(opts: &Options) -> Result<(), String> {
+    let config = Node::load_initialized(&opts.dir).map_err(|e| format!("{e}"))?;
+    let profile = config.profile().map_err(|e| format!("{e}"))?;
+    let chain_config = profile.chain_config().map_err(|e| format!("{e}"))?;
+    let chain = veltris::econ_chain::EconomicChain::open_within_with_access(
+        chain_config,
+        &config.chain_dir(),
+        STATUS_CHAIN_WAIT,
+        ChainAccess::ReadOnly,
+    )
+    .map_err(|e| {
+        format!(
+            "the chain in this data directory could not be opened ({e}). If a node \
+             is running on it, stop that one first."
+        )
+    })?;
+
+    let s = chain.status();
+    println!("dir        {}", opts.dir.display());
+    println!("network    {}", config.network);
+    println!("genesis    {}", hex32(&s.genesis_hash));
+    println!(
+        "height     {} tip {}",
+        s.header_tip.height,
+        hex32(&s.header_tip.hash)
+    );
+    println!(
+        "economic   height {} tip {}",
+        s.economic_tip.height,
+        hex32(&s.economic_tip.hash)
+    );
+    println!("issuance   {} stardust", s.economic_tip.cumulative_issuance);
+    println!("chain work {}", s.header_tip.total_work.to_hex());
+    println!("utxo root  {}", hex32(&s.economic_tip.utxo_commitment));
+    println!("bodies     {} persisted", chain.persisted_body_count());
+    println!();
+
+    // 1. Every body, deeply: CRC, decode, Merkle binding, and the record key
+    //    against the recomputed proof-of-work hash.
+    match chain.verify_bodies() {
+        Ok(n) => println!(
+            "bodies     VERIFIED -- {n} body/bodies: record CRC, header and body \
+             decode, Merkle root bound to the header, and each key equal to the \
+             recomputed proof-of-work hash"
+        ),
+        Err(e) => {
+            return Err(format!(
+                "bodies     FAILED -- {e}\n\nThe chain was NOT changed. A body that \
+                 fails here is not repairable by restarting: the bytes on disk are \
+                 not what the header commits to."
+            ));
+        }
+    }
+
+    // 2. The economic transition, re-derived rather than trusted: replay the
+    //    active branch from genesis and require it to reproduce the persisted
+    //    UTXO set and issuance, and the economic tip to sit on the header chain.
+    match chain.verify_replay() {
+        Ok(()) => println!(
+            "economics  VERIFIED -- replaying the active branch from genesis \
+             reproduces the persisted UTXO state, the recorded issuance and the \
+             tip linkage"
+        ),
+        Err(e) => {
+            return Err(format!(
+                "economics  FAILED -- {e}\n\nThe chain was NOT changed. The stored \
+                 economic state does not follow from the blocks that are stored \
+                 with it."
+            ));
+        }
+    }
+
+    println!();
+    println!("This chain is internally consistent: the bodies are the ones the headers");
+    println!("commit to, and the economic state is the one those bodies produce.");
+    println!("Nothing was written and no recovery was performed.");
+    Ok(())
 }
 
 /// `wallet verify-backup --file <path>`: is this backup the wallet you think
