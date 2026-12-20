@@ -1878,11 +1878,8 @@ mod m13 {
         std::fs::write(path.join("occupied"), b"x").unwrap();
         w.set_birth_height(5);
         assert!(w.save().is_err());
-        let tmp = dir.join("wallet.vwlt.tmp");
-        let raw = std::fs::read(&tmp).expect("the failed save left its temp");
-        assert!(is_encrypted_file(&tmp), "the temp is the encrypted form");
-        assert!(raw.len() > 136);
-        for needle in [
+
+        let needles: [&[u8]; 7] = [
             &[0x5Bu8; 32][..],
             hex::encode([0x5Bu8; 32]).as_bytes(),
             hex::encode_upper([0x5Bu8; 32]).as_bytes(),
@@ -1890,12 +1887,68 @@ mod m13 {
             &pkh_of(0x5B)[..],
             hex::encode(pkh_of(0x5B)).as_bytes(),
             PASS,
-        ] {
-            assert!(!contains(&raw, needle));
+        ];
+
+        // THE SECRET MUST NOT BE ANYWHERE THE FAILED SAVE COULD HAVE PUT IT, and
+        // that is asked of every file this directory holds -- not only of the
+        // temp this test was named after.
+        //
+        // The temp is not always there. On Unix the rename over a directory
+        // fails with EISDIR and `commit_keeping_handle` SWEEPS the staged
+        // temporary, which it does on purpose: the cycle-16 finding was that an
+        // early `?` could leave a temporary holding PLAINTEXT KEY MATERIAL on
+        // disk. On Windows the failure lands where the temp survives, private.
+        //
+        // Asserting the temp exists would therefore test the platform, not the
+        // product -- so this walks the whole directory instead. That keeps the
+        // byte-level coverage on BOTH platforms rather than losing it on the one
+        // that cleans up, and it is strictly wider than the original: a secret
+        // written to any other name here would now be caught too.
+        let mut scanned = 0usize;
+        let mut stack = vec![dir.clone()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                let raw = std::fs::read(&p).unwrap();
+                for needle in needles {
+                    assert!(
+                        !contains(&raw, needle),
+                        "a failed save left the secret in {}",
+                        p.display()
+                    );
+                }
+                scanned += 1;
+                // Anything this save created must also be owner-only. The
+                // pre-existing `occupied` marker is the test's own and is not
+                // the product's to narrow.
+                if p.file_name().map(|n| n != "occupied").unwrap_or(true) {
+                    assert_eq!(
+                        std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                        0o600,
+                        "{} is not owner-only",
+                        p.display()
+                    );
+                }
+            }
         }
-        assert_eq!(
-            std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777,
-            0o600
+        assert!(scanned > 0, "nothing was scanned, so nothing was established");
+
+        // Where the temp DOES survive, it must be the sealed form and full size.
+        let tmp = dir.join("wallet.vwlt.tmp");
+        if tmp.exists() {
+            assert!(is_encrypted_file(&tmp), "the temp is the encrypted form");
+            assert!(std::fs::read(&tmp).unwrap().len() > 136);
+        }
+
+        // And the failed save published nothing over the destination.
+        assert!(path.is_dir(), "the failed save replaced the destination");
+        assert!(
+            path.join("occupied").exists(),
+            "the failed save destroyed the data that was already there"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

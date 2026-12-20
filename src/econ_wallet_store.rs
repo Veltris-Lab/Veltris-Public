@@ -1651,8 +1651,19 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), WalletStoreError> {
         }
     }
     // A stale temp is unlinked (the name, never a symlink's target); the new
-    // one is exclusive and 0600 from creation. A temp left by a failed rename
-    // stays, private, until the next save unlinks it.
+    // one is exclusive and 0600 from creation.
+    //
+    // WHAT BECOMES OF A TEMP WHOSE RENAME FAILS IS PLATFORM-DEPENDENT, and this
+    // comment used to claim otherwise -- it said the temp "stays, private, until
+    // the next save unlinks it", which cost real time to disbelieve when three
+    // Linux tests failed looking for it. `commit_keeping_handle` sweeps the
+    // staged temporary on its error paths, deliberately: a temporary that
+    // outlives the operation that made it can hold PLAINTEXT KEY MATERIAL
+    // (cycle 16). Where the failure lands before that sweep, the temp remains,
+    // owner-only. Either way the invariant holds -- no invalid wallet is
+    // published, nothing readable is exposed, existing data is untouched, and
+    // the caller is told the save failed -- and that invariant, not the temp's
+    // existence, is what the h6 and m13 tests assert.
     // THE PERMISSIONS ARE ESTABLISHED ON THE TEMP, BEFORE THE RENAME, WHICH IS
     // THE ONLY PLACE A REFUSAL COSTS NOTHING (Codex finding B5, corrected
     // 2026-12-02).

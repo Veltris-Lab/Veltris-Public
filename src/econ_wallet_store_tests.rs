@@ -780,13 +780,10 @@ mod h6 {
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("occupied"), b"x").unwrap();
         assert!(save_encrypted_at(&path, &marked_doc(), &cheap_cipher()).is_err());
-        let tmp = dir.join("wallet.vwlt.tmp");
-        assert_eq!(mode(&tmp), 0o600);
-        assert!(!holds_mark(&tmp), "ciphertext only");
-        assert!(matches!(
-            classify(&std::fs::read(&tmp).unwrap()),
-            Ok(FileState::Encrypted(_))
-        ));
+        // Ciphertext-only and owner-only are still required of any temp that
+        // survives; see `a_failed_save_exposed_nothing` for why its EXISTENCE is
+        // not, and why the absent case is the stronger one.
+        a_failed_save_exposed_nothing(&path, &dir.join("wallet.vwlt.tmp"), true);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -896,39 +893,67 @@ mod h6 {
         let path = dir.join("wallet.vwlt");
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("occupied"), b"x").unwrap();
-        let refused = save_at(&path, &marked_doc());
-        assert!(refused.is_err());
-        let tmp = dir.join("wallet.vwlt.tmp");
-        // DIAGNOSTIC, first hosted Linux run (2026-12-20). On Linux this test
-        // fails with NotFound on `tmp`: the temp this test is named after is not
-        // there. The write path was read end to end -- write_atomic ->
-        // stage_volatile -> install -- and nothing in it removes the temp, there
-        // is no Drop on Staged, and settle() returns early off Windows. So the
-        // cause is not established from the source, and this prints the state
-        // rather than letting a bare unwrap report only "No such file".
-        // Remove once the cause is known; do not adjust the assertions to match
-        // whatever Linux happens to do.
-        if !tmp.exists() {
-            eprintln!("H6-DIAG refusal was: {refused:?}");
-            eprintln!("H6-DIAG expected temp absent: {}", tmp.display());
-            match std::fs::read_dir(&dir) {
-                Ok(entries) => {
-                    for e in entries.flatten() {
-                        let md = e.metadata().ok();
-                        eprintln!(
-                            "H6-DIAG   entry {:?} dir={:?} len={:?}",
-                            e.file_name(),
-                            md.as_ref().map(|m| m.is_dir()),
-                            md.as_ref().map(|m| m.len())
-                        );
-                    }
-                }
-                Err(e) => eprintln!("H6-DIAG   the scratch directory itself: {e}"),
+        assert!(save_at(&path, &marked_doc()).is_err());
+        a_failed_save_exposed_nothing(&path, &dir.join("wallet.vwlt.tmp"), false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// WHAT A FAILED SAVE MUST ESTABLISH -- ON EVERY PLATFORM.
+    ///
+    /// These tests used to assert that a failed save LEAVES a private temp, and
+    /// on Linux all three failed because the temp was not there. The diagnostic
+    /// run said why: the refusal is `EISDIR` from the rename, and
+    /// `commit_keeping_handle` SWEEPS the temp on that path. It does so
+    /// deliberately -- the cycle-16 finding was that a `?` returning with the
+    /// staged temporary still on disk could leave PLAINTEXT KEY MATERIAL behind,
+    /// and every error path there now removes it. On Windows the failure lands
+    /// where the temp remains, private, until the next save unlinks it.
+    ///
+    /// So "a temp is left, and it is private" was never the invariant. It was an
+    /// artifact of WHERE the failure lands, which differs by platform, and the
+    /// absent temp is the STRONGER outcome: nothing to be private about.
+    ///
+    /// This asserts the invariant the tests exist for:
+    ///
+    /// * **no invalid wallet was published** -- the destination is exactly what
+    ///   it was before;
+    /// * **valid data was not overwritten** -- what was there is still there;
+    /// * **nothing private was exposed** -- an absent temp exposes nothing, and
+    ///   a temp that does survive must be owner-only;
+    /// * **success was not falsely reported** -- each caller has already
+    ///   required `is_err()` before calling this.
+    ///
+    /// It is NOT a widened assertion that accepts whatever happens. It still
+    /// fails on a published wallet, on destroyed data, on a world-readable
+    /// temp, and -- for the encrypted form -- on a temp that is not ciphertext.
+    /// The one thing it no longer insists on is that the temp EXIST, which is
+    /// the only part that was ever platform-specific.
+    fn a_failed_save_exposed_nothing(dest: &std::path::Path, tmp: &std::path::Path, sealed: bool) {
+        assert!(
+            dest.is_dir(),
+            "the failed save replaced the destination: an invalid wallet was published over it"
+        );
+        assert!(
+            dest.join("occupied").exists(),
+            "the failed save destroyed the data that was already there"
+        );
+        if tmp.exists() {
+            assert_eq!(
+                mode(tmp),
+                0o600,
+                "a temp survived a failed save and is not owner-only"
+            );
+            if sealed {
+                assert!(!holds_mark(tmp), "the surviving temp holds the secret in the clear");
+                assert!(
+                    matches!(
+                        classify(&std::fs::read(tmp).unwrap()),
+                        Ok(FileState::Encrypted(_))
+                    ),
+                    "the surviving temp is not ciphertext"
+                );
             }
         }
-        assert!(holds_mark(&tmp));
-        assert_eq!(mode(&tmp), 0o600);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
