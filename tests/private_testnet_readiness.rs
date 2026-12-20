@@ -853,12 +853,39 @@ fn repeated_rpc_server_shutdown_cycles_complete() {
         let addr = server.addr();
         // A live client mid-conversation.
         let _client = TcpStream::connect(addr).unwrap();
+        // THE BUDGET IS DERIVED FROM THE DEADLINE IT WAITS OUT (hosted CI,
+        // 2026-12-20). This read `Duration::from_secs(10)`, and the hosted
+        // Windows run failed it at 10.016 s. That is not a slow host at 0.16%
+        // over: `Bounds::default().read_deadline` IS 10 s, and the `_client`
+        // above connects and then says nothing, so a worker sits in a bounded
+        // read on an idle connection for exactly that long. The test was
+        // asserting that waiting out a ten-second deadline takes under ten
+        // seconds. It passed only when a worker happened to see the shutdown
+        // flag before blocking -- luck, not a property.
+        //
+        // WHAT IS ACTUALLY BEING TESTED IS THAT SHUTDOWN TERMINATES. It sets a
+        // flag, asks the hardening to stop, and then JOINS ITS WORKERS WITH NO
+        // TIMEOUT OF ITS OWN -- so a worker that never returns hangs this test
+        // outright, and no threshold is needed to catch that. The threshold's
+        // only job is to catch a worker returning far later than the one bound
+        // that governs it. Deriving it from that bound means the two cannot
+        // drift apart again, which is how this defect arose.
+        //
+        // THE TWO POOL CYCLES BELOW STILL CARRY A BARE `from_secs(10)`. They did
+        // not fail here and the pool's shutdown is not bounded by `Bounds`, so
+        // they are deliberately NOT changed by guesswork: whoever establishes
+        // which deadline governs a pool worker should derive theirs the same way.
+        let idle_read = veltris::econ_rpc::transport::Bounds::default().read_deadline;
+        let budget = idle_read + Duration::from_secs(5);
         let started = Instant::now();
         server.shutdown();
+        let took = started.elapsed();
         assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "cycle {cycle} took {:?}",
-            started.elapsed()
+            took < budget,
+            "cycle {cycle} took {took:?}, past a budget of {budget:?} -- the \
+             idle connection's read deadline of {idle_read:?} plus 5 s. \
+             Shutdown joins its workers without a timeout, so this means a \
+             worker outlived the one deadline that bounds it"
         );
     }
 }
