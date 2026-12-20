@@ -1755,6 +1755,27 @@ pub(crate) fn volatile_backup_destination(backup: &Path) -> Option<String> {
             }
         }
     }
+    // THE DEFAULT TEMPORARY DIRECTORY COUNTS EVEN WHEN NO VARIABLE NAMES IT
+    // (first hosted Linux run, 2026-12-20). The three variables above are how
+    // Windows says where the temporary directory is, and on Windows one of them
+    // is always set. A stock Linux host sets NONE of them: `TMPDIR` is unset and
+    // the temporary directory is `/tmp` by convention, which is what
+    // `std::env::temp_dir()` returns in that case. So on Linux a plaintext
+    // backup written into `/tmp` drew no volatility warning at all -- the
+    // operator was not told that the only manual recovery path for their wallet
+    // was sitting somewhere the system empties. The warning was not wrong on
+    // Windows; it was absent on Linux.
+    //
+    // This asks the platform instead of guessing, so it needs no per-platform
+    // list and stays correct if `TMPDIR` IS set (it returns that). Still not
+    // covered: `/var/tmp`, which is also periodically cleaned but which
+    // `temp_dir()` never names -- recorded rather than silently widened.
+    if !hit {
+        let t = matchable(&std::env::temp_dir());
+        if t.len() > 1 && lower.starts_with(&t) {
+            hit = true;
+        }
+    }
     hit.then(|| {
         format!(
             "warning: {} is a temporary directory, which the system may empty without \

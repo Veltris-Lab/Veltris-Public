@@ -620,6 +620,42 @@ impl Node {
     ) -> Result<(NodeConfig, Address, bool), NodeError> {
         let dir_was_new = !data_dir.exists();
         std::fs::create_dir_all(data_dir).map_err(|_| NodeError::Listener("create data dir"))?;
+        // A DATA DIRECTORY WE CREATE IS OURS TO MAKE PRIVATE (first hosted Linux
+        // run, 2026-12-20). `create_dir_all` takes the umask, so on a stock Linux
+        // host this directory came out 0755: group and other could list the
+        // wallet, the chain and the backups beside them. The wallet FILE is 0600,
+        // so no key was exposed -- but the project's own backup control reads the
+        // directory's mode and refuses to write a backup into one that grants
+        // group or other access, which is why five `wallet encrypt`/`decrypt`
+        // tests failed on Linux and none on Windows, where the directory is
+        // private from the start. The control was right and `init` was wrong.
+        //
+        // `migrate.rs` and `send.rs` already create their own directories with
+        // `DirBuilder::mode(0o700)`; this is the same rule for the directory that
+        // holds everything else.
+        //
+        // Only when WE created it. An existing directory is the operator's, and
+        // silently tightening it would be deciding something that is theirs. And
+        // the mode is read back rather than assumed, because a `set_permissions`
+        // that reports success on a filesystem which ignores modes would leave
+        // this claiming a privacy it had not obtained -- the same contract the
+        // Windows side keeps in `win_private`.
+        #[cfg(unix)]
+        if dir_was_new {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|_| NodeError::Listener("make the data dir private"))?;
+            let mode = std::fs::metadata(data_dir)
+                .map_err(|_| NodeError::Listener("read back the data dir mode"))?
+                .permissions()
+                .mode()
+                & 0o777;
+            if mode & 0o077 != 0 {
+                return Err(NodeError::Listener(
+                    "the data dir could not be made private to this account",
+                ));
+            }
+        }
         let created = (|| {
             let wallet = open_wallet(&config, profile, access, passphrase, ChainAccess::ReadWrite)?;
             let address = wallet.addresses()[0];
