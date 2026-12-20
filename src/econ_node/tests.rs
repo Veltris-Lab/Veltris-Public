@@ -11430,6 +11430,48 @@ fn sq723_an_unparseable_answer_is_kept_and_a_readable_stale_one_is_not() {
     // prefix of one is the answer under test. A filler the first pass already
     // collected is simply absent; nothing here depends on how many survived.
     let _ = &fillers;
+    // ===== DIAGNOSTIC, WINDOWS-ONLY FAILURE OF THIS CONTROL (hosted CI 2026-12-20)
+    //
+    // This control failed on windows-latest and passed on ubuntu-latest. Two
+    // mechanisms could delete this file and I cannot tell them apart by reading:
+    // the TTL rule (`processed_unix` is 1, far outside the window) and the cap
+    // rule (the prefix-of-one that the back-dating above sets up). Before
+    // guessing at a fix, this prints which precondition actually holds.
+    //
+    // THE SUSPICION IS THAT THE BACK-DATING IS NOT VISIBLE WHERE IT IS READ. On
+    // Windows `ids_of_kind` sorts by `win_nt::entries_in`'s `last_write`, which
+    // comes from `NtQueryDirectoryFile`'s `FILE_DIRECTORY_INFORMATION` -- the
+    // DIRECTORY INDEX copy of the timestamp, which NTFS maintains lazily. The
+    // non-Windows build reads it by another path entirely. So `set_times` on a
+    // handle may well have succeeded while the enumeration still reports the
+    // old value, leaving the answer under test outside the prefix. That is a
+    // guess until these two lines say so.
+    #[cfg(windows)]
+    {
+        let p = sdir.join(format!("{id}.result"));
+        let by_metadata = std::fs::metadata(&p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        println!(
+            "SQ723-DIAG back-dated to {:?}; fs::metadata reports modified={:?}",
+            an_hour_ago
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs()),
+            by_metadata
+        );
+        // THE SAME CALL THE PRUNE MAKES, so the order printed is the order that
+        // decides the prefix -- not a re-implementation of it in the test.
+        println!(
+            "SQ723-DIAG the order the prune will actually use: {:?}",
+            send_req::Queue::open(&sdir)
+                .ok()
+                .map(|q| q.ids_of_kind("result"))
+        );
+        println!("SQ723-DIAG the answer under test is {id}");
+    }
     a.process_send_requests(late).unwrap();
     assert!(
         !sdir.join(format!("{id}.result")).exists(),
@@ -21477,6 +21519,9 @@ fn sq841_restoring_the_cycle_23_derivation_restores_the_cost() {
         // THE RATIO THRESHOLDS BELOW ARE UNCHANGED (5x and 3x). Nothing was
         // widened to make this pass; the measurement was pointed at the
         // mechanism the mutation actually reverses.
+        //   ^ Both of those thresholds were removed on 2026-12-20 after they
+        //   failed on hosted CI for a third time. The claim now rests on the
+        //   count of files opened, which is stronger and hardware-independent.
         let (_, _warmup) = retire_one_payment(&mut a, &to, &mut clock, "warm-up");
         // COUNTED, NOT ONLY TIMED (Cycle 28). The opens are the deterministic
         // evidence; the milliseconds are kept for the within-window ratio.
@@ -21514,13 +21559,53 @@ fn sq841_restoring_the_cycle_23_derivation_restores_the_cost() {
     let (small_ok, small_bad, small_ok_reads, small_bad_reads) = leg("small", 1_000);
     let (large_ok, large_bad, large_ok_reads, large_bad_reads) = leg("large", 10_000);
 
+    // ===== THE WALL CLOCK IS OUT OF THIS TEST ALTOGETHER (hosted CI, 2026-12-20)
+    //
+    // THIS IS THE THIRD TIME THIS ONE DISEASE HAS BEEN DIAGNOSED HERE, and the
+    // two notes below are its first two autopsies. Read them: they are correct
+    // about the mechanism and they each left a wall-clock threshold standing.
+    //
+    // This assertion was `large_bad > large_ok * 5`. On the first hosted run of
+    // the suite it failed on BOTH platforms at once:
+    //
+    //     ubuntu-latest    48 ms corrected,  231 ms restored   -> 4.81x
+    //     windows-latest  361 ms corrected, 1276 ms restored   -> 3.53x
+    //
+    // And the 100 ms `small_diff` floor below would have failed on Linux too,
+    // at 17 ms, had the panic here not come first -- it measured 106 ms on
+    // Windows against a required 100, a 6% margin, which the Cycle 27 note
+    // itself calls "not measuring a property".
+    //
+    // THE RATIO IS A PROPERTY OF THE HARDWARE, NOT OF THE DERIVATION. The
+    // Cycle 27 arithmetic is right that the ratio is (F + scan) / F; what it
+    // assumed is that at 10,000 records the scan term dwarfs F. The scan term
+    // is per-record I/O, and on a CI runner's storage it is roughly 18 us a
+    // record against the 167 us this file measured locally -- about nine times
+    // cheaper -- while F did not shrink with it. So the ratio fell through 5
+    // from above. Nothing regressed; the test was asserting the ratio of two
+    // hardware costs and calling it the derivation.
+    //
+    // NOTHING IS WEAKENED BY REMOVING IT, because the claim is carried further
+    // down by the opens, and carried far harder: 7 against 10,009 is a factor
+    // of 1,430 where this ever demanded 5, it is identical on both platforms,
+    // and no host load, storage class or parallel suite moves a count. The
+    // opens assertions below are unchanged, as are `sq840`'s ceilings, and the
+    // shortcut Priority 3 deleted stays deleted.
+    //
+    // WHAT IS KEPT FROM THE CLOCK IS ITS DIRECTION AND NOTHING ELSE. A scan of
+    // 10,000 files cannot be faster than not scanning them, on any hardware, so
+    // this still fires if the restored leg ever comes out cheaper -- which is
+    // the one timing outcome that would mean the mutation stopped working.
     assert!(
-        large_bad > large_ok * 5,
+        large_bad > large_ok,
         "THE DERIVATION IS NOT WHAT MADE THE DIFFERENCE. Over 10,000 records \
          the restored retirement took {large_bad} ms against {large_ok} ms \
-         corrected. Either the mutation is no longer reaching \
+         corrected -- opening 10,000 tombstones came out no slower than not \
+         opening them. Either the mutation is no longer reaching \
          `all_tombstones` -- in which case `sq840` proves nothing about it -- \
-         or the scan was never the cost"
+         or the scan was never the cost. NOTE that the size of this gap is a \
+         property of the host's storage and is deliberately NOT asserted here; \
+         the per-record scan is evidenced by the opens below"
     );
     // CYCLE 27: WHAT TO ASSERT AT THE TENTH SCALE, AND WHY IT IS NOT A RATIO.
     //
@@ -21555,16 +21640,27 @@ fn sq841_restoring_the_cycle_23_derivation_restores_the_cost() {
     // records the scan term dwarfs F and the ratio measured 8.25 and 8.6
     // against a required 5. That is the assertion that gives `sq840` its
     // meaning, and it is not weakened here.
+    //
+    //   ^ SUPERSEDED 2026-12-20, and the sentence above is exactly the mistake:
+    //   "the scan term dwarfs F" is a statement about storage speed, and on a
+    //   hosted runner it does not hold -- the ratio came out 4.81 and 3.53. The
+    //   large-scale ratio is no longer asserted. See the note where it was.
+    // THE 100 ms FLOOR IS GONE FOR THE SAME REASON (hosted CI, 2026-12-20): it
+    // measured 17 ms on ubuntu-latest, because 1,000 opens on that storage cost
+    // about 17 ms rather than the 167 ms measured on the machine that wrote the
+    // table above. A figure in milliseconds cannot be a floor across hardware
+    // nobody has seen. `small_bad_reads >= 1_000` below is the same claim made
+    // in a quantity that does not move, and `large_bad_reads > small_bad_reads
+    // * 5` is the scaling claim this paragraph was reaching for.
     let small_diff = small_bad.saturating_sub(small_ok);
     assert!(
-        small_diff >= 100,
+        small_bad > small_ok,
         "AND THE SAME PER-RECORD TERM IS NOT THERE AT A TENTH OF THE SCALE. \
          Over 1,000 records the restored retirement took {small_bad} ms \
-         against {small_ok} ms corrected, a difference of {small_diff} ms \
-         where opening 1,000 tombstones costs about 167 ms. Assert the \
-         DIFFERENCE and not the ratio: the ratio at this scale is \
-         (fixed + 167) / fixed, which host load moves and the derivation does \
-         not"
+         against {small_ok} ms corrected, a difference of {small_diff} ms. \
+         Opening 1,000 tombstones came out no slower than not opening them, so \
+         either the mutation is not reaching the scan at this scale or the \
+         scan is free -- the magnitude is the host's and is not asserted"
     );
     // ===== CYCLE 28: THE PER-RECORD SCAN IS COUNTED, NOT TIMED =====
     //
