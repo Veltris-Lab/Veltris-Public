@@ -179,7 +179,155 @@ jobs:
       - name: cargo check
         run: cargo check --all-targets --locked
       - name: cargo test
+        if: runner.os != 'Windows'
         run: cargo test --locked
+      # WHY WINDOWS RUNS ITS TESTS AS SOMEBODY ELSE.
+      #
+      # The hosted Windows runner's account is an ADMINISTRATOR. Windows takes a
+      # new file's owner from the creating token's default owner, and for a token
+      # in the Administrators group that default is the GROUP -- so every file
+      # the tests create is owned by BUILTIN\Administrators rather than by the
+      # account that created it. The wallet store cannot then prove the file is
+      # readable only by that account, so it removes it and refuses. That is the
+      # control working: the group contains every administrator on the machine,
+      # which is exactly the audience the control exists to exclude.
+      #
+      # Setting the owner on the containing DIRECTORY does not help; that was
+      # tried first and the directory came out correct while files created inside
+      # it were still owned by the group.
+      #
+      # So the tests run under an isolated, NON-ELEVATED local account, which is
+      # the condition the control was designed for and the condition a normal user
+      # is in. The control itself is untouched: no ownership check is relaxed, no
+      # CI-only switch exists, and the negative control after this step still
+      # points at the runner's own unsuitable TEMP.
+      #
+      # The account never gets the toolchain. Compilation happens as the runner,
+      # and only the COMPILED TEST BINARIES are executed as the standard user --
+      # so there is no cargo, rustup or registry access to grant, and the account
+      # can do nothing but run the tests it was made for.
+      #
+      # Known limitation, recorded rather than papered over: this makes CI
+      # represent a non-elevated user. Whether an ELEVATED Windows user can
+      # create a Veltris wallet at all is a separate, open product question --
+      # see docs/release/Windows-Elevated-User-Limitation-2026-12-20.md.
+      - name: cargo test under an isolated non-elevated account (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # 1. Compile as the runner, which has the toolchain. --no-run builds
+          #    every test binary without executing one.
+          Write-Host '--- compiling the test binaries as the runner account'
+          $json = cargo test --locked --no-run --message-format=json 2>$null
+          if ($LASTEXITCODE -ne 0) { throw "compilation failed; nothing was run." }
+
+          # The executable paths come from cargo's own output, not from globbing
+          # target\debug\deps -- a glob picks up stale binaries from earlier
+          # builds and would report passes for code that is no longer here.
+          $bins = @()
+          foreach ($line in $json) {
+            if (-not $line.StartsWith('{')) { continue }
+            try { $m = $line | ConvertFrom-Json } catch { continue }
+            if ($m.reason -eq 'compiler-artifact' -and $m.executable -and $m.profile.test) {
+              $bins += $m.executable
+            }
+          }
+          $bins = $bins | Sort-Object -Unique
+          Write-Host "--- $($bins.Count) test binaries to run"
+          if ($bins.Count -eq 0) { throw "cargo reported no test binaries; refusing to call that a pass." }
+
+          # 2. An isolated standard account. The password is generated here, used
+          #    here, and never printed or persisted; it exists only so Windows has
+          #    something to authenticate a local logon with.
+          $raw = New-Object byte[] 32
+          [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($raw)
+          $pw = [Convert]::ToBase64String($raw) + '!Aa9'
+          $sec = ConvertTo-SecureString $pw -AsPlainText -Force
+          $acct = 'vxtest'
+
+          Get-LocalUser -Name $acct -ErrorAction SilentlyContinue | Remove-LocalUser -ErrorAction SilentlyContinue
+          New-LocalUser -Name $acct -Password $sec -AccountNeverExpires -PasswordNeverExpires `
+                        -UserMayNotChangePassword -Description 'Veltris CI: runs tests unelevated' | Out-Null
+          # Users, and nothing else. NOT Administrators -- that is the entire point.
+          Add-LocalGroupMember -Group 'Users' -Member $acct -ErrorAction SilentlyContinue
+          $inAdmin = (Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue |
+                      Where-Object { $_.Name -like "*\$acct" })
+          if ($inAdmin) { throw "$acct ended up in Administrators; that would defeat the purpose of this step." }
+          $sid = (Get-LocalUser -Name $acct).SID
+          Write-Host "--- created $acct ($($sid.Value)), member of Users only"
+
+          # 3. Only what it needs: read+execute on the workspace so it can run the
+          #    binaries, and a TEMP of its own that it owns outright -- which is
+          #    the precondition the wallet control actually checks.
+          $ws = $env:GITHUB_WORKSPACE
+          $a = Get-Acl -Path $ws
+          $a.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $sid, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+          Set-Acl -Path $ws -AclObject $a
+
+          $tmp = Join-Path $env:RUNNER_TEMP 'vxtest-temp'
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $t = Get-Acl -Path $tmp
+          $t.SetAccessRuleProtection($true, $false)
+          foreach ($r in @($t.Access)) { [void]$t.RemoveAccessRule($r) }
+          $t.SetOwner($sid)
+          $t.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+          Set-Acl -Path $tmp -AclObject $t
+          $t = Get-Acl -Path $tmp
+          if (-not $t.AreAccessRulesProtected) { throw "the test account's TEMP still inherits; it cannot be shown to be private." }
+          if ($t.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
+            throw "the test account's TEMP is not owned by that account, which is the very condition under test."
+          }
+          Write-Host "--- $tmp : owner $acct, inheritance broken, $($t.Access.Count) ACE(s)"
+
+          # 4. Run each binary as that account. A runner is wrapped so TEMP, TMP
+          #    and the working directory are what the child actually sees.
+          $cred = New-Object System.Management.Automation.PSCredential($acct, $sec)
+          $failed = @()
+          $i = 0
+          foreach ($bin in $bins) {
+            $i++
+            $name = Split-Path $bin -Leaf
+            $out = Join-Path $env:RUNNER_TEMP "vx-$i.out"
+            $err = Join-Path $env:RUNNER_TEMP "vx-$i.err"
+            $wrap = Join-Path $env:RUNNER_TEMP "vx-$i.cmd"
+            @(
+              '@echo off',
+              "set TEMP=$tmp",
+              "set TMP=$tmp",
+              "cd /d `"$ws`"",
+              "`"$bin`" --test-threads=2"
+            ) | Set-Content -Path $wrap -Encoding ascii
+            $acl2 = Get-Acl -Path $wrap
+            $acl2.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'ReadAndExecute', 'Allow')))
+            Set-Acl -Path $wrap -AclObject $acl2
+
+            Write-Host "--- [$i/$($bins.Count)] $name"
+            $p = Start-Process -FilePath $wrap -Credential $cred -Wait -PassThru `
+                               -RedirectStandardOutput $out -RedirectStandardError $err `
+                               -WindowStyle Hidden
+            if (Test-Path $out) { Get-Content $out | ForEach-Object { "    $_" } }
+            if ((Test-Path $err) -and (Get-Item $err).Length -gt 0) {
+              Get-Content $err | ForEach-Object { "    [stderr] $_" }
+            }
+            if ($p.ExitCode -ne 0) { $failed += "$name (exit $($p.ExitCode))" }
+          }
+
+          # 5. Remove the account whatever happened, so a failure never leaves a
+          #    logon identity behind on the image.
+          Remove-LocalUser -Name $acct -ErrorAction SilentlyContinue
+          Write-Host "--- removed $acct"
+
+          if ($failed.Count -gt 0) {
+            Write-Host "FAILED test binaries:"
+            $failed | ForEach-Object { Write-Host "  $_" }
+            throw "$($failed.Count) of $($bins.Count) test binaries failed under the non-elevated account."
+          }
+          Write-Host "all $($bins.Count) test binaries passed under a non-elevated account"
       # The step above is the positive half: with a TEMP the control accepts,
       # the wallet operations it gates are expected to run. This is the negative
       # half, and without it the step above proves nothing -- a control that had
