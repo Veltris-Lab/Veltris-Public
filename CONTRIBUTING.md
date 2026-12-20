@@ -1,9 +1,16 @@
 # Contributing to Veltris
 
 Thanks for your interest in Veltris (VLTR)! This is experimental, community-driven
-pre-release software — there is no mainnet and no public testnet yet (see the
-[README](README.md#current-status)). Contributions of code, docs, testing, and
-operational feedback are all welcome.
+pre-release software. **There is no mainnet.** The public testnet,
+`veltris-public-testnet-1`, ran from 2026-11-04 and stopped on 2026-12-05 with a
+last recorded height of 1; it is not running now, and its current state cannot be
+verified from outside the project. See the
+[README](README.md#current-status) and the operational record in
+[docs/public/prepared-2026-12-15/](docs/public/prepared-2026-12-15/).
+
+**There has been no independent external security audit.** Contributions of
+code, docs, testing, independent review, and operational feedback are all
+welcome.
 
 ## Ground rules
 

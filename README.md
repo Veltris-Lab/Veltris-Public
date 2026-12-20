@@ -15,11 +15,14 @@
 
 > ⚠️ **Read this first.** Veltris is **experimental, pre-release software**.
 >
-> - **The public testnet, `veltris-public-testnet-1`, is not running.** It ran
->   from 2026-11-04 and stopped on 2026-12-05 with one block mined. No seed list
->   for it is published here, so the node refuses that network. The operational
->   record, and the disclosure that the single block was mined by the founder,
->   are in
+> - **The public testnet, `veltris-public-testnet-1`, launched and is not
+>   running.** It ran from 2026-11-04 and stopped on 2026-12-05. Its **last
+>   recorded height was 1** — one block, mined by the founder and disclosed as
+>   such. **Its current state is unverified:** the project's bootstrap was shut
+>   down, and the published onion service does not respond, so nobody can
+>   presently confirm the chain's height from outside. No seed list for it is
+>   published here, so the node refuses that network. The operational record and
+>   the founder-mining disclosure are in
 >   [docs/public/prepared-2026-12-15/](docs/public/prepared-2026-12-15/).
 > - **There is no mainnet**, and running the public testnet is not a claim that
 >   the mainnet criteria are met ([Mainnet-Criteria](docs/Mainnet-Criteria.md)).
