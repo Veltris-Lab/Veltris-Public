@@ -89,9 +89,18 @@ pub struct TorDial {
 /// `experimental-ap1`, but a parameter's TYPE cannot be gated away — so
 /// without the feature the crate did not compile at all:
 ///
-///     error[E0425]: cannot find type `TorSettings` in module
-///                   `crate::econ_node::peer_transport`
-///     note: found an item that was configured out
+/// ```text
+/// error[E0425]: cannot find type `TorSettings` in module
+///               `crate::econ_node::peer_transport`
+/// note: found an item that was configured out
+/// ```
+///
+/// (That block is fenced as `text` deliberately. Indented four spaces it is a
+/// Markdown code block, which rustdoc compiles as Rust -- and a compiler
+/// message is not Rust, so the doctest failed with "unknown start of token".
+/// It only ever failed with `experimental-ap1` ON, because without the feature
+/// this item is configured out and its documentation is never tested. First
+/// seen in the feature-enabled acceptance run, 2026-12-20.)
 ///
 /// A plain `cargo build` on the participant's own checkout failed with that,
 /// which reads as a missing type rather than as a missing feature flag. The
