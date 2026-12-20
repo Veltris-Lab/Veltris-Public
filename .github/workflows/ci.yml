@@ -37,11 +37,18 @@ jobs:
           if git ls-files | grep -E '(^|/)wallet.*\.json$|\.pem$|\.key$|(^|/)blocks\.dat$|(^|/)chain\.json$' ; then
             echo "::error::Sensitive/generated file is tracked — remove it and update .gitignore."; exit 1
           fi
-          # Fail if a private key literal is present in tracked text files.
-          if git grep -nI 'BEGIN [A-Z ]*PRIVATE KEY' -- . ; then
-            echo "::error::Private key material found in tracked files."; exit 1
-          fi
-          echo "OK: no tracked secrets or generated data."
+          echo "OK: no tracked wallet or chain-data files."
+      - name: Private-key literals (per-occurrence, reviewed by digest)
+        # A plain `git grep 'BEGIN ... PRIVATE KEY' && exit 1` could never pass:
+        # tests/harness_guard.rs is the detector FOR committed keys and therefore
+        # contains the string it detects. A gate that is always red protects
+        # nothing -- a real committed key would have been indistinguishable from
+        # the standing false positive. Exempting the whole file instead would
+        # blind the check in the single likeliest place for a key to be pasted,
+        # so the exception is per occurrence and keyed to the line's exact text.
+        # The check is a script, not inline YAML, so it can be run and tested
+        # outside CI; see .github/private-key-literal-allowlist.sha256.
+        run: sh .github/scripts/check-private-key-literals.sh
 
   build-test:
     name: build & test (${{ matrix.os }})
@@ -54,12 +61,28 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # --locked throughout: without it CI resolves dependencies afresh and can
+      # build a different dependency graph than Cargo.lock records, so a green
+      # run would not describe the committed source. The toolchain is pinned by
+      # rust-toolchain.toml (1.97.0), which overrides the `@stable` above --
+      # that is deliberate, and is why CI compiles with the same rustc the
+      # Windows acceptance runs use.
       - name: cargo check
-        run: cargo check --all-targets
+        run: cargo check --all-targets --locked
       - name: cargo test
-        run: cargo test
+        run: cargo test --locked
       - name: cargo build --release
-        run: cargo build --release
+        run: cargo build --release --locked
+      - name: what this platform did NOT test
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            n=$(grep -c '^#\[cfg(windows)\]' src/econ_node/tests.rs || true)
+            echo "::notice title=Windows-gated Rust tests not run here::${n} #[cfg(windows)] items in src/econ_node/tests.rs did not compile or run on Linux. They cover Windows file-commit fault injection, ACLs and path behaviour. SKIPPED IS NOT PASSED."
+            echo "Windows-gated items in econ_node/tests.rs: ${n}; executed on this platform: 0."
+          else
+            echo "This is the Windows job: the #[cfg(windows)] tests ran here."
+          fi
 
   harness:
     name: harness integrity + the suites that need only this tree
@@ -137,14 +160,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: build release binaries
-        run: cargo build --release --bin fuzz-smoke --bin attack-sim --bin net-sim
-      - name: fuzz-smoke
+        run: cargo build --release --locked --bin fuzz-smoke --bin attack-sim --bin net-sim
+      - name: fuzz-smoke (MANDATORY)
         run: ./target/release/fuzz-smoke
-      - name: attack-sim
+      - name: attack-sim (MANDATORY)
         run: ./target/release/attack-sim
-      - name: net-sim (short, non-blocking — spawns processes)
+      # net-sim spawns processes and binds ports, which is unreliable on a
+      # shared runner, so it may not fail the job. That makes a green
+      # `simulations` ambiguous unless the distinction is stated: the step below
+      # records the outcome explicitly so nobody reads this job as "net-sim
+      # passed". Its result is ADVISORY and is not part of any acceptance claim.
+      - name: net-sim (ADVISORY — may fail without failing the job)
+        id: netsim
         continue-on-error: true
         run: ./target/release/net-sim --scenario normal
+      - name: say what the advisory step actually did
+        run: |
+          echo "net-sim outcome: ${{ steps.netsim.outcome }} (advisory)"
+          if [ "${{ steps.netsim.outcome }}" != "success" ]; then
+            echo "::warning title=net-sim did not pass::This job is green on fuzz-smoke and attack-sim only. net-sim is advisory and its failure is NOT verification of anything."
+          fi
 
   package:
     name: package + checksum verification
@@ -153,10 +188,24 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The packager REQUIRES a build receipt and refuses without one, which is
+      # correct: a file timestamp is not evidence that these bytes came from
+      # this source. This job never passed one, so it could not pass at all --
+      # the tool was right and the workflow was wrong.
+      #
+      # scripts/build-release-receipt.ps1 already existed and was simply never
+      # called. It builds with --offline --locked --release and records the
+      # commit, cargo's exit status and a SHA-256 for every produced .exe. The
+      # receipt is NOT hand-written and NOT reused: the packager rejects a
+      # receipt whose commit, profile, target, features or artifact digests do
+      # not match the bytes being packaged, and that refusal is left intact.
       - name: build release
-        run: cargo build --release
+        run: cargo build --release --locked
+      - name: write the build receipt (binds these bytes to this build)
+        shell: pwsh
+        run: ./scripts/build-release-receipt.ps1 -Out build-receipt.json
       - name: assemble package
-        run: cargo run --release --bin package -- --out dist-ci
+        run: cargo run --release --locked --bin package -- --out dist-ci --receipt build-receipt.json
       - name: verify checksums
         shell: pwsh
         run: |

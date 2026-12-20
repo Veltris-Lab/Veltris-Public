@@ -17,6 +17,41 @@
 # never been observed to fire at all.
 # ---------------------------------------------------------------------------
 
+function Remove-AnsiSequences {
+    <#
+    .SYNOPSIS
+      Strip ANSI SGR/CSI escape sequences from a transcript.
+    .DESCRIPTION
+      EVERY CLASSIFICATION BELOW IS ANCHORED TO LINE START, and a colourised
+      cargo diagnostic does not start with `error` -- it starts with
+      `<ESC>[1m<ESC>[91m`. So a suite that failed to build was classified from
+      output the patterns could not match.
+
+      This was not hypothetical. The first CI run on 2026-12-20 failed SS001
+      and SS003 for exactly this reason: the workflow sets
+      `CARGO_TERM_COLOR: always` for every job, cargo therefore emitted
+      `<ESC>[1m<ESC>[91merror[E0308]<ESC>[0m...`, and `(?m)^error\[E\d+\]: `
+      never matched. Measured both ways on 2026-12-20: with
+      CARGO_TERM_COLOR=never the pattern matches, with `always` it does not,
+      on identical source and the same exit code 101.
+
+      The classification itself is NOT relaxed to accommodate this -- the
+      patterns stay anchored, and Blocked, Failed, NotExecuted and Unreadable
+      stay exactly as distinct as they were. Only the assumption that a
+      transcript is uncoloured is corrected, by making it true before the
+      patterns are applied.
+    #>
+    param([AllowEmptyString()][string]$Text = '')
+    if ([string]::IsNullOrEmpty($Text)) { return $Text }
+    # ESC is written as [char]27, NOT as the backtick-e escape: this harness
+    # runs under Windows PowerShell 5.1, where `e is not an escape at all and
+    # yields the literal letter "e". The first attempt at this function used it
+    # and silently stripped nothing, leaving SS001 failing exactly as before.
+    $esc = [regex]::Escape([string][char]27)
+    # CSI ... final byte, plus the two-character sequences such as ESC ( B.
+    return [regex]::Replace($Text, ($esc + '\[[0-9;?]*[ -/]*[@-~]|' + $esc + '[@-Z\\\-_]'), '')
+}
+
 function Get-SuiteState {
     <#
     .SYNOPSIS
@@ -33,6 +68,11 @@ function Get-SuiteState {
         [int]$Ids = 0,
         [int]$Failed = 0
     )
+
+    # Make the uncoloured-transcript assumption true before anything is matched.
+    # See Remove-AnsiSequences: the patterns below are all anchored to line
+    # start, and CI colourises cargo output.
+    $Text = Remove-AnsiSequences -Text $Text
 
     $state = 'Passed'
     $reason = ''

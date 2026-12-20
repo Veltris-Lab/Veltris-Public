@@ -23140,6 +23140,13 @@ fn sq882_missing_malformed_and_foreign_version_pointers_each_get_their_answer() 
 /// `retire_one_payment` runs the retiring round as well, and asserts that it
 /// succeeded. The Priority 4 fault tests need the state JUST BEFORE that
 /// round, because what they measure is the round failing.
+///
+/// Windows-only for the same reason as its two callers, `sq883` and `sq892`:
+/// it reaches into `send_req::commit_faults`, which does not exist off Windows.
+/// Both callers are `#[cfg(windows)]`, so gating this costs no coverage -- and
+/// leaving it ungated would keep the Linux `lib test` target broken even with
+/// the tests themselves gated.
+#[cfg(windows)]
 fn settled_awaiting_retirement(a: &mut Node, to: &str, clock: u64, label: &str) -> String {
     let sdir = send_req::send_dir(&a.config().data_dir);
     let mut request = send_request(a, to, crate::STARDUST_PER_VLTR, None);
@@ -23375,6 +23382,16 @@ fn sq883_interrupted_reservations_and_publications_never_reissue_a_number() {
 /// a gap that is never re-handed-out, and -- the closing one -- no number on
 /// two records after all four interruptions.
 #[test]
+// Windows-only because `send_req::commit_faults` is, and this test drives it.
+// Every sibling test that touches that module carries this gate; this one did
+// not, which made the whole `lib test` target fail to RESOLVE on Linux -- three
+// E0432/E0433 errors, so no Rust test ran there at all. That went unnoticed
+// because the repository's CI had never been enabled; the first run, on
+// 2026-12-20, failed on exactly this. The test is not platform-independent and
+// is not being excluded to make a build pass: it injects commit faults through a
+// Windows-only fault-injection hook, and there is nothing on Linux to inject
+// into. See the `linux-coverage` job, which states what this exclusion costs.
+#[cfg(windows)]
 fn sq892_interrupted_reservations_never_reissue_a_number_without_a_peer() {
     use send_req::commit_faults::Fault;
 

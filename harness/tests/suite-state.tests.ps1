@@ -104,7 +104,13 @@ pub fn broken() -> u32 {
         -RedirectStandardOutput $outFile -RedirectStandardError (Join-Path $crate 'err.txt')
     $cargoExit = $p.ExitCode
     $env:CARGO_TARGET_DIR = $prevTarget
-    $cargoText = ((Get-Content -LiteralPath $outFile -Raw -ErrorAction SilentlyContinue) + "`n" +
+    # Stripped for the same reason Get-SuiteState strips: SS001 below anchors
+    # `^error\[E\d+\]: ` to line start, and CI sets CARGO_TERM_COLOR=always, so
+    # the real diagnostic arrives as `<ESC>[1m<ESC>[91merror[E0308]...`. Without
+    # this the PRECONDITION fails on a fixture that broke exactly as intended --
+    # which is what happened on the first CI run, 2026-12-20.
+    $cargoText = Remove-AnsiSequences -Text (
+        (Get-Content -LiteralPath $outFile -Raw -ErrorAction SilentlyContinue) + "`n" +
         (Get-Content -LiteralPath (Join-Path $crate 'err.txt') -Raw -ErrorAction SilentlyContinue))
     $cargoRan = $true
 } catch {

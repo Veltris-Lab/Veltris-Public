@@ -1,0 +1,44 @@
+# Allowlist for the repository hygiene scan's private-key literal check.
+#
+# WHY THIS FILE EXISTS
+#
+# The hygiene job fails the build if `BEGIN <TYPE> PRIVATE KEY` appears in any
+# tracked text file. That check could never pass, because the detector FOR
+# committed private keys -- tests/harness_guard.rs -- necessarily contains the
+# string it detects, both in its predicate and in the fixture that proves the
+# predicate works.
+#
+# The consequence was worse than a noisy build. A gate that is always red
+# protects nothing: a genuinely committed key would have been indistinguishable
+# from the standing false positive. That went unnoticed until 2026-12-20, when
+# GitHub Actions was enabled for the first time and the job failed on its first
+# ever run.
+#
+# WHY IT IS KEYED BY DIGEST AND NOT BY FILENAME
+#
+# Exempting the whole file, or disabling the check, would mean a real key pasted
+# into tests/harness_guard.rs -- the single likeliest place for one to be pasted
+# while debugging the detector -- would pass silently. So the exception is per
+# OCCURRENCE, keyed to the exact text of the matching line:
+#
+#     sha256( "<repo-relative path>" + "|" + "<the whole matching line>" )
+#
+# A new key-shaped line anywhere, including in this same file, produces a digest
+# that is not listed here, and the job fails. Changing an allowlisted line's
+# text also changes its digest, so an entry cannot be stretched to cover
+# something it was not reviewed for.
+#
+# The line number is deliberately NOT part of the key: moving a reviewed fixture
+# is not a security event, and including the number would mean every unrelated
+# edit above it re-opened the question.
+#
+# ADDING AN ENTRY IS A REVIEW DECISION. Regenerate with:
+#   git grep -nI 'BEGIN [A-Z ]*PRIVATE KEY' -- . |
+#     while IFS= read -r m; do p=${m%%:*}; r=${m#*:}; c=${r#*:};
+#       printf '%s|%s' "$p" "$c" | sha256sum | cut -d' ' -f1; done
+# and only then satisfy yourself, line by line, that each one is a fixture.
+#
+# Format: <digest>  <path>  <why it is harmless>
+
+041788b5d11327c809ee23c4f8dc0aad5d1ab45b3623687df7b54dc34cb93b45  tests/harness_guard.rs  the detector's own predicate: the substrings it searches for
+131659a24659d5ca5d0d6f95cfb323b2d898b0fc8ea1123e241afbe974389451  tests/harness_guard.rs  the positive fixture proving the detector fires; the body is "AAAA", not a key
