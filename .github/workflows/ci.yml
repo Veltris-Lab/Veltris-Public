@@ -105,11 +105,26 @@ jobs:
           # between runner images and a name comparison would silently pass on
           # a lookup failure.
           $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-          icacls $dir /setowner "*$($me.Value)" | Out-Null
-          icacls $dir /inheritance:r /grant:r "*$($me.Value):(OI)(CI)F" | Out-Null
+
+          # Set the ACL through .NET rather than icacls. The first attempt at
+          # this step used `icacls /inheritance:r /grant:r` with its output piped
+          # to Out-Null, and on the runner it did NOT take: the directory kept
+          # S-1-3-0, S-1-5-18, S-1-5-32-544 and three S-1-5-32-545 entries.
+          # Because a native command's nonzero exit does not throw, the failure
+          # was invisible and only the verification below caught it. .NET throws
+          # on failure, so there is no exit status to forget to check.
+          $acl = Get-Acl -Path $dir
+          $acl.SetAccessRuleProtection($true, $false)
+          foreach ($r in @($acl.Access)) { [void]$acl.RemoveAccessRule($r) }
+          $acl.SetOwner($me)
+          $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+          Set-Acl -Path $dir -AclObject $acl
 
           # Requirement 1: ownership is the running account.
           $acl = Get-Acl -Path $dir
+          if (-not $acl.AreAccessRulesProtected) {
+            throw "TEMP still inherits access rules from its parent, so it cannot be shown to be private."
+          }
           $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
           if ($owner -ne $me.Value) {
             throw "TEMP owner is $owner, not the running account $($me.Value); the wallet control would refuse, and should."
