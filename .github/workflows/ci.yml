@@ -61,6 +61,100 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The wallet store refuses to keep a file it cannot PROVE is readable only
+      # by the account that created it, and removes it rather than leave it
+      # behind. On the hosted Windows runner the default TEMP is not owned by
+      # the running account, so on 2026-12-20 that control correctly refused
+      # 483 of 2,128 tests with:
+      #
+      #   "wallet.vwlt.tmp" was created but could not be shown to be readable
+      #   only by you, so it was removed: its owner is not the account ...
+      #
+      # The control is right and is NOT relaxed here. What was wrong is the
+      # environment: the precondition the control depends on was never met. So
+      # the job is given a directory that genuinely satisfies it -- owned by the
+      # running account, inheritance broken, that account the only identity with
+      # access -- and TEMP and TMP are pointed at it. No wallet code, no
+      # ownership check, no atomic-write path and no privacy assertion is
+      # touched, and no CI-only switch is introduced; if this directory did not
+      # satisfy the control, the tests would refuse here exactly as they did
+      # before. The negative control after `cargo test` proves that is still so.
+      - name: a TEMP that satisfies the wallet privacy control (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # Keep the runner's own TEMP. It is the directory that refused 483
+          # tests, so it is the known-unsuitable one, and the negative control
+          # after `cargo test` points back at it rather than staging a
+          # substitute -- nothing to go wrong in the staging, and it exercises
+          # the exact condition this job actually hit.
+          $original = $env:TEMP
+          Write-Host "runner default TEMP (kept for the negative control): $original"
+          try {
+            $oo = (Get-Acl $original).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+            Write-Host "  its owner: $oo"
+          } catch { Write-Host "  its owner: could not be read ($_)" }
+          "VELTRIS_ORIGINAL_TEMP=$original" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8NoBOM
+
+          $dir = Join-Path $env:RUNNER_TEMP 'veltris-private-temp'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+
+          # Identify the running account by SID, not by name: the name differs
+          # between runner images and a name comparison would silently pass on
+          # a lookup failure.
+          $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+          icacls $dir /setowner "*$($me.Value)" | Out-Null
+          icacls $dir /inheritance:r /grant:r "*$($me.Value):(OI)(CI)F" | Out-Null
+
+          # Requirement 1: ownership is the running account.
+          $acl = Get-Acl -Path $dir
+          $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+          if ($owner -ne $me.Value) {
+            throw "TEMP owner is $owner, not the running account $($me.Value); the wallet control would refuse, and should."
+          }
+
+          # Requirement 2: no other identity holds access.
+          $others = @()
+          foreach ($ace in $acl.Access) {
+            $sid = try { $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }
+                   catch { $ace.IdentityReference.Value }
+            if ($sid -ne $me.Value) { $others += "$sid ($($ace.FileSystemRights))" }
+          }
+          if ($others.Count -gt 0) {
+            throw "other identities still have access to TEMP: $($others -join '; ')"
+          }
+
+          Write-Host "private TEMP : $dir"
+          Write-Host "owner SID    : $owner (the running account)"
+          Write-Host "other ACEs   : none"
+
+          # Requirement 3: BOTH, because Windows GetTempPath -- which Rust's
+          # std::env::temp_dir calls -- reads TMP first and TEMP second.
+          # utf8NoBOM, not utf8: a byte-order mark written into GITHUB_ENV
+          # becomes part of the first variable's NAME, so TEMP would be set
+          # under a name nothing reads and the tests would quietly keep using
+          # the runner's default TEMP -- looking fixed while changing nothing.
+          "TEMP=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8NoBOM
+          "TMP=$dir"  | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8NoBOM
+      - name: what the test processes will actually see (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $want = Join-Path $env:RUNNER_TEMP 'veltris-private-temp'
+          # Requirement 4: the effective environment, resolved the same way the
+          # Rust processes resolve it, not merely the variables as set.
+          $effective = [System.IO.Path]::GetTempPath().TrimEnd('\')
+          Write-Host "TEMP           = $env:TEMP"
+          Write-Host "TMP            = $env:TMP"
+          Write-Host "GetTempPath()  = $effective"
+          foreach ($pair in @(@('TEMP', $env:TEMP), @('TMP', $env:TMP), @('GetTempPath', $effective))) {
+            if ($pair[1].TrimEnd('\') -ne $want.TrimEnd('\')) {
+              throw "$($pair[0]) resolves to '$($pair[1])', not '$want'"
+            }
+          }
       # --locked throughout: without it CI resolves dependencies afresh and can
       # build a different dependency graph than Cargo.lock records, so a green
       # run would not describe the committed source. The toolchain is pinned by
@@ -71,6 +165,45 @@ jobs:
         run: cargo check --all-targets --locked
       - name: cargo test
         run: cargo test --locked
+      # The step above is the positive half: with a TEMP the control accepts,
+      # the wallet operations it gates are expected to run. This is the negative
+      # half, and without it the step above proves nothing -- a control that had
+      # been weakened to always accept would look identical. A directory owned
+      # by Administrators rather than by the running account must still be
+      # refused, and the refusal must be the privacy one, not some other error.
+      - name: an unsuitable TEMP must still be refused (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          # The runner's own default TEMP, kept by the first step. No staging:
+          # a staging step that silently failed would make this control prove
+          # nothing, and `icacls /setowner` to another identity is refused
+          # outright on an unelevated account. This directory needs no help to
+          # be unsuitable -- it is the one that refused 483 tests.
+          $bad = $env:VELTRIS_ORIGINAL_TEMP
+          if (-not $bad) { throw "VELTRIS_ORIGINAL_TEMP was not carried over; the control cannot run." }
+          if ($bad.TrimEnd('\') -eq (Join-Path $env:RUNNER_TEMP 'veltris-private-temp').TrimEnd('\')) {
+            throw "the 'unsuitable' directory is the private one; the control would prove nothing."
+          }
+          Write-Host "unsuitable TEMP: $bad"
+
+          $env:TEMP = $bad
+          $env:TMP  = $bad
+          $test = 'econ_faucet::tests::a_faucet_opened_with_the_switch_present_starts_disabled'
+          $out = cargo test --locked --lib $test -- --exact --nocapture 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host "cargo exit: $code"
+
+          if ($code -eq 0) {
+            Write-Host $out
+            throw "FAIL: with the runner's default TEMP the wallet accepted the file anyway. That directory refused 483 tests on 2026-12-20, so either the control has been weakened or the runner image changed -- and 'cargo test' passing above no longer means what it appears to mean. Do not treat this job as green."
+          }
+          if ($out -notmatch 'readable only by you') {
+            Write-Host $out
+            throw "FAIL: the test failed, but not with the wallet privacy refusal, so this proves nothing about the control."
+          }
+          Write-Host "OK: refused, and refused for the right reason -- the wallet privacy control is intact and was not bypassed for CI."
       - name: cargo build --release
         run: cargo build --release --locked
       - name: what this platform did NOT test
