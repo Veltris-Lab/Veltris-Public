@@ -243,3 +243,55 @@ Digests superseded by this change, for the record:
 
     7a24c317a12bcebb34f0ceed65eaabf774174cd9b84eef8218a18da2dc8cd3eb
     d452f31b24560cc291515d406c5d5fa5bb608d604f0fe81bd1f763093cf71df4
+
+---
+
+## 4. `harness/VeltrisSuiteState.ps1` — ANSI stripped before a suite is classified
+
+* origin  `3a52df04db9b40d188c91f53fe7a8742422524fb367d0c52b33dd0f67c6f6b9d`
+* now     `0881202e97ccc259cb3efc01676a239030afcfb568255f7d5e01bfdec815398c`
+* commit  cycle 28, "Fix the four defects the first CI run found"
+
+**Why.** The first hosted CI run of this repository, 2026-12-20, failed two of
+this library's twenty tests: SS001 and its dependent SS003. The cause was
+established before anything was touched. `.github/workflows/ci.yml` sets
+`CARGO_TERM_COLOR: always` for every job; every classification in
+`Get-SuiteState` is anchored to the start of a line; and a colourised cargo
+diagnostic begins `ESC[1m ESC[91m error[E0308]`, not `error[`. So SS001's
+precondition looked at a fixture that had broken exactly as it was built to
+break and called it ungenuine. Measured both ways on identical source: with
+`CARGO_TERM_COLOR=never` the pattern matches and cargo exits 101; with `always`
+the pattern does not match and cargo still exits 101.
+
+**What changed, and why it is not a weakening.** The library assumed an
+uncoloured transcript. Rather than relax the patterns to tolerate escape
+sequences -- which would have widened what counts as an error line -- the
+assumption is now made true: `Remove-AnsiSequences` strips CSI and two-character
+escape sequences, and `Get-SuiteState` applies it to its input before matching
+anything. That is the one place a suite's outcome is decided, so there is no
+second path left uncovered. Blocked, Failed, NotExecuted and Unreadable remain
+exactly as distinct as before; no pattern, threshold or precedence rule was
+altered; neither failing test was deleted or marked ignored. The suite reports
+20 passed / 0 failed under **both** `CARGO_TERM_COLOR=always` and `=never`.
+
+**A trap worth recording.** The first attempt wrote the escape as `` `e ``,
+which Windows PowerShell 5.1 does not interpret as an escape at all -- it yields
+the literal letter "e". The function stripped nothing, and the suite still
+reported 18/2. It now uses `[char]27`.
+
+---
+
+## 5. `harness/tests/suite-state.tests.ps1` — the fixture asserts its own precondition
+
+* origin  `7045e6863a4ab8570cba85c3d2502bd76ad4482a782778275dc757a045527e8c`
+* now     `f8e44ada3d791dc628c3333827d2bbb805a0f119a2cf362b4ae3638d8dc91967`
+* commit  cycle 28, "Fix the four defects the first CI run found"
+
+**Why.** The same run, the same cause. SS001 builds a real broken crate, runs
+cargo against it and then checks that the transcript it captured actually
+contains a compiler error before relying on it. Under colour that check read the
+raw bytes and saw no `error[` at a line start. The fixture now passes its
+captured text through the same `Remove-AnsiSequences` the library uses, so the
+precondition tests what it means to test. The library is dot-sourced above the
+fixture, so the helper is in scope. No assertion was relaxed and no test was
+removed.
