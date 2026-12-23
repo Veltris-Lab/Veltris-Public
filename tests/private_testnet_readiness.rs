@@ -875,18 +875,57 @@ fn repeated_rpc_server_shutdown_cycles_complete() {
         // not fail here and the pool's shutdown is not bounded by `Bounds`, so
         // they are deliberately NOT changed by guesswork: whoever establishes
         // which deadline governs a pool worker should derive theirs the same way.
+        //
+        // ===== THE TIMEOUT IS ENFORCED FROM OUTSIDE, NOT ASSERTED AFTERWARDS
+        //
+        // The previous form measured `started.elapsed()` AFTER `shutdown()`
+        // returned, so it could only ever catch a shutdown that was SLOW. The
+        // failure that matters here is a worker that never returns at all:
+        // `shutdown` joins its workers with no timeout of its own, so that case
+        // blocked this test forever and the assertion below was never reached.
+        // A test that hangs reports nothing, costs the whole job its time
+        // budget, and looks like infrastructure rather than a defect.
+        //
+        // So the shutdown runs on its own thread and the TEST waits with a
+        // deadline. A permanently stuck worker now fails this test in `budget`
+        // seconds with a message saying what happened, which is the whole point
+        // of a liveness check. The thread is deliberately not joined on the
+        // failure path -- it is wedged by definition, and joining it would
+        // reintroduce exactly the hang being guarded against.
         let idle_read = veltris::econ_rpc::transport::Bounds::default().read_deadline;
         let budget = idle_read + Duration::from_secs(5);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let started = Instant::now();
-        server.shutdown();
-        let took = started.elapsed();
-        assert!(
-            took < budget,
-            "cycle {cycle} took {took:?}, past a budget of {budget:?} -- the \
-             idle connection's read deadline of {idle_read:?} plus 5 s. \
-             Shutdown joins its workers without a timeout, so this means a \
-             worker outlived the one deadline that bounds it"
-        );
+        let shutting_down = std::thread::spawn(move || {
+            server.shutdown();
+            // A send that fails means the test already gave up and moved on.
+            let _ = done_tx.send(());
+        });
+        match done_rx.recv_timeout(budget) {
+            Ok(()) => {
+                let took = started.elapsed();
+                shutting_down
+                    .join()
+                    .expect("the shutdown thread panicked rather than returning");
+                // Still reported, because a shutdown that is merely slow is
+                // worth knowing about even when it finishes inside the budget.
+                assert!(
+                    took < budget,
+                    "cycle {cycle} returned in {took:?}, past a budget of \
+                     {budget:?} -- the idle connection's read deadline of \
+                     {idle_read:?} plus 5 s"
+                );
+            }
+            Err(_) => panic!(
+                "cycle {cycle}: shutdown did not return within {budget:?} -- the \
+                 idle connection's read deadline of {idle_read:?} plus 5 s. A \
+                 worker is stuck and `shutdown` joins its workers without a \
+                 timeout, so it will never return. THIS IS THE CASE THE EARLIER \
+                 FORM OF THIS TEST COULD NOT REPORT: it measured the elapsed \
+                 time after `shutdown()` returned, so a worker that never \
+                 returns hung the test instead of failing it"
+            ),
+        }
     }
 }
 
