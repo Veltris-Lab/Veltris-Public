@@ -178,9 +178,24 @@ jobs:
       # Windows acceptance runs use.
       - name: cargo check
         run: cargo check --all-targets --locked
+      # `--no-fail-fast` IS NOT A NICETY HERE: WITHOUT IT, LINUX TESTED ONE
+      # TARGET OUT OF NINETY-TWO.
+      #
+      # Measured on run `f7e3291`: the Linux log contains exactly ONE "Running"
+      # line and one result line -- the lib target, 2019 tests. Four of them
+      # failed, cargo stopped, and the SIXTY-EIGHT integration test binaries in
+      # `tests/` never started. Every green Linux run before this one reported
+      # on a single binary and said nothing whatever about the rest, while the
+      # Windows job next door runs all 92 individually and reports each.
+      #
+      # EXPECT THE NEXT LINUX RUN TO LOOK WORSE AND BE BETTER. Those 68 binaries
+      # have never executed on Linux at all -- the source did not compile there
+      # until two days ago -- so failures they surface are findings, not
+      # regressions. Nothing here is being widened: this makes the job run the
+      # tests it was always supposed to be running.
       - name: cargo test
         if: runner.os != 'Windows'
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
       # WHY WINDOWS RUNS ITS TESTS AS SOMEBODY ELSE.
       #
       # The hosted Windows runner's account is an ADMINISTRATOR. Windows takes a
