@@ -11430,48 +11430,91 @@ fn sq723_an_unparseable_answer_is_kept_and_a_readable_stale_one_is_not() {
     // prefix of one is the answer under test. A filler the first pass already
     // collected is simply absent; nothing here depends on how many survived.
     let _ = &fillers;
-    // ===== DIAGNOSTIC, WINDOWS-ONLY FAILURE OF THIS CONTROL (hosted CI 2026-12-20)
+    // ===== THE PREFIX IS ESTABLISHED, NOT ASSUMED (hosted CI, 2026-12-20)
     //
-    // This control failed on windows-latest and passed on ubuntu-latest. Two
-    // mechanisms could delete this file and I cannot tell them apart by reading:
-    // the TTL rule (`processed_unix` is 1, far outside the window) and the cap
-    // rule (the prefix-of-one that the back-dating above sets up). Before
-    // guessing at a fix, this prints which precondition actually holds.
+    // THE DIAGNOSTIC PUT HERE REFUTED THE HYPOTHESIS IT WAS ADDED TO TEST, and
+    // the hypothesis was mine. The suspicion was that `set_times` is invisible
+    // to the Windows enumeration, which reads `NtQueryDirectoryFile`'s
+    // directory-INDEX copy of the timestamp rather than the authoritative one.
+    // It is not invisible. The runner printed:
     //
-    // THE SUSPICION IS THAT THE BACK-DATING IS NOT VISIBLE WHERE IT IS READ. On
-    // Windows `ids_of_kind` sorts by `win_nt::entries_in`'s `last_write`, which
-    // comes from `NtQueryDirectoryFile`'s `FILE_DIRECTORY_INFORMATION` -- the
-    // DIRECTORY INDEX copy of the timestamp, which NTFS maintains lazily. The
-    // non-Windows build reads it by another path entirely. So `set_times` on a
-    // handle may well have succeeded while the enumeration still reports the
-    // old value, leaving the answer under test outside the prefix. That is a
-    // guess until these two lines say so.
-    #[cfg(windows)]
-    {
-        let p = sdir.join(format!("{id}.result"));
-        let by_metadata = std::fs::metadata(&p)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs());
-        println!(
-            "SQ723-DIAG back-dated to {:?}; fs::metadata reports modified={:?}",
-            an_hour_ago
-                .duration_since(std::time::SystemTime::UNIX_EPOCH)
-                .ok()
-                .map(|d| d.as_secs()),
-            by_metadata
+    //   back-dated to Some(1797806829); fs::metadata reports Some(1797806829)
+    //   the answer under test is 922a29fa8a64bcd19271c60e2d2adcd3
+    //   the order the prune will actually use: ["922a29fa...", ...]  (256 ids)
+    //
+    // The back-dating landed to the second AND the answer under test came back
+    // FIRST in the very order the prune uses. THE ORDERING WAS NEVER THE
+    // PROBLEM, and the comment above about ties was already doing its job.
+    //
+    // THE PREFIX WAS EMPTY. `MAX_RESULTS_KEPT` is 256 and the prune saw exactly
+    // 256 results; the cap evicts only what is BEYOND the cap, so nothing was
+    // considered at all. The loop above plants `0..=MAX_RESULTS_KEPT` -- 257
+    // fillers, 258 results with the answer under test -- and the note above says
+    // the first prune "collected one filler", which would leave 257 and a prefix
+    // of one. ON WINDOWS IT COLLECTED TWO, leaving exactly the cap. The control
+    // then failed while the product was behaving correctly: keeping 256 of 256
+    // is precisely what a cap of 256 means.
+    //
+    // SO THE COUNT IS NOW MEASURED RATHER THAN DERIVED FROM AN ASSUMPTION ABOUT
+    // HOW MANY THE FIRST PRUNE TAKES, and topped up until the directory is
+    // genuinely over the cap. Both halves of the precondition are then asserted
+    // before the control runs, so a future failure here says which half broke
+    // instead of looking like a broken prune. NOTHING IS RELAXED: the control
+    // below is unchanged and still demands the deletion.
+    let order_now = || -> Vec<String> {
+        send_req::Queue::open(&sdir)
+            .expect("the send queue must be openable")
+            .ids_of_kind("result")
+            .expect("the send queue must be listable")
+    };
+    let mut topped_up = 0usize;
+    while order_now().len() <= send_req::MAX_RESULTS_KEPT {
+        topped_up += 1;
+        assert!(
+            topped_up < 64,
+            "could not get the result directory over the cap of {} after {} \
+             extra answers; the prune is removing them as fast as they are \
+             written, which is a different defect from the one under test",
+            send_req::MAX_RESULTS_KEPT,
+            topped_up
         );
-        // THE SAME CALL THE PRUNE MAKES, so the order printed is the order that
-        // decides the prefix -- not a re-implementation of it in the test.
-        println!(
-            "SQ723-DIAG the order the prune will actually use: {:?}",
-            send_req::Queue::open(&sdir)
-                .ok()
-                .map(|q| q.ids_of_kind("result"))
-        );
-        println!("SQ723-DIAG the answer under test is {id}");
+        let filler = send_req::new_request_id();
+        let body = SendResultFile {
+            version: send_req::SEND_VERSION,
+            id: filler.clone(),
+            status: SendStatus::Failed,
+            txid: None,
+            to: None,
+            amount_stardust: None,
+            fee_stardust: None,
+            change_stardust: None,
+            error: None,
+            height: 0,
+            processed_unix: unix_now(),
+        };
+        std::fs::write(
+            sdir.join(format!("{filler}.result")),
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap();
+        fillers.push(filler);
     }
+    let order = order_now();
+    assert!(
+        order.len() > send_req::MAX_RESULTS_KEPT,
+        "PRECONDITION: the prune needs something BEYOND the cap before it \
+         evicts anything. It sees {} results against a cap of {}, so the \
+         evicted prefix is empty and the control below would be testing nothing",
+        order.len(),
+        send_req::MAX_RESULTS_KEPT
+    );
+    assert_eq!(
+        order.first().map(String::as_str),
+        Some(id.as_str()),
+        "PRECONDITION: the answer under test must be the OLDEST entry, or the \
+         prefix the cap evicts does not reach it. The order begins {:?}",
+        &order[..order.len().min(3)]
+    );
     a.process_send_requests(late).unwrap();
     assert!(
         !sdir.join(format!("{id}.result")).exists(),

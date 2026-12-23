@@ -1934,10 +1934,27 @@ mod m13 {
                     );
                 }
                 scanned += 1;
-                // Anything this save created must also be owner-only. The
-                // pre-existing `occupied` marker is the test's own and is not
-                // the product's to narrow.
-                if p.file_name().map(|n| n != "occupied").unwrap_or(true) {
+                // Anything this save created must also be owner-only, with two
+                // exemptions and both of them earned:
+                //
+                //   `occupied` is the test's own marker, pre-existing, and not
+                //   the product's to narrow.
+                //
+                //   THE LOCK FILE IS READABLE ON PURPOSE. `proc_lock` documents
+                //   "the pid in the lock file, when readable" and G-7 asserts
+                //   it: "flock leaves the file readable, so the pid should be
+                //   there". A pid is not secret, and demanding 0600 here would
+                //   contradict a deliberate behaviour that has its own test --
+                //   which is exactly what the first hosted Linux run of this
+                //   widened scan did, failing on mode 644 for wallet.vwlt.lock.
+                //   THE NEEDLE SCAN ABOVE STILL COVERS THIS FILE, so a secret
+                //   landing in the lock would still fail this test; only the
+                //   mode requirement is lifted, and only for the lock.
+                let exempt = p
+                    .file_name()
+                    .map(|n| n == "occupied" || n == "wallet.vwlt.lock")
+                    .unwrap_or(false);
+                if !exempt {
                     assert_eq!(
                         std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
                         0o600,
