@@ -671,10 +671,29 @@ pub(crate) fn remove_stale_temp(path: &Path) -> std::io::Result<bool> {
 /// symlink, and the destination is untouched.
 #[cfg(not(windows))]
 pub(crate) fn remove_stale_temp(path: &Path) -> std::io::Result<bool> {
-    match std::fs::remove_file(temp_path(path)) {
+    let tmp = temp_path(path);
+    match std::fs::remove_file(&tmp) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+        // THE REFUSAL NAMES THE OBJECT. This was a bare `Err(e)`, and the
+        // Windows arm above has always wrapped its failures with
+        // `tmp.display()`. The node turns this into
+        // `NodeError::WalletTempNotRemoved`, whose whole purpose is to send an
+        // operator to look at a specific file beside their wallet -- and on
+        // Linux it told them only "Is a directory (os error 21)", which names
+        // nothing. `wt802` requires the name and caught this on the first
+        // hosted Linux run that reached it.
+        //
+        // The wording matches the Windows arm so the two platforms refuse in
+        // the same voice. Nothing about WHAT is removed changes: the object is
+        // still left exactly where it was, and the node still declines to run.
+        Err(e) => Err(std::io::Error::new(
+            e.kind(),
+            format!(
+                "{} exists but could not be removed, so it was NOT removed: {e}",
+                tmp.display()
+            ),
+        )),
     }
 }
 

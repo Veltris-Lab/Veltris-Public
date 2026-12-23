@@ -6036,6 +6036,30 @@ pub(super) const STAGING_PREFIX: &str = "staging-";
 /// Ids with a file of `kind`, oldest first (modification time, then id).
 #[cfg(any(not(windows), test))]
 pub(super) fn ids_of_kind(dir: &Path, kind: &str) -> io::Result<Vec<String>> {
+    // THE FAULT SEAM WAS WINDOWS-ONLY, SO THE CYCLE-17 PROTECTION HAD NEVER BEEN
+    // VERIFIED ON LINUX -- the platform the bootstrap node runs on.
+    //
+    // The handle-bound variant above has carried this check since cycle 17.
+    // This one did not, so `listing_fault::arm` did nothing here: the listing
+    // simply succeeded and the round carried on. `sq706` caught it on the first
+    // hosted Linux run that got far enough to execute it, reporting
+    // `Ok(SendRound { recovered: 1, .. })` where it demanded
+    // `Err(SendQueueUnreadable)`.
+    //
+    // TO BE CLEAR ABOUT WHAT WAS AND WAS NOT BROKEN: the production behaviour
+    // here was already right -- the `?` on `read_dir` below propagates, which is
+    // the cycle-17 correction itself. What was missing was any way to PROVE it,
+    // so this function could have been reverted to the old
+    // `let Ok(..) else { return Vec::new() }` and no Linux test could have
+    // objected. The test failed loudly rather than passing vacuously, which is
+    // the one good thing about how this surfaced.
+    #[cfg(test)]
+    if listing_fault::armed_for(dir) {
+        return Err(io::Error::other(
+            "listing fault injected by a test: this stands in for a native \
+             enumeration error, which is the case the queue used to read as empty",
+        ));
+    }
     let suffix = format!(".{kind}");
     // A FAILED SCAN IS NOT AN EMPTY QUEUE -- the same correction as the
     // handle-bound variant above. This path is the non-Windows build and the
