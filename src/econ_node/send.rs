@@ -4556,16 +4556,58 @@ fn restrict_file(_f: &File) -> io::Result<()> {
 /// because there is no `openat`-style primitive in `std` to bind them to.
 #[cfg(any(not(windows), test))]
 pub(super) fn write_atomic(path: &Path, bytes: &[u8], exclusive: bool) -> io::Result<()> {
-    let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let _ = fs::remove_file(&tmp);
+    // SD610, CORRECTED 2026-12-25: THE STAGING NAME WAS SHARED, AND THE FIRST
+    // THING THIS FUNCTION DID WAS DELETE WHATEVER WAS AT IT.
+    //
+    // It staged at `<destination>.tmp` and opened with `let _ =
+    // fs::remove_file(&tmp)`. Two producers of ONE request id therefore met at
+    // the temporary as well as at the destination, and the later arrival's
+    // unconditional remove took the earlier one's staged file out from under
+    // it. `sd610` plants twelve of them: on Linux it measured ZERO
+    // publications where exactly one is required -- eleven `hard_link`
+    // failures reporting `source: absent` about a file this function had just
+    // created, plus one bare `AlreadyExists` from `create_new` losing the race
+    // on the TEMPORARY rather than on the destination.
+    //
+    // THE DESIGN WAS ALREADY WRITTEN DOWN AND ONLY HALF-APPLIED. [`staging_leaf`]
+    // exists for exactly this, its doc comment names this exact defect, and
+    // [`Queue::is_our_temporary`] already recognises the names it produces --
+    // but the only caller was the Windows `place_reporting`. The non-Windows
+    // publication, which is the one the bootstrap node runs, kept the shared
+    // name. So the fix is to use the mechanism that was already here, not to
+    // invent a second one.
+    //
+    // WHAT CHANGED IS THE NAME AND THE REMOVE, AND NOTHING ELSE. The placement
+    // is the same `hard_link` or `rename` it has always been, the destination
+    // is still what is unique and exclusive, the error reporting is untouched,
+    // and the cleanup below still runs on exactly the same conditions -- it
+    // now simply cannot reach a file this call did not create. A staging name
+    // left by a process that died between the create and the placement is
+    // collected by [`Node::prune_send_dir`] once it is older than
+    // [`STALE_TMP_SECS`], as it was before, because `is_our_temporary` matches
+    // both this shape and the `<id>.<kind>.tmp` shape an older build wrote.
+    //
+    // THE PRIVATE-BEFORE-ANY-CONTENT ORDER IS PRESERVED: the file is created,
+    // restricted, and only then written, so the window in which its mode is
+    // the process umask's is a window on an EMPTY file. That ordering is load
+    // bearing and is asserted by `sd632`.
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    #[cfg(not(test))]
+    let tmp = dir.join(staging_leaf());
+    #[cfg(test)]
+    let tmp = dir.join(staging_defect::staging_leaf_for(dir, path));
     {
         let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         restrict_file(&f)?;
         f.write_all(bytes)?;
         f.sync_all()?;
     }
+    // THE WINDOW BETWEEN STAGING AND PLACEMENT, NAMED SO A TEST CAN WRITE INTO
+    // IT. `()` in every build that is not a test build. Nothing can schedule a
+    // competing producer into this window from outside, which is why SD610
+    // could only ever be reproduced as a race until this existed.
+    #[cfg(test)]
+    staging_defect::pause_if_armed(dir, &tmp);
     let (op, placed) = if exclusive {
         ("hard_link", fs::hard_link(&tmp, path))
     } else {
@@ -4618,6 +4660,15 @@ pub(super) fn write_atomic(path: &Path, bytes: &[u8], exclusive: bool) -> io::Re
     // NOW the temporary goes. The exclusive path never keeps it -- a hard link
     // leaves the object under two names and only one of them is the file --
     // and a failed placement must not leave one behind either.
+    //
+    // SD610: THIS IS THE REMOVE THAT USED TO BE ABLE TO HIT SOMEBODY ELSE, and
+    // the condition is unchanged because the condition was never the problem.
+    // `tmp` is this call's own staging name, so the only object it can reach
+    // is the one the block above created. It is also why removing it after a
+    // FAILED exclusive placement is safe even in the case where the link
+    // actually took effect and reported failure: the destination holds the
+    // same object, and dropping this name leaves it with one link instead of
+    // two rather than destroying it.
     if exclusive || failure.is_some() {
         let _ = fs::remove_file(&tmp);
     }
@@ -10559,5 +10610,154 @@ pub(super) mod listing_fault {
 
     pub(crate) fn armed_for(dir: &Path) -> bool {
         ARMED.lock().unwrap().iter().any(|p| p == dir)
+    }
+}
+
+/// TEST-ONLY: SD610's two halves, so the corrected publication can be measured
+/// against the defective one instead of against an argument.
+///
+/// Compiled out of every non-test build. It does two things, both keyed to a
+/// directory so that the parallel Rust suite cannot have one test take
+/// another's arming:
+///
+///   * [`staging_leaf_for`] RESTORES THE DEFECT on request. Armed, a
+///     publication into that directory stages at `<destination>.tmp` again --
+///     the shared name every producer of one id computed identically. This is
+///     the negative control's mechanism, and it is the REAL `write_atomic`
+///     running with the old name rather than a copy of the old function, so
+///     there is no second implementation to drift from the one under test
+///     (the cycle-16 lesson: verification code can pass while being wrong).
+///
+///   * [`pause_if_armed`] STOPS A PUBLICATION BETWEEN STAGING AND PLACEMENT.
+///     Nothing outside the process can schedule a competing producer into that
+///     window, so until this existed SD610 could be reproduced only as a race
+///     and a negative control for it could only be flaky. With the window
+///     named, "another producer's cleanup removed my staged file" is a
+///     choreography rather than a coincidence, and the corrected code can be
+///     put through the identical choreography to show it is unaffected.
+///
+/// THE ARMING FUNCTIONS ARE UNUSED IN A WINDOWS TEST BUILD and are allowed to
+/// be. `write_atomic` is compiled there -- that is what `SD625` exercises --
+/// so `staging_leaf_for` and `pause_if_armed` are reached on both platforms,
+/// but the tests that ARM them are `cfg(not(windows))` because the defect only
+/// ever existed in the non-Windows publication.
+#[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))]
+pub(super) mod staging_defect {
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Condvar, Mutex};
+
+    struct State {
+        /// Directories whose publications stage at the old shared name.
+        shared: Vec<PathBuf>,
+        /// Directories whose publications stop before placement.
+        pause: Vec<PathBuf>,
+        /// Where a stopped publication staged, once it has stopped.
+        stopped: Vec<(PathBuf, PathBuf)>,
+        /// Directories whose stopped publication may now proceed.
+        released: Vec<PathBuf>,
+    }
+
+    static STATE: Mutex<State> = Mutex::new(State {
+        shared: Vec::new(),
+        pause: Vec::new(),
+        stopped: Vec::new(),
+        released: Vec::new(),
+    });
+    static CV: Condvar = Condvar::new();
+
+    /// Stage at `<destination>.tmp` in `dir` again, as the defect did.
+    pub(crate) fn arm_shared_name(dir: &Path) {
+        STATE.lock().unwrap().shared.push(dir.to_path_buf());
+    }
+
+    /// Stop the next publication into `dir` after it has staged.
+    pub(crate) fn arm_pause(dir: &Path) {
+        STATE.lock().unwrap().pause.push(dir.to_path_buf());
+    }
+
+    /// Forget everything armed for `dir`, whatever state it reached.
+    pub(crate) fn disarm(dir: &Path) {
+        let mut s = STATE.lock().unwrap();
+        s.shared.retain(|p| p != dir);
+        s.pause.retain(|p| p != dir);
+        s.released.retain(|p| p != dir);
+        s.stopped.retain(|(d, _)| d != dir);
+        drop(s);
+        CV.notify_all();
+    }
+
+    /// The staging name a publication into `dir` should use for `path`.
+    ///
+    /// THE DEFECT WAS A PAIR, SO THE ARMED ARM RESTORES BOTH HALVES. SD610 was
+    /// not the shared name on its own and not the unconditional
+    /// `fs::remove_file` on its own: it was computing a name every producer of
+    /// one id computes identically AND then deleting whatever is at it. The
+    /// correction removed both, so arming only the name would leave the
+    /// defective publication refusing its own staging name with
+    /// `AlreadyExists` -- a different failure, which would make the negative
+    /// control prove something other than what it claims. The remove therefore
+    /// lives HERE, in the test-only arm, and not in `write_atomic` at all:
+    /// there is no longer a path through the shipping code that deletes a file
+    /// it did not create.
+    pub(crate) fn staging_leaf_for(dir: &Path, path: &Path) -> OsString {
+        if STATE.lock().unwrap().shared.iter().any(|p| p == dir) {
+            let mut name = path
+                .file_name()
+                .map(|n| n.to_os_string())
+                .unwrap_or_default();
+            name.push(".tmp");
+            let _ = std::fs::remove_file(dir.join(&name));
+            return name;
+        }
+        super::staging_leaf()
+    }
+
+    /// Called by `write_atomic` once `tmp` holds the bytes and before the
+    /// placement. Returns at once unless this directory is armed.
+    pub(crate) fn pause_if_armed(dir: &Path, tmp: &Path) {
+        let mut s = STATE.lock().unwrap();
+        if !s.pause.iter().any(|p| p == dir) {
+            return;
+        }
+        // ONE PUBLICATION PER ARMING. Taken here so a second producer into the
+        // same directory runs straight through instead of queueing behind the
+        // one the test is holding.
+        s.pause.retain(|p| p != dir);
+        s.stopped.push((dir.to_path_buf(), tmp.to_path_buf()));
+        CV.notify_all();
+        while !s.released.iter().any(|p| p == dir) {
+            s = CV.wait(s).unwrap();
+        }
+    }
+
+    /// Block until a publication into `dir` has stopped, and say where it
+    /// staged. Panics rather than hanging if one never does.
+    pub(crate) fn wait_until_stopped(dir: &Path) -> PathBuf {
+        let mut s = STATE.lock().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if let Some((_, tmp)) = s.stopped.iter().find(|(d, _)| d == dir) {
+                return tmp.clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no publication into {} stopped at the staging window within 30 s; the seam \
+                 is not being reached, so whatever this test went on to measure would have \
+                 measured nothing",
+                dir.display()
+            );
+            let (guard, _) = CV
+                .wait_timeout(s, std::time::Duration::from_millis(50))
+                .unwrap();
+            s = guard;
+        }
+    }
+
+    /// Let the stopped publication into `dir` proceed.
+    pub(crate) fn release(dir: &Path) {
+        STATE.lock().unwrap().released.push(dir.to_path_buf());
+        CV.notify_all();
     }
 }

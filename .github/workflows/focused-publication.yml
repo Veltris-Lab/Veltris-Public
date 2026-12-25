@@ -1,0 +1,96 @@
+name: focused (publication path)
+
+# WHY THIS EXISTS, AND WHY IT IS NOT `ci.yml`.
+#
+# `ci.yml` runs on pushes to `main` only, plus pull requests and manual
+# dispatch, and a complete run takes the Linux job the better part of an hour
+# because it now executes all ninety-odd test binaries with `--no-fail-fast`.
+# A correction to one function does not need that to tell whether it works, and
+# finding out an hour later is how a cheap mistake becomes an expensive one --
+# the two pushes this repository lost in December to `#[cfg(unix)]` code a
+# Windows host had never compiled are the evidence for that.
+#
+# So a correction branch gets the blast radius and nothing else: the module
+# that changed, on the platform the bootstrap node runs on. It is a filter on
+# the SAME test binary `ci.yml` builds, not a second suite, so a pass here is a
+# real pass of those tests and nothing is relaxed to obtain it.
+#
+# IT IS NOT AN ACCEPTANCE GATE AND MUST NOT BE READ AS ONE. It does not run the
+# Windows job, the integration binaries, the simulations, the packaging checks
+# or the privacy controls. A correction is accepted by a complete `ci.yml` run
+# on `main`, after this has said the change is worth spending one on.
+
+on:
+  push:
+    branches: ['correction/**']
+  workflow_dispatch:
+
+env:
+  VELTRIS_DISABLE_CUDA: "1"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  publication:
+    name: send publication path (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      # A FILTER THAT MATCHES NOTHING EXITS 0, so every step below counts what
+      # it ran and fails if the answer is none. `cargo test some::typo` prints
+      # "0 passed; 0 failed; 2135 filtered out" and returns success, which is
+      # the same shape of false green as the sixty-eight binaries this
+      # repository published results for in December without ever executing
+      # them. The count is taken from `test result:` and nothing else.
+      #
+      # `if: always()` on every step after the first: a step that never ran is
+      # not a step that passed, and one failure must not hide the next.
+      - name: the send module's own tests
+        if: always()
+        run: |
+          set +e
+          out=$(cargo test --locked --lib --no-fail-fast econ_node::send::tests 2>&1)
+          code=$?
+          echo "$out"
+          ran=$(echo "$out" | sed -nE 's/^test result: [a-zA-Z]+\. ([0-9]+) passed; ([0-9]+) failed.*/\1 \2/p' | awk '{s+=$1+$2} END {print s+0}')
+          echo "::notice::econ_node::send::tests executed $ran tests"
+          if [ "$ran" -eq 0 ]; then
+            echo "FAIL: the filter matched no tests, so this step proves nothing about the code it names."
+            exit 1
+          fi
+          exit $code
+
+      # THE ROUND THAT CONSUMES WHAT THE MODULE PUBLISHES, including `sq706`,
+      # whose listing-failure seam was Windows-only until this week.
+      - name: the send round over the queue these tests write
+        if: always()
+        run: |
+          set +e
+          out=$(cargo test --locked --lib --no-fail-fast econ_node::tests::sq7 2>&1)
+          code=$?
+          echo "$out"
+          ran=$(echo "$out" | sed -nE 's/^test result: [a-zA-Z]+\. ([0-9]+) passed; ([0-9]+) failed.*/\1 \2/p' | awk '{s+=$1+$2} END {print s+0}')
+          echo "::notice::econ_node::tests::sq7 executed $ran tests"
+          if [ "$ran" -eq 0 ]; then
+            echo "FAIL: the filter matched no tests, so this step proves nothing about the code it names."
+            exit 1
+          fi
+          exit $code
+
+      - name: the answer and measurement controls
+        if: always()
+        run: |
+          set +e
+          out=$(cargo test --locked --lib --no-fail-fast econ_node::tests::sq8 2>&1)
+          code=$?
+          echo "$out"
+          ran=$(echo "$out" | sed -nE 's/^test result: [a-zA-Z]+\. ([0-9]+) passed; ([0-9]+) failed.*/\1 \2/p' | awk '{s+=$1+$2} END {print s+0}')
+          echo "::notice::econ_node::tests::sq8 executed $ran tests"
+          if [ "$ran" -eq 0 ]; then
+            echo "FAIL: the filter matched no tests, so this step proves nothing about the code it names."
+            exit 1
+          fi
+          exit $code

@@ -894,39 +894,149 @@ fn repeated_rpc_server_shutdown_cycles_complete() {
         // reintroduce exactly the hang being guarded against.
         let idle_read = veltris::econ_rpc::transport::Bounds::default().read_deadline;
         let budget = idle_read + Duration::from_secs(5);
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-        let started = Instant::now();
-        let shutting_down = std::thread::spawn(move || {
-            server.shutdown();
-            // A send that fails means the test already gave up and moved on.
-            let _ = done_tx.send(());
-        });
-        match done_rx.recv_timeout(budget) {
-            Ok(()) => {
-                let took = started.elapsed();
-                shutting_down
-                    .join()
-                    .expect("the shutdown thread panicked rather than returning");
-                // Still reported, because a shutdown that is merely slow is
-                // worth knowing about even when it finishes inside the budget.
-                assert!(
-                    took < budget,
-                    "cycle {cycle} returned in {took:?}, past a budget of \
-                     {budget:?} -- the idle connection's read deadline of \
-                     {idle_read:?} plus 5 s"
-                );
-            }
-            Err(_) => panic!(
-                "cycle {cycle}: shutdown did not return within {budget:?} -- the \
-                 idle connection's read deadline of {idle_read:?} plus 5 s. A \
-                 worker is stuck and `shutdown` joins its workers without a \
-                 timeout, so it will never return. THIS IS THE CASE THE EARLIER \
-                 FORM OF THIS TEST COULD NOT REPORT: it measured the elapsed \
-                 time after `shutdown()` returned, so a worker that never \
-                 returns hung the test instead of failing it"
+        require_completion_within(
+            &format!(
+                "cycle {cycle}: shutdown (budget is the idle connection's read deadline of \
+                 {idle_read:?} plus 5 s)"
             ),
-        }
+            budget,
+            move || server.shutdown(),
+        );
     }
+}
+
+/// Run `work` on its own thread and say whether it finished inside `budget`.
+///
+/// `Ok(elapsed)` when it finished, `Err(waited)` when the deadline came first.
+///
+/// THE WEDGED THREAD IS DELIBERATELY NOT JOINED on the timeout path. It is
+/// stuck by definition -- that is the verdict being returned -- and joining it
+/// would reintroduce the very hang this exists to replace.
+fn completes_within(
+    budget: Duration,
+    work: impl FnOnce() + Send + 'static,
+) -> Result<Duration, Duration> {
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let started = Instant::now();
+    let working = std::thread::spawn(move || {
+        work();
+        // A send that fails means the caller already gave up and moved on.
+        let _ = done_tx.send(());
+    });
+    match done_rx.recv_timeout(budget) {
+        Ok(()) => {
+            let took = started.elapsed();
+            working
+                .join()
+                .expect("the thread panicked rather than returning");
+            Ok(took)
+        }
+        Err(_) => Err(started.elapsed()),
+    }
+}
+
+/// [`completes_within`], with the verdict turned into a test failure.
+///
+/// ONE PLACE DECIDES, SO THE NEGATIVE CONTROL EXERCISES THE REAL THING.
+/// `a_stalled_shutdown_fails_the_liveness_check_instead_of_hanging_the_job`
+/// calls THIS function with a thread that never returns, so what it proves is
+/// a property of the code the shutdown test actually runs -- not of a copy of
+/// it that could drift. Cycle 16 found verification code passing while being
+/// wrong; a second implementation of a liveness check is the same hazard.
+fn require_completion_within(
+    what: &str,
+    budget: Duration,
+    work: impl FnOnce() + Send + 'static,
+) -> Duration {
+    match completes_within(budget, work) {
+        Ok(took) => {
+            // Still asserted, because a shutdown that is merely slow is worth
+            // knowing about even when it finishes inside the budget.
+            assert!(
+                took < budget,
+                "{what} returned in {took:?}, past {budget:?}"
+            );
+            took
+        }
+        Err(waited) => panic!(
+            "{what} did not return within {budget:?} (waited {waited:?}). A worker is \
+             stuck and `shutdown` joins its workers without a timeout of its own, so it \
+             will never return. THIS IS THE CASE THE EARLIER FORM OF THIS TEST COULD NOT \
+             REPORT: it measured the elapsed time after `shutdown()` returned, so a \
+             worker that never returns hung the test instead of failing it"
+        ),
+    }
+}
+
+/// THE WATCHDOG FIRES, IT FIRES ON TIME, AND IT FIRES AS A FAILURE.
+///
+/// The bounded negative control for the liveness check above. A timeout path
+/// that is never taken is a claim, not a control -- and this one could not be
+/// reached by any fixture, because reaching it needs a worker that genuinely
+/// never returns.
+///
+/// WHAT IS DELIBERATELY STALLED. The work handed to
+/// [`require_completion_within`] parks for ever, which is the behaviour of the
+/// stuck worker the real test is guarding against: `RpcServer::shutdown` joins
+/// its workers with no timeout, so one worker that never returns means
+/// `shutdown` never returns either.
+///
+/// THE THREE THINGS ASSERTED, in the order they matter:
+///
+///   1. The check FAILS. `catch_unwind` captures the panic
+///      `require_completion_within` raises, so this measures the real failure
+///      and not merely that a channel timed out.
+///   2. It fails AT the deadline, not before it -- a watchdog that fires early
+///      would fail honest slow shutdowns.
+///   3. It fails IN BOUNDED TIME. This is the property the owner asked for:
+///      the earlier form of the shutdown test consumed the whole CI job when a
+///      worker wedged, because nothing ever gave up waiting. A one-second
+///      budget costs one second here and the assertion below is what proves it
+///      did not cost the job.
+///
+/// THE PANIC MESSAGE IN THE LOG IS EXPECTED. `catch_unwind` stops the unwind
+/// but not the default hook's report, and the hook is deliberately left alone:
+/// suppressing it would mean installing a process-wide hook that could swallow
+/// a genuine panic from any test running beside this one.
+///
+/// AND THE PARKED THREAD IS ABANDONED ON PURPOSE. It holds nothing but its own
+/// stack, it is unreachable by the time this returns, and the process reaps it
+/// at exit. Joining it is exactly what must not happen.
+#[test]
+fn a_stalled_shutdown_fails_the_liveness_check_instead_of_hanging_the_job() {
+    let budget = Duration::from_secs(1);
+    println!(
+        "NOTE: the panic reported below this line is the control firing. It is expected, \
+         and this test FAILS if it does not appear."
+    );
+    let started = Instant::now();
+    let verdict = std::panic::catch_unwind(move || {
+        require_completion_within("a deliberately stalled shutdown", budget, || {
+            loop {
+                std::thread::park();
+            }
+        })
+    });
+    let observed = started.elapsed();
+
+    assert!(
+        verdict.is_err(),
+        "A SHUTDOWN THAT NEVER RETURNS MUST FAIL THE LIVENESS CHECK. It reported \
+         completion instead, which means the check above cannot detect the one failure \
+         it exists for and `repeated_rpc_server_shutdown_cycles_complete` would pass \
+         while the node could not shut down at all."
+    );
+    assert!(
+        observed >= budget,
+        "the check gave up after {observed:?}, before its own {budget:?} budget -- a \
+         watchdog that fires early fails shutdowns that are merely slow"
+    );
+    assert!(
+        observed < budget + Duration::from_secs(20),
+        "THE CHECK DID NOT END, IT JUST ENDED LATER: {observed:?} against a {budget:?} \
+         budget. The point of enforcing the timeout from outside the call is that a \
+         wedged worker costs this test its budget and not the CI job its remaining time."
+    );
 }
 
 // ============================== mining pool ==============================
