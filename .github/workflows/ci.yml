@@ -382,6 +382,19 @@ jobs:
             throw "FAIL: the test failed, but not with the wallet privacy refusal, so this proves nothing about the control."
           }
           Write-Host "OK: refused, and refused for the right reason -- the wallet privacy control is intact and was not bypassed for CI."
+
+          # AND THE STEP MUST SAY SO. Without this `exit 0` the step FAILED
+          # while printing the line above: `pwsh -command` returns the last
+          # external command's exit status, and the last external command here
+          # is a `cargo test` that is SUPPOSED to exit 101 -- that refusal is
+          # the whole point of the control. Run `c2d8bc0` is the evidence: the
+          # Windows job reported `failure` with 2626 tests passed, 0 failed,
+          # and `OK: refused, and refused for the right reason` in its log.
+          #
+          # A control whose success reads as a job failure is worse than no
+          # control: the next person reconciles the red mark against a green
+          # test run and starts trusting neither.
+          exit 0
       - name: cargo build --release
         run: cargo build --release --locked
       - name: what this platform did NOT test
