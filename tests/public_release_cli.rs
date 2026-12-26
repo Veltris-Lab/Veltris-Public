@@ -735,3 +735,83 @@ fn sq801_the_static_export_carries_nothing_of_the_operators_computer() {
         );
     }
 }
+
+/// `genesis` answers about the network the directory is on, not a default.
+///
+/// IT USED TO IGNORE `--dir` ENTIRELY. `requested_profile` reads `--network`
+/// and otherwise returns `default_for_init()`, so `genesis --dir <a private
+/// testnet directory>` printed the **public** testnet's magic, timestamp,
+/// nonce, hash and proof-of-work parameters. Someone checking "is my node on
+/// the chain I think it is" -- which is what this command is for -- was handed
+/// a confident answer about a different network, and the hash is exactly the
+/// value they would have been comparing against.
+#[test]
+fn sq802_genesis_answers_about_the_directory_it_is_given() {
+    let dir = scratch("sq802");
+    let init = run(
+        &[
+            "init",
+            "--dir",
+            d(&dir),
+            "--network",
+            PRIVATE,
+            "--wallet-encryption",
+            "none",
+        ],
+        None,
+    );
+    assert!(init.status.success(), "init: {}", text(&init));
+
+    let field = |out: &str, key: &str| -> String {
+        out.lines()
+            .find_map(|l| {
+                let mut it = l.split_whitespace();
+                (it.next()? == key).then(|| it.collect::<Vec<_>>().join(" "))
+            })
+            .unwrap_or_else(|| panic!("no `{key}` line in:\n{out}"))
+    };
+
+    // The directory is on the private testnet, so that is what it reports.
+    let by_dir = run(&["genesis", "--dir", d(&dir)], None);
+    assert!(by_dir.status.success(), "{}", text(&by_dir));
+    let by_dir = text(&by_dir);
+    assert_eq!(field(&by_dir, "network"), PRIVATE);
+
+    // The public testnet's genesis, for comparison. These two MUST differ, or
+    // the assertion above would pass even with the old behaviour.
+    let public = run(&["genesis", "--network", "veltris-public-testnet-1"], None);
+    assert!(public.status.success(), "{}", text(&public));
+    let public = text(&public);
+    assert_eq!(field(&public, "network"), "veltris-public-testnet-1");
+    assert_ne!(
+        field(&by_dir, "hash"),
+        field(&public, "hash"),
+        "the two networks must have different genesis hashes for this test to mean anything"
+    );
+    assert_ne!(field(&by_dir, "magic"), field(&public, "magic"));
+
+    // An explicit --network still wins when it is the only thing given, so
+    // asking about a network you are not on keeps working.
+    let elsewhere = run(&["genesis", "--network", PRIVATE], None);
+    assert!(elsewhere.status.success(), "{}", text(&elsewhere));
+    assert_eq!(field(&text(&elsewhere), "hash"), field(&by_dir, "hash"));
+
+    // Both, disagreeing, is reported rather than silently resolved: whichever
+    // way it were resolved, half the askers would get the other answer.
+    let both = run(
+        &[
+            "genesis",
+            "--dir",
+            d(&dir),
+            "--network",
+            "veltris-public-testnet-1",
+        ],
+        None,
+    );
+    assert!(!both.status.success(), "{}", text(&both));
+    let both = text(&both);
+    assert!(both.contains("Drop one of them"), "{both}");
+    assert!(both.contains(PRIVATE), "{both}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

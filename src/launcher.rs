@@ -49,7 +49,7 @@
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // =====================================================================
 // Colors / friendly terminal output
@@ -224,6 +224,267 @@ fn default_home() -> PathBuf {
 }
 
 // =====================================================================
+// Is a Veltris node running here, and is it ours?
+// =====================================================================
+
+/// What a verified node told us about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NodeFacts {
+    network: String,
+    version: String,
+    genesis: String,
+    height: u64,
+    connections: u64,
+    peers_configured: u64,
+    uptime_secs: u64,
+    synchronized: bool,
+    last_peer_answered_secs: Option<u64>,
+}
+
+/// What can be established about a node in this data directory.
+///
+/// A HELD PORT IS NOT A RUNNING NODE, AND THIS TYPE EXISTS TO STOP THEM BEING
+/// CONFLATED. An earlier version of this launcher decided "running" from
+/// `TcpListener::bind` failing on the configured p2p port. Anything at all can
+/// hold a port — another node of another chain, a web server, a tunnel, a
+/// previous process that has not exited — and every one of those would have
+/// been shown to the user as a healthy Veltris node, with the height and the
+/// peer count read from the data directory's files, which a dead node leaves
+/// behind unchanged. The screen would have been confidently wrong in exactly
+/// the situation where a user most needs it to be right.
+///
+/// The only answer that earns the word "running" here is one from the node's
+/// own read-only `/status` surface, carrying this chain's genesis hash. Every
+/// other case is reported as the thing it actually is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Liveness {
+    /// The node answered, and its genesis is this directory's genesis.
+    Verified(Box<NodeFacts>),
+    /// A Veltris node answered, but it is on a different chain. Its genesis is
+    /// carried so the user can see which.
+    OtherChain { genesis: String, network: String },
+    /// Something answered on the observe address, and it is not a Veltris
+    /// node. This is the case the requirement is about.
+    NotVeltris { detail: String },
+    /// Observe is enabled, and nothing answered there.
+    NoAnswer,
+    /// Observe is disabled, so there is no way to verify anything. Whether the
+    /// p2p port is held is reported separately and never as "running".
+    Unverifiable { p2p_port_held: Option<u16> },
+    /// `node.toml` could not be read.
+    Unreadable,
+}
+
+/// A duration a person can read.
+fn uptime(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{secs}s"),
+        60..=3599 => format!("{}m", secs / 60),
+        3600..=86_399 => format!("{}h {}m", secs / 3600, (secs % 3600) / 60),
+        _ => format!("{}d {}h", secs / 86_400, (secs % 86_400) / 3600),
+    }
+}
+
+/// The first 16 characters of a hash, for a line that must stay one line.
+fn short(hash: &str) -> String {
+    hash.chars().take(16).collect()
+}
+
+/// One `key = value` from a `node.toml`, as text.
+fn config_value(node_dir: &Path, key: &str) -> Option<String> {
+    let toml = std::fs::read_to_string(node_dir.join("node.toml")).ok()?;
+    toml.lines().find_map(|l| {
+        let v = l.trim().strip_prefix(key)?.trim().strip_prefix('=')?.trim();
+        Some(v.trim_matches('"').to_string())
+    })
+}
+
+fn config_port(node_dir: &Path, key: &str) -> Option<u16> {
+    config_value(node_dir, key)?.parse().ok()
+}
+
+/// A minimal HTTP/1.0 GET, because this must not add a dependency to reach one
+/// endpoint on loopback.
+///
+/// Bounded in three ways on purpose: the connect, the read, and the number of
+/// bytes accepted. Whatever is on that port is unknown by definition — that is
+/// the whole question being asked — so it is never allowed to hold this
+/// process open or to stream an unbounded body into it.
+fn http_get(addr: &str, path: &str, timeout: Duration) -> Result<(u16, String), String> {
+    use std::io::{Read, Write};
+    let sock: std::net::SocketAddr = addr.parse().map_err(|e| format!("{addr}: {e}"))?;
+    let mut s = std::net::TcpStream::connect_timeout(&sock, timeout)
+        .map_err(|e| format!("could not connect: {e}"))?;
+    s.set_read_timeout(Some(timeout)).ok();
+    s.set_write_timeout(Some(timeout)).ok();
+    // HTTP/1.1 WITH `Connection: close`, NOT HTTP/1.0. The observe surface
+    // rejects a 1.0 request line with `400 malformed-request-line`, which was
+    // measured against the running node, not assumed: the first version of
+    // this function sent 1.0 and the status screen reported "something else is
+    // on the port" against our own node. `Connection: close` is what makes the
+    // server end the response, so reading to EOF terminates.
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    )
+    .map_err(|e| format!("could not send the request: {e}"))?;
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    const CAP: usize = 256 * 1024;
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if raw.len() > CAP {
+                    return Err("the answer did not stop within 256 KiB".to_string());
+                }
+            }
+            Err(e) => return Err(format!("could not read the answer: {e}")),
+        }
+    }
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let (head, body) = match text.find("\r\n\r\n") {
+        Some(i) => (&text[..i], text[i + 4..].to_string()),
+        None => return Err("the answer was not an HTTP response".to_string()),
+    };
+    let code: u16 = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .ok_or("the answer had no HTTP status line")?;
+    // CHUNKED BODIES ARE NOT DECODED, AND THAT IS SAFE IN THE ONE DIRECTION
+    // THAT MATTERS. The observe surface sends `Content-Length`, so our own
+    // node's body arrives whole. Something else on the port may well answer
+    // chunked -- the impostor used to check this did, and its body arrived as
+    // "27\r\n<html>...\r\n0\r\n\r\n". Undecoded, that fails the field check and
+    // is reported as not a Veltris node, which is the correct verdict. A
+    // chunked answer can therefore never be mistaken for a node; it could only
+    // ever cause a real node to be missed, and a real node does not send one.
+    Ok((code, body))
+}
+
+/// A quoted string field out of a flat JSON object.
+fn json_str(body: &str, key: &str) -> Option<String> {
+    let at = body.find(&format!("\"{key}\":"))? + key.len() + 3;
+    let rest = body[at..].trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+/// A number field out of a flat JSON object.
+fn json_num(body: &str, key: &str) -> Option<u64> {
+    let at = body.find(&format!("\"{key}\":"))? + key.len() + 3;
+    let rest = body[at..].trim_start();
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if end == 0 {
+        return None;
+    }
+    rest[..end].parse().ok()
+}
+
+fn json_bool(body: &str, key: &str) -> Option<bool> {
+    let at = body.find(&format!("\"{key}\":"))? + key.len() + 3;
+    let rest = body[at..].trim_start();
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Decide what answered, given the body it sent and the genesis this directory
+/// is supposed to be on.
+///
+/// Pure, so the decision that matters — "is this a Veltris node, and is it
+/// ours" — is testable without a socket. `sq803` runs it over a nginx page, an
+/// empty body, a JSON object that is not a status, a different node's status,
+/// and the real thing.
+fn judge_answer(code: u16, body: &str, expected_genesis: &str) -> Liveness {
+    if code != 200 {
+        return Liveness::NotVeltris {
+            detail: format!("answered HTTP {code}, and a node's /status answers 200"),
+        };
+    }
+    // EVERY field is required. A partial match is not a Veltris node: it is
+    // something that happens to contain one of these words, and treating it as
+    // a node is the failure this function exists to prevent.
+    let (
+        Some(network),
+        Some(version),
+        Some(genesis),
+        Some(height),
+        Some(uptime_secs),
+        Some(synchronized),
+    ) = (
+        json_str(body, "network"),
+        json_str(body, "version"),
+        json_str(body, "genesis"),
+        json_num(body, "height"),
+        json_num(body, "uptime_secs"),
+        json_bool(body, "synchronized"),
+    )
+    else {
+        let shape: String = body.chars().take(60).collect();
+        return Liveness::NotVeltris {
+            detail: format!("answered 200, but not with a Veltris node's /status: {shape:?}"),
+        };
+    };
+    if genesis != expected_genesis {
+        return Liveness::OtherChain { genesis, network };
+    }
+    Liveness::Verified(Box::new(NodeFacts {
+        network,
+        version,
+        genesis,
+        height,
+        connections: json_num(body, "connections").unwrap_or(0),
+        peers_configured: json_num(body, "peers_configured").unwrap_or(0),
+        uptime_secs,
+        synchronized,
+        last_peer_answered_secs: json_num(body, "last_peer_answered_secs"),
+    }))
+}
+
+/// Ask the node in this directory whether it is running, and prove it is ours.
+fn liveness(node_dir: &Path) -> Liveness {
+    let Some(enabled) = config_value(node_dir, "observe_enabled") else {
+        return Liveness::Unreadable;
+    };
+    if enabled != "true" {
+        return Liveness::Unverifiable {
+            p2p_port_held: config_port(node_dir, "p2p_port").filter(|p| !port_is_free(*p)),
+        };
+    }
+    let (Some(port), Some(bind)) = (
+        config_port(node_dir, "observe_port"),
+        config_value(node_dir, "observe_bind"),
+    ) else {
+        return Liveness::Unreadable;
+    };
+    // The genesis this directory is supposed to be on, from the node itself
+    // rather than from anything this program knows. `genesis --dir` reports the
+    // directory's own network.
+    let expected = node_say(&["genesis", "--dir", &node_dir.to_string_lossy()])
+        .ok()
+        .filter(|s| s.ok)
+        .and_then(|s| s.field("hash"))
+        .unwrap_or_default();
+    if expected.is_empty() {
+        return Liveness::Unreadable;
+    }
+    match http_get(&format!("{bind}:{port}"), "/status", Duration::from_secs(3)) {
+        Ok((code, body)) => judge_answer(code, &body, &expected),
+        Err(_) => Liveness::NoAnswer,
+    }
+}
+// =====================================================================
 // Talking to veltris-node
 // =====================================================================
 
@@ -272,40 +533,6 @@ impl Said {
             (it.next()? == key).then(|| it.collect::<Vec<_>>().join(" "))
         })
     }
-}
-
-/// The port a key names in a `node.toml`, if it names one.
-fn config_port(node_dir: &Path, key: &str) -> Option<u16> {
-    let toml = std::fs::read_to_string(node_dir.join("node.toml")).ok()?;
-    toml.lines().find_map(|l| {
-        l.trim()
-            .strip_prefix(key)?
-            .trim()
-            .strip_prefix('=')?
-            .trim()
-            .parse::<u16>()
-            .ok()
-    })
-}
-
-/// Whether something is listening on this directory's configured p2p port.
-///
-/// LIVENESS HAS TO BE PROBED, BECAUSE `status` DOES NOT CARRY IT. The node's
-/// own comment above `print_status_view` says the lines are "the same whether
-/// the node answered a query or this" process read the files -- so `peers`,
-/// `connections`, `mining` and `uptime` are all printed by a `status` run
-/// against a directory with nothing running at all.
-///
-/// This read "peers is present, therefore a node is running", which was wrong,
-/// and the test that was supposed to cover it fed a hand-built snapshot, so it
-/// asserted the assumption instead of the binary. It was caught by running
-/// `status` after killing the node and seeing "running" on the screen.
-///
-/// What this establishes is narrow and is reported as exactly that: something
-/// holds the port. It need not be our node.
-fn port_is_held(node_dir: &Path) -> Option<u16> {
-    let port = config_port(node_dir, "p2p_port")?;
-    (!port_is_free(port)).then_some(port)
 }
 
 /// The address out of `veltris-node address`, which prints it bare.
@@ -416,23 +643,37 @@ fn dir_is_writable(dir: &Path) -> bool {
 // =====================================================================
 
 /// What `veltris-node status` told us, in the shape the screen wants.
-#[derive(Default)]
 struct Snapshot {
-    /// `Some(port)` when something holds the configured p2p port; `None` when
-    /// nothing does or the port could not be read. NOT derived from the status
-    /// output -- see [`port_is_held`] for why it cannot be.
-    listening: Option<u16>,
+    /// What could actually be established about a running node. NOT derived
+    /// from the status output, which a stopped directory produces identically
+    /// -- and not from a held port either; see [`Liveness`].
+    live: Liveness,
     network: String,
     height: Option<u64>,
     tip: String,
     issuance: Option<u64>,
-    peers: Option<u64>,
-    connections: Option<u64>,
     mempool: Option<u64>,
     wallet: String,
     mining: Option<bool>,
     index: String,
     refusal: String,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Snapshot {
+            live: Liveness::Unreadable,
+            network: String::new(),
+            height: None,
+            tip: String::new(),
+            issuance: None,
+            mempool: None,
+            wallet: String::new(),
+            mining: None,
+            index: String::new(),
+            refusal: String::new(),
+        }
+    }
 }
 
 fn read_status(paths: &Paths) -> Snapshot {
@@ -454,17 +695,15 @@ fn read_status(paths: &Paths) -> Snapshot {
     }
     let num = |k: &str| said.field(k).and_then(|v| v.parse::<u64>().ok());
     Snapshot {
-        // PROBED, NOT READ OFF THE STATUS OUTPUT. Every field below is printed
+        // ESTABLISHED SEPARATELY, because every field below is printed
         // identically whether a node answered or this process read the files.
-        listening: port_is_held(&paths.node_dir),
+        live: liveness(&paths.node_dir),
         network: said.field("network").unwrap_or_default(),
         height: num("height"),
         tip: said.field("tip").unwrap_or_default(),
         issuance: said
             .field("issuance")
             .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()),
-        peers: num("peers"),
-        connections: num("connections"),
         mempool: num("mempool"),
         wallet: said.field("wallet").unwrap_or_default(),
         mining: said.field("mining").map(|m| m.trim() == "on"),
@@ -551,15 +790,68 @@ fn render_status(ui: &Ui, s: &Snapshot, paths: &Paths) -> String {
     }
 
     out.push_str(&format!("{}\n\n", ui.bold("Veltris — status")));
-    // SAID AS NARROWLY AS IT IS KNOWN. The probe establishes that something
-    // holds the port, which is not quite "our node is healthy", so the line
-    // names the port instead of making the larger claim.
-    match s.listening {
-        Some(p) => out.push_str(&format!(
-            "  node       {}\n",
-            ui.green(&format!("running (listening on port {p})"))
-        )),
-        None => out.push_str(&format!("  node       {}\n", ui.yellow("not running"))),
+    // EACH CASE SAID AS WHAT IT IS. Only an answer from the node's own
+    // /status, carrying this chain's genesis, is "running".
+    match &s.live {
+        Liveness::Verified(f) => {
+            out.push_str(&format!(
+                "  node       {}\n",
+                ui.green(&format!(
+                    "running — {} up {}",
+                    f.version,
+                    uptime(f.uptime_secs)
+                ))
+            ));
+        }
+        Liveness::OtherChain { genesis, network } => {
+            out.push_str(&format!(
+                "  node       {}\n",
+                ui.red("a node answered, but it is NOT on this chain")
+            ));
+            out.push_str(&format!(
+                "             {}\n",
+                ui.dim(&format!(
+                    "it reports network {network}, genesis {}…",
+                    short(genesis)
+                ))
+            ));
+        }
+        Liveness::NotVeltris { detail } => {
+            out.push_str(&format!(
+                "  node       {}\n",
+                ui.red("something else is on the port this node would use")
+            ));
+            out.push_str(&format!("             {}\n", ui.dim(detail)));
+        }
+        Liveness::NoAnswer => {
+            out.push_str(&format!("  node       {}\n", ui.yellow("not running")));
+        }
+        Liveness::Unverifiable { p2p_port_held } => {
+            out.push_str(&format!(
+                "  node       {}\n",
+                ui.yellow("cannot be verified")
+            ));
+            match p2p_port_held {
+                Some(p) => out.push_str(&format!(
+                    "             {}\n",
+                    ui.dim(&format!(
+                        "something holds port {p}, which is not proof that it is a \
+                         Veltris node — anything can hold a port"
+                    ))
+                )),
+                None => out.push_str(&format!(
+                    "             {}\n",
+                    ui.dim("nothing holds the p2p port, so probably nothing is running")
+                )),
+            }
+            out.push_str(&format!(
+                "             {}\n",
+                ui.dim("to let this be checked properly, set observe_enabled = true in node.toml")
+            ));
+        }
+        Liveness::Unreadable => {
+            out.push_str(&format!("  node       {}\n", ui.yellow("unknown")));
+        }
     }
     out.push_str(&format!("  network    {}\n", ui.cyan(&s.network)));
     match s.height {
@@ -581,28 +873,49 @@ fn render_status(ui: &Ui, s: &Snapshot, paths: &Paths) -> String {
         out.push_str(&format!("  index      {}\n", s.index));
     }
 
-    // PEERS, CONNECTIONS AND MINING ONLY WHILE SOMETHING IS RUNNING. The node
-    // prints all three from a stopped directory, where they read "0 peers, 0
-    // connections, mining off" -- each true in the uninteresting sense that
-    // nothing is happening, and each easily read as "you have no peers", which
-    // is a different and more worrying statement. Height, tip, issuance, wallet
-    // and index above are file state and are shown either way.
-    if s.listening.is_some() {
-        let peers = s.peers.unwrap_or(0);
-        let conns = s.connections.unwrap_or(0);
-        let peers_text = format!("{peers} configured, {conns} connected");
+    // PEERS, CONNECTIONS, SYNCHRONIZATION AND MINING ONLY FROM A VERIFIED
+    // NODE, and the first three come from the node's own answer rather than
+    // from the files. `status` prints all of them from a stopped directory,
+    // where they read "0 peers, 0 connections, mining off" -- true in the
+    // uninteresting sense that nothing is happening, and read by a person as
+    // "you have no peers", which is a different and more worrying statement.
+    // Height, tip, issuance, wallet and index above are file state and are
+    // shown either way.
+    if let Liveness::Verified(f) = &s.live {
+        let peers_text = format!(
+            "{} configured, {} connected",
+            f.peers_configured, f.connections
+        );
         out.push_str(&format!(
             "  peers      {}\n",
-            if conns == 0 {
+            if f.connections == 0 {
                 ui.yellow(&peers_text)
             } else {
                 ui.green(&peers_text)
             }
         ));
-        if conns == 0 {
+        if f.connections == 0 {
             out.push_str(&format!(
                 "             {}\n",
                 ui.dim("nobody to synchronize with — see `veltris doctor`")
+            ));
+        }
+        // SYNCHRONIZED IS THE NODE'S OWN WORD, not something inferred from a
+        // port being open. With no peer connected it is not synchronization in
+        // any useful sense, and saying "synchronized" there would be the exact
+        // false reassurance this whole section exists to avoid.
+        out.push_str(&format!(
+            "  sync       {}\n",
+            match (f.synchronized, f.connections) {
+                (_, 0) => ui.yellow("not synchronizing — no peer is connected"),
+                (true, _) => ui.green("synchronized with its peers"),
+                (false, _) => ui.yellow("behind its peers, still catching up"),
+            }
+        ));
+        if let Some(secs) = f.last_peer_answered_secs {
+            out.push_str(&format!(
+                "             {}\n",
+                ui.dim(&format!("a peer last answered {} ago", uptime(secs)))
             ));
         }
         if let Some(m) = s.mempool {
@@ -790,6 +1103,56 @@ fn run_doctor(paths: &Paths, net: Network) -> Vec<Check> {
             "setup",
             "not initialised yet — run `veltris setup`",
         ));
+    }
+
+    // 4b. Whether a node is running, and whether that can be established at
+    //     all. A doctor that cannot tell the difference between "verified" and
+    //     "something is on the port" is a doctor that will one day tell someone
+    //     their node is fine while a stale process holds the socket.
+    if paths.initialised() {
+        match liveness(&paths.node_dir) {
+            Liveness::Verified(f) => checks.push(Check::pass(
+                "node",
+                &format!(
+                    "{} answered on its own /status, genesis {}…, height {}",
+                    f.version,
+                    short(&f.genesis),
+                    f.height
+                ),
+            )),
+            Liveness::OtherChain { genesis, network } => checks.push(Check::fail(
+                "node",
+                &format!(
+                    "a node answered but it is on `{network}` (genesis {}…), not this \
+                     directory's chain — check which data directory it was started with",
+                    short(&genesis)
+                ),
+            )),
+            Liveness::NotVeltris { detail } => checks.push(Check::fail(
+                "node",
+                &format!(
+                    "the observe address is held by something that is not a Veltris node: {detail}"
+                ),
+            )),
+            Liveness::NoAnswer => checks.push(Check::pass("node", "not running")),
+            Liveness::Unverifiable { p2p_port_held } => checks.push(Check::warn(
+                "node",
+                &match p2p_port_held {
+                    Some(p) => format!(
+                        "cannot be verified: observe_enabled is false. Something holds port \
+                         {p}, which proves nothing about what it is. Set observe_enabled = \
+                         true in node.toml to let this be checked"
+                    ),
+                    None => "cannot be verified: observe_enabled is false. Set it true in \
+                             node.toml to let this be checked"
+                        .to_string(),
+                },
+            )),
+            Liveness::Unreadable => checks.push(Check::warn(
+                "node",
+                "node.toml could not be read, so nothing can be established about a running node",
+            )),
+        }
     }
 
     // 5. Ports, read from the config the node wrote rather than guessed.
@@ -1184,9 +1547,39 @@ fn cmd_start(ui: &Ui, o: &Options) -> Result<(), String> {
 
 fn cmd_status(ui: &Ui, o: &Options) -> Result<(), String> {
     let paths = Paths::new(&o.home);
+    // NOT SET UP AT ALL IS A DIFFERENT CASE FROM NOT STARTED YET, and asking
+    // the node about a directory that does not exist produces a refusal about
+    // running `veltris-node init --dir ... --wallet-encryption none|passphrase`
+    // -- correct, and precisely the command this launcher exists to spare a
+    // newcomer from composing. Measured: it was what `veltris status` printed
+    // for a home that had never been set up, under the heading "the node could
+    // not be read", which reads like a fault rather than a next step.
+    if !paths.initialised() {
+        print!("{}", render_not_set_up(ui, &paths));
+        return Ok(());
+    }
     let snap = read_status(&paths);
     print!("{}", render_status(ui, &snap, &paths));
     Ok(())
+}
+
+/// What to say about a home that `setup` has never run in.
+fn render_not_set_up(ui: &Ui, paths: &Paths) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("{}\n\n", ui.bold("Veltris — status")));
+    out.push_str(&format!("  node       {}\n", ui.yellow("not set up yet")));
+    out.push_str(&format!(
+        "\n  {}\n",
+        ui.dim(&format!(
+            "nothing has been created in {}",
+            paths.home.display()
+        ))
+    ));
+    out.push_str(&format!(
+        "\n  {}\n",
+        "Run `veltris setup` to create the folder, the configuration and a wallet."
+    ));
+    out
 }
 
 fn cmd_address(ui: &Ui, o: &Options) -> Result<(), String> {
@@ -1321,6 +1714,180 @@ mod tests {
 
     fn ui_plain() -> Ui {
         Ui { color: false }
+    }
+
+    /// The real answer, as `observe.rs::status_json` writes it.
+    fn real_status(genesis: &str, connections: u64, synchronized: bool) -> String {
+        format!(
+            "{{\"network\":\"veltris-public-testnet-1\",\"version\":\"0.1.37\",\
+             \"genesis\":\"{genesis}\",\"height\":1451,\"tip\":\"0329e0\",\
+             \"issuance\":145100000000000,\"mempool_txs\":0,\"peers_configured\":2,\
+             \"connections\":{connections},\"uptime_secs\":4210,\"p2p\":\"127.0.0.1:28444\",\
+             \"relay\":null,\"synchronized\":{synchronized},\
+             \"last_peer_answered_secs\":12,\"header_pulls_answered\":9,\
+             \"relay_sessions_completed\":3,\"sample_micros\":41}}"
+        )
+    }
+
+    const OURS: &str = "005f52bbf8b19404486ab415fa43616e3b496f3f2f0d60f99cb3fccfce05a0ab";
+
+    #[test]
+    fn sq803_only_the_nodes_own_answer_on_our_chain_counts_as_running() {
+        // THE REQUIREMENT THIS TEST EXISTS FOR: a different service occupying
+        // the configured port must not be represented as a working Veltris
+        // node, and must not be represented as connectivity or
+        // synchronization. An earlier version of this launcher decided
+        // "running" from `TcpListener::bind` failing, which anything at all
+        // can cause.
+        let verified = judge_answer(200, &real_status(OURS, 3, true), OURS);
+        match &verified {
+            Liveness::Verified(f) => {
+                assert_eq!(f.version, "0.1.37");
+                assert_eq!(f.height, 1451);
+                assert_eq!(f.connections, 3);
+                assert!(f.synchronized);
+                assert_eq!(f.last_peer_answered_secs, Some(12));
+            }
+            other => panic!("the real answer must verify, got {other:?}"),
+        }
+
+        // Each of these is something that could plausibly be holding that port
+        // on somebody's machine. None of them is a Veltris node.
+        let impostors: [(&str, u16, &str); 6] = [
+            (
+                "an nginx welcome page",
+                200,
+                "<html><h1>Welcome to nginx!</h1></html>",
+            ),
+            ("an empty body", 200, ""),
+            (
+                "some other service's JSON",
+                200,
+                "{\"status\":\"ok\",\"height\":1451}",
+            ),
+            // The nastiest one: it contains the right words, in a shape that
+            // is not a status. A looser reader would take it.
+            (
+                "a page that merely mentions the right words",
+                200,
+                "{\"note\":\"network genesis height uptime_secs synchronized\"}",
+            ),
+            ("a redirect", 302, "{\"network\":\"x\"}"),
+            ("an error page", 500, "internal server error"),
+        ];
+        for (what, code, body) in impostors {
+            match judge_answer(code, body, OURS) {
+                Liveness::NotVeltris { .. } => {}
+                other => panic!("{what} must not be taken for a node, got {other:?}"),
+            }
+        }
+
+        // A real Veltris node, answering properly, on a DIFFERENT chain. This
+        // is the case where the port is held by something that is genuinely a
+        // node, so a "is it Veltris?" check alone would pass it.
+        let theirs = "1111111111111111111111111111111111111111111111111111111111111111";
+        match judge_answer(200, &real_status(theirs, 5, true), OURS) {
+            Liveness::OtherChain { genesis, .. } => assert_eq!(genesis, theirs),
+            other => panic!("another chain's node must not count as ours, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sq804_a_held_port_is_never_rendered_as_running_or_synchronized() {
+        let ui = ui_plain();
+        let paths = Paths::new(Path::new("home"));
+
+        // Observe off and the p2p port held: the exact situation the earlier
+        // version called "running (listening on port 28444)".
+        let held = Snapshot {
+            live: Liveness::Unverifiable {
+                p2p_port_held: Some(28444),
+            },
+            network: "veltris-public-testnet-1".into(),
+            height: Some(1451),
+            mempool: Some(0),
+            mining: Some(true),
+            ..Default::default()
+        };
+        let out = render_status(&ui, &held, &paths);
+        assert!(out.contains("cannot be verified"), "{out}");
+        assert!(
+            out.contains("anything can hold a port"),
+            "the reason must be stated, not just the verdict: {out}"
+        );
+        assert!(!out.contains("running"), "{out}");
+        // And none of the live figures appear, because none of them was
+        // established: they came out of files a dead node left behind.
+        for live_only in ["sync ", "peers ", "mempool", "mining"] {
+            assert!(
+                !out.contains(live_only),
+                "{live_only:?} must not be shown without a verified node: {out}"
+            );
+        }
+
+        // Something else on the port is stronger than "cannot be verified":
+        // it is a fault, and it is named as one.
+        let impostor = Snapshot {
+            live: Liveness::NotVeltris {
+                detail: "answered 200, but not with a Veltris node's /status".into(),
+            },
+            network: "veltris-public-testnet-1".into(),
+            ..Default::default()
+        };
+        let out = render_status(&ui, &impostor, &paths);
+        assert!(out.contains("something else is on the port"), "{out}");
+        assert!(!out.contains("running"), "{out}");
+
+        // A verified node with zero connections is running but NOT
+        // synchronizing, and saying "synchronized" there would be the false
+        // reassurance this whole section exists to avoid.
+        let lonely = Snapshot {
+            live: Liveness::Verified(Box::new(NodeFacts {
+                network: "veltris-public-testnet-1".into(),
+                version: "0.1.37".into(),
+                genesis: OURS.into(),
+                height: 1451,
+                connections: 0,
+                peers_configured: 0,
+                uptime_secs: 4210,
+                synchronized: true,
+                last_peer_answered_secs: None,
+            })),
+            network: "veltris-public-testnet-1".into(),
+            height: Some(1451),
+            ..Default::default()
+        };
+        let out = render_status(&ui, &lonely, &paths);
+        assert!(out.contains("running — 0.1.37 up 1h 10m"), "{out}");
+        assert!(
+            out.contains("not synchronizing — no peer is connected"),
+            "a node reporting synchronized=true with no peer is not synchronizing: {out}"
+        );
+        assert!(!out.contains("synchronized with its peers"), "{out}");
+    }
+
+    #[test]
+    fn json_fields_are_read_without_being_fooled_by_neighbouring_text() {
+        let b = "{\"network\":\"a\",\"height\":7,\"synchronized\":false,\"tip\":\"\"}";
+        assert_eq!(json_str(b, "network").as_deref(), Some("a"));
+        assert_eq!(json_str(b, "tip").as_deref(), Some(""));
+        assert_eq!(json_num(b, "height"), Some(7));
+        assert_eq!(json_bool(b, "synchronized"), Some(false));
+        // A key that is not there is absent, not defaulted.
+        assert_eq!(json_num(b, "connections"), None);
+        assert_eq!(json_str(b, "genesis"), None);
+        // A number asked for as a string, and the reverse, do not cross over.
+        assert_eq!(json_str(b, "height"), None);
+        assert_eq!(json_num(b, "network"), None);
+    }
+
+    #[test]
+    fn uptime_reads_as_a_duration() {
+        assert_eq!(uptime(0), "0s");
+        assert_eq!(uptime(59), "59s");
+        assert_eq!(uptime(600), "10m");
+        assert_eq!(uptime(4210), "1h 10m");
+        assert_eq!(uptime(200_000), "2d 7h");
     }
 
     #[test]
@@ -1470,12 +2037,10 @@ mod tests {
         // Exactly what a stopped directory answers: every live-looking field
         // present, and zero. Measured, not imagined.
         let stopped = Snapshot {
-            listening: None,
+            live: Liveness::NoAnswer,
             network: "veltris-public-testnet-1".into(),
             height: Some(1451),
             issuance: Some(145_100_000_000_000),
-            peers: Some(0),
-            connections: Some(0),
             mempool: Some(0),
             mining: Some(false),
             index: "height 1451".into(),
@@ -1492,20 +2057,29 @@ mod tests {
         assert!(!out.contains("mempool"), "{out}");
         assert!(!out.contains("mining"), "{out}");
 
+        // A VERIFIED node: the live figures come from its own answer, and the
+        // chain figures still come from the files.
         let running = Snapshot {
-            listening: Some(28444),
+            live: Liveness::Verified(Box::new(NodeFacts {
+                network: "veltris-public-testnet-1".into(),
+                version: "0.1.37".into(),
+                genesis: OURS.into(),
+                height: 10,
+                connections: 0,
+                peers_configured: 0,
+                uptime_secs: 30,
+                synchronized: false,
+                last_peer_answered_secs: None,
+            })),
             network: "veltris-public-testnet-1".into(),
             height: Some(10),
             issuance: Some(100_000_000_000),
-            peers: Some(0),
-            connections: Some(0),
             mempool: Some(0),
             mining: Some(true),
             ..Default::default()
         };
         let out = render_status(&ui, &running, &paths);
-        // Claimed no more broadly than the probe establishes.
-        assert!(out.contains("running (listening on port 28444)"), "{out}");
+        assert!(out.contains("running — 0.1.37 up 30s"), "{out}");
         assert!(out.contains("1000 VLTR"), "{out}");
         assert!(out.contains("mining     on"), "{out}");
         // Having no peers is called out, because for every newcomer it will be

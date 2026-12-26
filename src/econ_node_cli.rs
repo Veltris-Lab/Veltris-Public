@@ -389,7 +389,7 @@ fn run(args: &[String]) -> Result<(), String> {
         return Err("--write-plaintext applies only to `wallet decrypt`".to_string());
     }
     match command.as_str() {
-        "genesis" => print_genesis(&requested_profile(&opts)?),
+        "genesis" => print_genesis(&genesis_profile(&opts)?),
         "version" => {
             print_version();
             Ok(())
@@ -1478,6 +1478,49 @@ fn warn_if_legacy(config: &NodeConfig) {
 
 /// The network `--network` names; when it is absent, the public testnet once
 /// this build carries its launch values, and the private testnet until then.
+/// Which network `genesis` should describe.
+///
+/// `genesis` USED TO IGNORE `--dir` COMPLETELY. It called
+/// [`requested_profile`], which reads `--network` and otherwise falls back to
+/// `default_for_init()` -- the public testnet. So
+///
+///     veltris-node genesis --dir my-node
+///
+/// against a directory configured for `veltris-private-testnet-1` printed the
+/// **public** testnet's magic, timestamp, nonce, hash and proof-of-work
+/// parameters, with no indication that it was answering about a different
+/// network than the one the directory is on. A participant checking "is my
+/// node on the chain I think it is" was given a confident wrong answer, and
+/// the hash is exactly the value they would have been comparing.
+///
+/// Now: an explicit `--network` still wins, because asking about a network you
+/// are not on is a reasonable thing to want. With no `--network` and an
+/// initialized directory, the directory's own network is used. If both are
+/// present and disagree, that is reported rather than silently resolved --
+/// whichever way it were resolved, half the askers would get the other answer.
+fn genesis_profile(opts: &Options) -> Result<NetworkProfile, String> {
+    let configured = Node::load_initialized(&opts.dir).ok().map(|c| c.network);
+    match (&opts.network, configured) {
+        (Some(asked), Some(dir_net)) if *asked != dir_net => Err(format!(
+            "--network says `{asked}` and {} is configured for `{dir_net}`. \
+             Drop one of them: with only --dir this reports the network the \
+             directory is actually on, and with only --network it reports that \
+             network wherever it is run.",
+            opts.dir.display()
+        )),
+        (Some(_), _) => requested_profile(opts),
+        (None, Some(dir_net)) => NetworkProfile::by_id(&dir_net).ok_or_else(|| {
+            format!(
+                "{} is configured for `{dir_net}`, which this build does not serve. \
+                 This build serves `{}`.",
+                opts.dir.display(),
+                NetworkProfile::available_ids()
+            )
+        }),
+        (None, None) => requested_profile(opts),
+    }
+}
+
 fn requested_profile(opts: &Options) -> Result<NetworkProfile, String> {
     let Some(id) = &opts.network else {
         return Ok(NetworkProfile::default_for_init());
