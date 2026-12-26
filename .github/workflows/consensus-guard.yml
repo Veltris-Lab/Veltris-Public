@@ -20,6 +20,22 @@ name: consensus lockdown guard
 # established, this fails rather than waving the push through: "I could not
 # check" and "there was nothing to check" are not the same answer, and a guard
 # that confuses them is worse than none.
+#
+# WHAT IT DOES NOT DO, SAID PLAINLY: it checks that a citation is PRESENT, not
+# that the cited decision exists or permits the change. `Governance: anything`
+# satisfies it. That is deliberate -- judging a governance decision is a
+# reviewer's job, and a regex that pretended to do it would be the more
+# dangerous control of the two. What this makes impossible is changing a frozen
+# consensus assertion without anyone having to say, in writing, on the commit
+# that does it, which decision allows it.
+#
+# BOTH ARMS HAVE BEEN RUN. On 2026-12-26, against this repository:
+#   * run 51970770590 -- the lockdown suite changed, nothing cited: FAILED.
+#   * run 51970910158 -- the same change with `Governance: G-14` on the commit
+#     that touches the file: passed.
+# The first attempt at the negative control, run 51970539987, PASSED when it
+# should have failed, and finding that is the only reason the range filter
+# below is restricted to commits that touch the file. See the comment there.
 
 on:
   push:
@@ -90,7 +106,22 @@ jobs:
 
           echo "$WATCHED CHANGED. Looking for the governance reference."
           git diff --stat "$BASE" HEAD -- "$WATCHED"
-          MSGS=$(git log --format='%B' "$BASE..HEAD")
+
+          # ONLY THE COMMITS THAT TOUCH THE FILE COUNT, and the first run of
+          # this guard's own negative control is why. That run changed the
+          # lockdown suite, cited nothing, and PASSED -- because an earlier
+          # commit in the range was the one ADDING this guard, and its message
+          # contains the word `Governance:` while describing what the guard
+          # looks for. Searching the whole range let a commit that merely
+          # mentions governance authorise a change made by a different commit.
+          # A citation has to belong to the change it authorises.
+          MSGS=$(git log --format='%B' "$BASE..HEAD" -- "$WATCHED")
+          if [ -z "$(printf '%s' "$MSGS" | tr -d '[:space:]')" ]; then
+            echo "FAIL: $WATCHED differs between $BASE and HEAD, but no commit in"
+            echo "that range records a change to it, so there is no message to"
+            echo "carry a citation. This guard does not pass on 'unknown'."
+            exit 1
+          fi
           if printf '%s' "$MSGS" | grep -Eq '(^|[^A-Za-z0-9])G-[0-9]+([^0-9]|$)|[Gg]overnance:'; then
             echo "OK: a commit in this range cites its governance decision:"
             printf '%s\n' "$MSGS" | grep -En '(^|[^A-Za-z0-9])G-[0-9]+([^0-9]|$)|[Gg]overnance:'
