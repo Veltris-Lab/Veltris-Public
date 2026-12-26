@@ -5,7 +5,9 @@
 #   scripts/build-release.sh [--out-dir DIR] [--identity-file FILE]
 #
 # The Linux counterpart of build-release.ps1. It builds the economic stack —
-# veltris-node, veltris-ops, veltris-faucet — never the legacy binaries.
+# veltris-node, veltris-ops, veltris-faucet and veltris (the launcher) — never
+# the legacy binaries. Must match $shipped in build-release.ps1; the Windows
+# packager compares all four lists and refuses if they disagree.
 #
 # Without remapping, rustc writes absolute source paths into every binary: this
 # checkout, and each dependency under $CARGO_HOME/registry, which lives in the
@@ -51,7 +53,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-bins=(veltris-node veltris-ops veltris-faucet)
+bins=(veltris-node veltris-ops veltris-faucet veltris)
 release="$root/target/release"
 [ -n "$out_dir" ] || out_dir="$release"
 

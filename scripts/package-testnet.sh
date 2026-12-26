@@ -108,7 +108,7 @@ echo "version    $version"
 echo "out        $bundle"
 
 # ---- binaries -----------------------------------------------------------------
-bins=(veltris-node veltris-ops veltris-faucet)
+bins=(veltris-node veltris-ops veltris-faucet veltris)
 release="$root/target/release"
 [ -f "$release/SHA256SUMS.txt" ] ||
     die "no $release/SHA256SUMS.txt. Run ./scripts/build-release.sh first." 2

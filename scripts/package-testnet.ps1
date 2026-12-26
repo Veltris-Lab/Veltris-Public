@@ -72,22 +72,48 @@ $OutDir = (Resolve-Path $OutDir).Path
 # than trusting two lists to stay in step.
 $binaries = @('veltris-node.exe', 'veltris-ops.exe', 'veltris-faucet.exe', 'veltris.exe')
 
-# THE TWO LISTS ARE COMPARED, NOT TRUSTED. This bundle names its binaries and
-# so does the release builder, in another file; a binary added to one and not
-# the other ships a bundle that is missing it or a checksum file that does not
-# cover it. Read from the builder's own text so the comparison cannot drift.
-$builder = Get-Content (Join-Path $root 'scripts/build-release.ps1') -Raw
-$declared = [regex]::Match($builder, '(?m)^\$shipped\s*=\s*@\(([^)]*)\)')
-if (-not $declared.Success) {
-    throw 'scripts/build-release.ps1 no longer declares $shipped, so this bundle cannot confirm it ships the same binaries.'
+# ALL FOUR LISTS ARE COMPARED, NOT TRUSTED. The shipped set is named in four
+# places -- here, scripts/build-release.ps1, scripts/build-release.sh and
+# scripts/package-testnet.sh -- because Windows and Linux build and bundle
+# through different scripts. A binary added to some and not the others ships a
+# bundle that is missing it, or a checksum file that does not cover it, or two
+# platform releases that are not the same release.
+#
+# THIS CHECK RUNS ON WINDOWS AND COVERS THE SHELL SCRIPTS TOO, deliberately:
+# `veltris` was added to the Windows pair first and the shell pair still said
+# three, so the Linux bundle would have shipped without the launcher while the
+# Windows one shipped with it. Nothing would have reported that. Each list is
+# read from its own file's text, so none of them can drift unnoticed.
+$declaredSets = @{}
+foreach ($decl in @(
+        @{ File = 'scripts/build-release.ps1';  Pattern = '(?m)^\$shipped\s*=\s*@\(([^)]*)\)'; Quoted = $true },
+        @{ File = 'scripts/build-release.sh';   Pattern = '(?m)^bins=\(([^)]*)\)';             Quoted = $false },
+        @{ File = 'scripts/package-testnet.sh'; Pattern = '(?m)^bins=\(([^)]*)\)';             Quoted = $false }
+    )) {
+    $path = Join-Path $root $decl.File
+    if (-not (Test-Path $path)) { throw "$($decl.File) is missing; the shipped set cannot be confirmed." }
+    $m = [regex]::Match([IO.File]::ReadAllText($path), $decl.Pattern)
+    if (-not $m.Success) {
+        throw "$($decl.File) no longer declares its binary list where this check looks for it, so the four lists cannot be compared."
+    }
+    $names = if ($decl.Quoted) {
+        [regex]::Matches($m.Groups[1].Value, "'([^']+)'") | ForEach-Object { $_.Groups[1].Value }
+    }
+    else {
+        $m.Groups[1].Value -split '\s+' | Where-Object { $_ }
+    }
+    $declaredSets[$decl.File] = @($names | Sort-Object)
 }
-$builderSet = [regex]::Matches($declared.Groups[1].Value, "'([^']+)'") |
-    ForEach-Object { "$($_.Groups[1].Value).exe" } | Sort-Object
-$bundleSet = $binaries | Sort-Object
-if (Compare-Object $builderSet $bundleSet) {
-    throw ("the release builder ships [{0}] and this bundle lists [{1}]; they must match." -f
-        ($builderSet -join ', '), ($bundleSet -join ', '))
+# This bundle's own list is the .exe form of the same set.
+$declaredSets['scripts/package-testnet.ps1'] = @($binaries | ForEach-Object { $_ -replace '\.exe$', '' } | Sort-Object)
+$reference = $declaredSets['scripts/build-release.ps1']
+foreach ($name in $declaredSets.Keys) {
+    if (Compare-Object $reference $declaredSets[$name]) {
+        throw ("the shipped binaries disagree between scripts/build-release.ps1 [{0}] and {1} [{2}]; all four lists must match." -f
+            ($reference -join ', '), $name, ($declaredSets[$name] -join ', '))
+    }
 }
+Write-Host "binaries   $($reference -join ', ') (the same in all four scripts)"
 foreach ($b in $binaries) {
     $src = Join-Path $root "target/release/$b"
     if (-not (Test-Path $src)) {
