@@ -180,6 +180,11 @@ $docs = @(
     'docs/release/Reproducible-Builds.md',
     'docs/Fair-Launch-Policy.md',
     'docs/Mainnet-Criteria.md',
+    # The refusal a participant gets when this node will not sign cites this
+    # document by name. Before 2026-12-26 it cited CYCLE-18-SIGNING-TRUST.md
+    # and CYCLE-19-SIGNING-TRUST.md, neither of which existed anywhere, so
+    # the message sent people to a file they could not find.
+    'docs/SIGNING-TRUST.md',
     'KNOWN-LIMITATIONS.md',
     'SECURITY.md',
     'LICENSE'

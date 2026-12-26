@@ -815,3 +815,240 @@ fn sq802_genesis_answers_about_the_directory_it_is_given() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An explicit `same-account` on a participant network is REFUSED, not downgraded.
+///
+/// NOTHING IN `tests/` ASSERTED THIS BEFORE. It is the boundary cycle 19
+/// priority 2 put in -- "reject unsupported trusted-account configurations
+/// rather than silently falling back" -- and it was carried only by unit tests
+/// and by `econ_node_send_encrypted`, which is `#![cfg(unix)]` and was asking
+/// the wrong network to sign in the first place. So at the binary level, on
+/// Windows, the boundary was untested, and correcting that fixture could have
+/// removed it with no integration test noticing.
+///
+/// `same-account` is not authentication: a process running as the same account
+/// opens this one with `PROCESS_ALL_ACCESS`, so accepting it on a participant
+/// network is accepting none. Hence refused rather than reinterpreted -- a
+/// configuration that is silently reinterpreted is one an operator still
+/// believes is in force.
+///
+/// SCOPE, STATED SO IT IS NOT MISREAD: this asserts the CONFIGURATION half, on
+/// both platforms, and needs no running node. The other half -- a running node
+/// on a participant network with `signing` unset refusing an actual `send` --
+/// needs a live node and is asserted by
+/// `a_participant_network_refuses_to_sign_a_real_send` in
+/// `tests/econ_node_send_encrypted.rs`. `send` checks that the node is running
+/// BEFORE it reaches the signing decision, so a stopped node answers "the node
+/// is not running" and cannot demonstrate this at all.
+#[test]
+fn sq805_an_explicit_same_account_is_refused_on_a_participant_network() {
+    let dir = scratch("sq805");
+    let init = run(
+        &[
+            "init",
+            "--dir",
+            d(&dir),
+            "--network",
+            "veltris-public-testnet-1",
+            "--wallet-encryption",
+            "none",
+        ],
+        None,
+    );
+    assert!(init.status.success(), "init: {}", text(&init));
+
+    let toml = dir.join("node.toml");
+    let before = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        before.contains("veltris-public-testnet-1"),
+        "the fixture must be on a PARTICIPANT network for this to mean anything, \
+         otherwise it asserts the development network's rule: {before}"
+    );
+
+    // It must be ACCEPTED as written on the development network, or this test
+    // would pass just as well against a build that refuses the key everywhere
+    // -- which would be a different behaviour from the one being asserted.
+    let devdir = scratch("sq805-dev");
+    let dev_init = run(
+        &[
+            "init",
+            "--dir",
+            d(&devdir),
+            "--network",
+            PRIVATE,
+            "--wallet-encryption",
+            "none",
+        ],
+        None,
+    );
+    assert!(dev_init.status.success(), "dev init: {}", text(&dev_init));
+    let dev_toml = devdir.join("node.toml");
+    let mut dev_cfg = std::fs::read_to_string(&dev_toml).unwrap();
+    // `[wallet]` is already a table in a generated node.toml (it carries
+    // `encryption`), so a second header would be invalid TOML. The key goes
+    // INSIDE the table that is there.
+    assert!(
+        dev_cfg.contains("[wallet]"),
+        "the generated config is expected to already have a [wallet] table: {dev_cfg}"
+    );
+    dev_cfg.push_str("signing = \"same-account\"\n");
+    std::fs::write(&dev_toml, &dev_cfg).unwrap();
+    let dev_check = run(&["check", "--dir", d(&devdir)], None);
+    assert!(
+        dev_check.status.success(),
+        "the development network must ACCEPT same-account, or this test proves \
+         nothing about participant networks specifically: {}",
+        text(&dev_check)
+    );
+
+    // The participant network must refuse the same line.
+    let mut cfg = before.clone();
+    cfg.push_str("signing = \"same-account\"\n");
+    std::fs::write(&toml, &cfg).unwrap();
+    let check = run(&["check", "--dir", d(&dir)], None);
+    assert!(
+        !check.status.success(),
+        "an explicit same-account on a participant network must be refused: {}",
+        text(&check)
+    );
+    let said = text(&check);
+    assert!(
+        said.to_ascii_lowercase().contains("same-account"),
+        "the refusal must name the setting it is refusing: {said}"
+    );
+    // REFUSED, NOT DOWNGRADED.
+    assert!(
+        !said.contains("ignoring") && !said.contains("falling back"),
+        "a refusal must not read as a fallback: {said}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&devdir);
+}
+
+/// A RUNNING node on a participant network refuses a real `send`.
+///
+/// The other half of the boundary. `sq805` asserts the CONFIGURATION is
+/// refused; this asserts that a node which started perfectly well, with
+/// `signing` simply unset, still will not sign -- which is what
+/// `default_when_unset` returning `Disabled` off the development network is
+/// supposed to mean in practice.
+///
+/// WHY THIS CAN BE ASSERTED WITHOUT ANY COINS, AND WHY THAT MATTERS. The
+/// refusal is reached BEFORE the balance is considered, so an empty wallet is
+/// enough. That is not a convenience: it is the property the message claims --
+/// "THE WALLET WAS NOT USED -- no key was read, no passphrase was wanted,
+/// nothing was decrypted". A node that checked the balance first would have had
+/// to open the wallet to refuse, and on an encrypted wallet it would have had
+/// to ask for the passphrase before telling the operator it was never going to
+/// sign. Measured on 2026-12-26: a running public-testnet node with a
+/// freshly-initialised empty wallet answers with the signing refusal and exit
+/// 1, not with "insufficient funds".
+///
+/// It also means this needs no premine, so it runs on the PUBLIC testnet --
+/// the participant network -- and on both platforms, rather than being confined
+/// to the `#![cfg(unix)]` suite where this boundary used to live untested.
+#[test]
+fn sq806_a_running_participant_node_refuses_to_sign_a_real_send() {
+    let dir = scratch("sq806");
+    let init = run(
+        &[
+            "init",
+            "--dir",
+            d(&dir),
+            "--network",
+            PUBLIC,
+            "--wallet-encryption",
+            "none",
+        ],
+        None,
+    );
+    assert!(init.status.success(), "init: {}", text(&init));
+    with_spare_ports(&dir.join("node.toml"));
+
+    // Somewhere to send to, on this network.
+    let peer = scratch("sq806-peer");
+    let peer_init = run(
+        &[
+            "init",
+            "--dir",
+            d(&peer),
+            "--network",
+            PUBLIC,
+            "--wallet-encryption",
+            "none",
+        ],
+        None,
+    );
+    assert!(
+        peer_init.status.success(),
+        "peer init: {}",
+        text(&peer_init)
+    );
+    let addr = run(&["address", "--dir", d(&peer)], None);
+    assert!(addr.status.success(), "address: {}", text(&addr));
+    let to = text(&addr).trim().to_string();
+
+    // Logs INSIDE this test's own directory, not via `node_log`, which puts
+    // them in the shared temp parent under one fixed name -- two tests running
+    // at once would write to the same file.
+    let out_path = dir.join("node.out.log");
+    let err_path = dir.join("node.err.log");
+    let out = std::fs::File::create(&out_path).expect("node.out.log");
+    let err = std::fs::File::create(&err_path).expect("node.err.log");
+    let mut child = Command::new(NODE)
+        .args(["start", "--dir", d(&dir)])
+        .env_remove("CREDENTIALS_DIRECTORY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err))
+        .spawn()
+        .expect("start veltris-node");
+
+    // Wait for the node to be up, by asking the question this test is about
+    // and accepting ONLY "not running" as a reason to wait again. Any other
+    // refusal is the answer, and a success is a failure of the boundary.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let said = loop {
+        let send = run(
+            &["send", "--dir", d(&dir), "--to", &to, "--amount", "1"],
+            None,
+        );
+        let msg = text(&send);
+        assert!(
+            !send.status.success(),
+            "a participant network signed a transaction with `signing` unset: {msg}"
+        );
+        if !msg.contains("the node is not running") {
+            break msg;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the node never came up: {msg}\nout: {}\nerr: {}",
+            std::fs::read_to_string(&out_path).unwrap_or_default(),
+            std::fs::read_to_string(&err_path).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    };
+
+    assert!(
+        said.contains("signs nothing for anyone"),
+        "the documented refusal is what a participant must see: {said}"
+    );
+    // The claim the message makes about itself, which is the reason it is safe
+    // to reach this refusal with an encrypted wallet and no passphrase.
+    assert!(
+        said.contains("THE WALLET WAS NOT USED"),
+        "the refusal must state that no key was read: {said}"
+    );
+    // Reached before the balance, not after.
+    assert!(
+        !said.to_ascii_lowercase().contains("insufficient"),
+        "the signing refusal must precede any balance check: {said}"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&peer);
+}

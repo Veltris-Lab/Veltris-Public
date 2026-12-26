@@ -7780,7 +7780,7 @@ impl Node {
         // refusal depending on the order of the ones above.
         //
         // IT IS NOT THE TRUSTED-ACCOUNT MODEL and does not pretend to be. See
-        // `CYCLE-18-SIGNING-TRUST.md` for what that needs and why this build
+        // `docs/SIGNING-TRUST.md` for what that needs and why this build
         // cannot establish it. This is the directive's other branch: "If safe
         // enforcement cannot be established, leave participant signing
         // disabled and document the blocker."
@@ -7799,7 +7799,7 @@ impl Node {
                  only on the private testnet, which is the development network; on this \
                  network it is REFUSED at startup rather than downgraded. The \
                  cross-account boundary that would replace it is not implemented. See \
-                 CYCLE-19-SIGNING-TRUST.md."
+                 docs/SIGNING-TRUST.md."
                     .into(),
             ));
         }

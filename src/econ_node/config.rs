@@ -477,7 +477,7 @@ impl WalletEncryption {
 /// as the same account opens this one with `PROCESS_ALL_ACCESS`.
 ///
 /// THE REAL BOUNDARY IS A SECOND WINDOWS ACCOUNT, and it is not here. See
-/// `CYCLE-18-SIGNING-TRUST.md`: the trusted-account model needs an account
+/// `docs/SIGNING-TRUST.md`: the trusted-account model needs an account
 /// this process cannot provision, and it needs the send queue's attribution
 /// rule INVERTED (today a request must be written by THIS account; there it
 /// must be written by a different, named one). Neither can be established
@@ -546,7 +546,7 @@ impl SigningTrust {
     ///
     /// A participant who wants this node to sign has to write the key, and
     /// writing it means reading what it says — `same-account`, with
-    /// `CYCLE-18-SIGNING-TRUST.md` next to it.
+    /// `docs/SIGNING-TRUST.md` next to it.
     pub fn default_when_unset(network: &str) -> SigningTrust {
         if Self::is_development_network(network) {
             SigningTrust::SameAccount
@@ -942,7 +942,7 @@ impl NodeConfig {
                                PROCESS_ALL_ACCESS), and it is accepted only on the \
                                private testnet, which is the development network. The \
                                cross-account boundary that would replace it is not \
-                               implemented: see CYCLE-19-SIGNING-TRUST.md. Remove the key \
+                               implemented: see docs/SIGNING-TRUST.md. Remove the key \
                                or set it to \"disabled\"",
                 });
             }
@@ -1493,7 +1493,7 @@ mod signing_trust_tests {
     /// The model this cycle could not implement must not be nameable. An
     /// operator who writes it has to be told it does nothing here, because the
     /// alternative is a host configured with a separation that is not in force
-    /// and a file that says it is. See `CYCLE-18-SIGNING-TRUST.md`.
+    /// and a file that says it is. See `docs/SIGNING-TRUST.md`.
     #[test]
     fn st803_the_unimplemented_model_cannot_be_named() {
         assert_eq!(SigningTrust::parse("trusted-account"), None);

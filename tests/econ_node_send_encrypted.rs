@@ -19,6 +19,32 @@ use veltris::econ_wallet::Wallet;
 
 const NODE: &str = env!("CARGO_BIN_EXE_veltris-node");
 
+/// THE NETWORK THIS TEST MUST RUN ON, AND WHY IT IS NOT A RELAXATION.
+///
+/// This test used to call `init` with no `--network`, which takes
+/// `default_for_init()` -- the PUBLIC testnet. Two things were wrong with that
+/// at once, and the suite failed on the second:
+///
+///   1. It imports `testnet::faucet_secret()`, which is one of the private
+///      testnet's eight genesis-allocated keys (`econ_node::testnet`: "genesis
+///      allocation | 8 x 1000 VLTR | a premine -- testnet only"). On the public
+///      testnet, whose genesis allocates nothing, that key holds no coins, so
+///      there was nothing to send even if signing had been permitted.
+///   2. `SigningTrust::default_when_unset` returns `SameAccount` only on the
+///      development network and `Disabled` everywhere else, and an explicit
+///      `same-account` on a participant network is REFUSED at startup rather
+///      than downgraded (`is_development_network`, CYCLE 19 priority 2). So the
+///      node correctly refused to sign, and the test read that refusal as a
+///      failure.
+///
+/// Naming the development network here does not weaken anything: it is the one
+/// network where this configuration is authorized, and it is the network whose
+/// key the test already uses. The participant-network refusal is asserted
+/// separately, on BOTH platforms, by
+/// `sq805_participant_networks_refuse_to_sign_whatever_the_config_says` in
+/// `tests/public_release_cli.rs`, so correcting this fixture cannot quietly
+/// remove the boundary: deleting the boundary would fail that test.
+const NETWORK: &str = veltris::econ_node::testnet::NETWORK_ID;
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "vltr_send_enc_{tag}_{}_{}",
@@ -57,7 +83,10 @@ fn text(b: &[u8]) -> String {
 
 /// Initialize `dir` on spare loopback ports, with these peers, not mining.
 fn init(dir: &Path, p2p: u16, relay: u16, observe: u16, peers: &[(u16, u16)]) -> NodeConfig {
-    let out = node(&["init", "--wallet-encryption", "none"], dir);
+    let out = node(
+        &["init", "--network", NETWORK, "--wallet-encryption", "none"],
+        dir,
+    );
     assert!(out.status.success(), "init: {}", text(&out.stderr));
     let path = NodeConfig::path_in(dir);
     let mut cfg = NodeConfig::load(&path).unwrap();
@@ -154,6 +183,8 @@ fn an_encrypted_wallet_unlocked_at_start_signs_and_relays_a_send() {
     let created = Command::new(NODE)
         .args([
             "init",
+            "--network",
+            NETWORK,
             "--wallet-encryption",
             "passphrase",
             "--passphrase-fd",

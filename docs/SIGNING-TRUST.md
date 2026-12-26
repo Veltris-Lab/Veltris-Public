@@ -1,0 +1,123 @@
+# Signing trust: why this node will not sign for you
+
+If a node told you it "signs nothing for anyone", this is the document it sent
+you to. It explains what was refused, why, and what your options are.
+
+Nothing here is a setting you should change to make the refusal go away. On a
+participant network there is no such setting, and that is the point.
+
+## What happened
+
+You asked a node to send a transaction. It answered something like:
+
+> error: unauthorized: this node signs nothing for anyone: its `[wallet]` table
+> has `signing = "disabled"`, or says nothing about signing on a network where
+> that is what saying nothing means. The request is left unsigned and THE WALLET
+> WAS NOT USED — no key was read, no passphrase was wanted, nothing was
+> decrypted.
+
+Two things in that message are worth reading twice.
+
+**Your wallet was not touched.** The refusal happens before the wallet is
+opened, before any key is read, and before a passphrase is asked for. If your
+wallet is encrypted, you were not prompted, because there was never going to be
+a signature at the end of it. The node decided it would not sign before it went
+looking for anything to sign with.
+
+**It is not a failure.** Nothing is broken, nothing is corrupt, and nothing was
+queued for later. The node is working as intended.
+
+## Why a node refuses
+
+To sign on your behalf, a node has to be sure that the request came from you and
+not from something else on the same computer. That assurance is what "signing
+trust" means, and this build does not have a mechanism for it that holds up on a
+participant network.
+
+The mechanism it *does* have is called `same-account`: accept a signing request
+if it arrives from a process running under the same operating-system account as
+the node. That sounds like a check. It is not one.
+
+On Windows, a process running as the same account can open the node process with
+`PROCESS_ALL_ACCESS`. It can read the node's memory, and it can write a request
+into the node's queue. No secret, no reply, and no claim of queue ownership can
+distinguish such a process from you, because anything the node knows, that
+process can read, and anything the node accepts from you, that process can send.
+
+So `same-account` does not accept a *weaker* proof of who you are. It accepts
+**none**. It is the absence of authentication with a name that sounds like its
+presence.
+
+The real replacement is a trusted-account separation: the signing half runs as a
+different account from the part that takes requests, so that opening one does
+not give you the other. That is not implemented in this build. Until it is,
+there is nothing for a participant network to fall back to, so participant
+signing fails closed.
+
+## Which networks sign, and which refuse
+
+| Network | `signing` unset | `signing = "same-account"` |
+| --- | --- | --- |
+| `veltris-private-testnet-1` (development) | signs | signs |
+| `veltris-public-testnet-1` (participants) | **refuses** | **refused at startup** |
+| `veltris-mainnet` | **refuses** | **refused at startup** |
+| any unrecognised network id | **refuses** | **refused at startup** |
+
+The private testnet is the development network. No participant runs it, it is
+where this project's own directories live, and it has a genesis premine so that
+development fixtures have coins to move. What a developer's own machine does
+with its own development chain is not a participant's security boundary, so the
+rule there is unchanged.
+
+Every other network fails closed. The public testnet is the participant network
+and mainnet is the one that holds value; neither has the trusted-account
+separation, and on neither is "whatever process wrote the file" an
+authorization. An unrecognised network id refuses for a stronger reason: nothing
+is known about it at all.
+
+## Writing the key does not turn signing on
+
+On a participant network, `signing = "same-account"` in `node.toml` does not
+enable signing. **The node refuses to start.**
+
+That is deliberate, and it is a change from an earlier build. Making an unset
+key mean "disabled" was only a default, and a default is not a boundary: one
+line in a configuration file turned it off again. Worse, the refusal message of
+that build told people which line to write.
+
+A configuration that is silently reinterpreted is a configuration the operator
+still believes is in force. So an unsupported signing-trust configuration is
+rejected outright rather than quietly downgraded — you will know that your
+setting was not accepted, because the node will not run until you remove it.
+
+To start the node again, delete the `signing` line from the `[wallet]` table.
+
+## What you can still do
+
+Everything that does not require this node to produce a signature:
+
+- Run a node, follow the chain, and serve blocks and transactions to peers.
+- Mine, where mining is supported on your network.
+- Read balances and transaction history, and generate receiving addresses.
+- Receive coins. Receiving needs no signature from you.
+- Export a static snapshot of the chain for a viewer.
+
+What you cannot do on a participant network is have this node sign a spend. If
+you need to move coins on a participant network, you need a signer this build
+does not yet ship.
+
+## What would change this
+
+The trusted-account separation described above, implemented as reviewable,
+tested code — not a configuration flag, and not an assurance that the risk is
+acceptable. Until that exists and has been accepted, participant signing stays
+closed.
+
+This is tracked as a mainnet requirement; it is not a defect to be reported.
+
+## Related
+
+- `KNOWN-LIMITATIONS.md` — what else this build does not do yet.
+- `SECURITY.md` — how to report a security issue.
+- `docs/release/Release-Authentication.md` — a separate subject: authenticating
+  the *download*, not transactions.
