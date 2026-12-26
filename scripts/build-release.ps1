@@ -64,6 +64,19 @@ if (-not $OutDir) { $OutDir = Join-Path $root 'target/release' }
 Write-Host "veltris - reproducible release build"
 Write-Host "root       $root"
 
+# THE ONE PLACE THE SHIPPED SET IS NAMED. The cargo arguments and the checksum
+# list are both derived from it below.
+#
+# `veltris` is the launcher: the front end a newcomer runs. It was absent from
+# this list while its own header promised it "makes the project usable by
+# someone with zero prior knowledge", which meant the one binary written for a
+# beginner was the one binary a beginner could not get. The crate declares 26
+# binaries; the other 22 are prototype and development tooling and stay
+# unshipped.
+$shipped = @('veltris-node', 'veltris-ops', 'veltris-faucet', 'veltris')
+$binArgs = $shipped | ForEach-Object { '--bin'; $_ }
+Write-Host "binaries   $($shipped -join ', ')"
+
 # The toolchain is pinned in rust-toolchain.toml; report what actually ran, so
 # the build log records the compiler rather than the intention.
 $rustc = (& rustc --version) -join ''
@@ -103,7 +116,12 @@ try {
     $prior = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & cargo build --release --locked --bin veltris-node --bin veltris-ops --bin veltris-faucet
+        # The --bin arguments are derived from $shipped, never written out
+        # again. They used to be a second hand-written list beside it, and two
+        # hand-written lists of the same thing are a drift waiting to happen --
+        # the kind that let a bundle manifest name one network while the config
+        # beside it named another.
+        & cargo build --release --locked @binArgs
     }
     finally {
         $ErrorActionPreference = $prior
@@ -114,11 +132,19 @@ finally {
     Pop-Location
 }
 
-$binaries = @('veltris-node.exe', 'veltris-ops.exe', 'veltris-faucet.exe') |
-    ForEach-Object { Join-Path $root "target/release/$_" } |
-    Where-Object { Test-Path $_ }
-
-if ($binaries.Count -eq 0) { throw 'no binaries were produced' }
+# EVERY SHIPPED BINARY MUST EXIST, NOT AT LEAST ONE OF THEM. This filtered the
+# list with Test-Path and then threw only when nothing at all survived, so a
+# release missing `veltris-ops.exe` -- cargo reporting success while the
+# executable landed somewhere else, which is the cycle-19 location fault -- was
+# packaged quietly as a two-binary release. The count was the check, and the
+# count could not see which one was gone.
+$binaries = foreach ($b in $shipped) {
+    $path = Join-Path $root "target/release/$b.exe"
+    if (-not (Test-Path $path)) {
+        throw "cargo reported success but $b.exe is not at $path. Nothing is packaged from an incomplete build."
+    }
+    $path
+}
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $sumsPath = Join-Path $OutDir 'SHA256SUMS.txt'

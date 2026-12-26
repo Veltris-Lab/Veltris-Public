@@ -67,7 +67,27 @@ New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'docs') | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 
 # ---- binaries -------------------------------------------------------------
-$binaries = @('veltris-node.exe', 'veltris-ops.exe', 'veltris-faucet.exe')
+# `veltris` is the launcher -- the command a newcomer actually types. It must
+# match scripts/build-release.ps1's $shipped; the guard below checks that rather
+# than trusting two lists to stay in step.
+$binaries = @('veltris-node.exe', 'veltris-ops.exe', 'veltris-faucet.exe', 'veltris.exe')
+
+# THE TWO LISTS ARE COMPARED, NOT TRUSTED. This bundle names its binaries and
+# so does the release builder, in another file; a binary added to one and not
+# the other ships a bundle that is missing it or a checksum file that does not
+# cover it. Read from the builder's own text so the comparison cannot drift.
+$builder = Get-Content (Join-Path $root 'scripts/build-release.ps1') -Raw
+$declared = [regex]::Match($builder, '(?m)^\$shipped\s*=\s*@\(([^)]*)\)')
+if (-not $declared.Success) {
+    throw 'scripts/build-release.ps1 no longer declares $shipped, so this bundle cannot confirm it ships the same binaries.'
+}
+$builderSet = [regex]::Matches($declared.Groups[1].Value, "'([^']+)'") |
+    ForEach-Object { "$($_.Groups[1].Value).exe" } | Sort-Object
+$bundleSet = $binaries | Sort-Object
+if (Compare-Object $builderSet $bundleSet) {
+    throw ("the release builder ships [{0}] and this bundle lists [{1}]; they must match." -f
+        ($builderSet -join ', '), ($bundleSet -join ', '))
+}
 foreach ($b in $binaries) {
     $src = Join-Path $root "target/release/$b"
     if (-not (Test-Path $src)) {
@@ -152,45 +172,120 @@ if (Test-Path $publicSrc) {
     Copy-Item $publicSrc (Join-Path $OutDir "deploy/public-testnet") -Recurse
 }
 
-# ---- link check -----------------------------------------------------------
-# Resolve every relative link in the bundle. The operator path -- docs/testnet
-# and docs/release -- must be closed for reading: a new operator following it has
-# no source tree to fall back on, so a document there that links to a document
-# not in the bundle fails the build.
+# ---- links ----------------------------------------------------------------
+# THIS NOW DOES WHAT scripts/package-testnet.sh DOES, BECAUSE IT DID NOT, AND
+# THE WINDOWS BUNDLE COULD NOT BE BUILT AT ALL. The rule here was: a bundled
+# operator document linking to a `.md` that is not in the bundle is fatal, full
+# stop. There are 44 such links, so `./scripts/package-testnet.ps1` ended in
+# "44 dead link(s) on the operator path; the bundle is not shippable" on a clean
+# checkout -- the Windows distribution, which is the one a Windows newcomer
+# needs, was the one that could not be produced. The Linux packager had always
+# handled these by rewriting them.
 #
-# Two kinds of dangling link are reported but not fatal. Files carried along for
-# reference (SECURITY.md and the like) reach into the repository's governance
-# documents by design. And documents that point at repository *source* by path --
-# `scripts/build-release.ps1`, for instance -- are correct in the repository,
-# where they are also read; rewriting them to satisfy the bundle would break them
-# in the place they matter more.
-$broken = @()
-foreach ($f in (Get-ChildItem -Path $OutDir -Recurse -File -Filter '*.md')) {
-    $rel = $f.FullName.Substring($OutDir.Length + 1).Replace('\', '/')
-    foreach ($m in ([regex]'\]\(([^)]+)\)').Matches((Get-Content $f.FullName -Raw))) {
-        $target = $m.Groups[1].Value
-        # Skip absolute URLs and same-document anchors; strip any trailing anchor.
-        if ($target -match '^[a-z][a-z0-9+.-]*:' -or $target.StartsWith('#')) { continue }
-        $target = ($target -split '#')[0]
-        if (-not $target) { continue }
-        $resolved = Join-Path (Split-Path $f.FullName -Parent) $target
-        if (-not (Test-Path $resolved)) {
-            # deploy/ is on the operator path too: it is read by the same person,
-            # from the same bundle, with the same absence of a source tree.
-            $onOperatorPath = $rel -like 'docs/testnet/*' -or $rel -like 'docs/release/*' `
-                -or $rel -like 'docs/performance/*' -or $rel -like 'deploy/*'
-            $fatal = $onOperatorPath -and $target.EndsWith('.md')
-            $broken += [pscustomobject]@{ From = $rel; Target = $target; Fatal = $fatal }
-        }
+# The old comment also justified leaving source-tree links alone: "rewriting
+# them to satisfy the bundle would break them in the place they matter more".
+# That reasoning does not hold. The rewrite applies to the *copy inside the
+# bundle*; the document in the repository is not touched, and goes on resolving
+# by path for a reader who has the tree.
+#
+# The rule, matching package-testnet.sh line for line:
+#   * a link to a file that is in the bundle stays as it is;
+#   * a link to a file that exists in the source tree but is not bundled is
+#     rewritten to that file in the public repository;
+#   * a link to a file the public snapshot excludes, to a file that exists
+#     nowhere, or to anything outside the bundle root, is fatal -- it would be
+#     dead for every reader.
+$publicRepo = 'https://github.com/Veltris-Lab/Veltris-Public'
+
+# scripts/public-snapshot.exclude lists what the public snapshot leaves out. A
+# link into it must fail rather than be rewritten: the rewritten URL would 404.
+$excluded = New-Object 'System.Collections.Generic.HashSet[string]'
+$excludeFile = Join-Path $root 'scripts/public-snapshot.exclude'
+if (Test-Path $excludeFile) {
+    foreach ($line in (Get-Content $excludeFile)) {
+        $entry = ($line -split '#', 2)[0].TrimEnd().TrimEnd('/')
+        if ($entry) { [void]$excluded.Add($entry.Replace('\', '/')) }
     }
 }
-foreach ($b in $broken) {
-    if ($b.Fatal) { Write-Host "  BROKEN  $($b.From) -> $($b.Target)" }
-    else { Write-Warning "outside the bundle: $($b.From) -> $($b.Target)" }
+# Matches the shell's is_excluded: an entry excludes a path and everything under
+# it, compared by whole path components.
+function Test-Excluded([string]$RepoRelative) {
+    $p = $RepoRelative
+    while ($p) {
+        if ($excluded.Contains($p)) { return $true }
+        $cut = $p.LastIndexOf('/')
+        if ($cut -lt 0) { break }
+        $p = $p.Substring(0, $cut)
+    }
+    return $false
 }
-$fatalCount = @($broken | Where-Object { $_.Fatal }).Count
-if ($fatalCount -gt 0) {
-    throw "$fatalCount dead link(s) on the operator path; the bundle is not shippable"
+
+$rewritten = 0
+# UTF-8 WITHOUT A BOM, EXPLICITLY, FOR BOTH DIRECTIONS. The first version of
+# this read with `Get-Content -Raw`, which in PowerShell 5.1 decodes using the
+# system ANSI codepage, and wrote back as UTF-8. Every rewritten document came
+# out double-encoded: `§12` in the source shipped as `Â§12`, C2 A7 becoming
+# C3 82 C2 A7. The bundle built, the links worked, and the prose was damaged.
+# The shell packager never had this problem because `cat` moves bytes.
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$fatalLinks = @()
+foreach ($f in (Get-ChildItem -Path $OutDir -Recurse -File -Filter '*.md' | Sort-Object FullName)) {
+    $rel = $f.FullName.Substring($OutDir.Length + 1).Replace('\', '/')
+    $content = [IO.File]::ReadAllText($f.FullName, $utf8NoBom)
+    $changed = $false
+    $targets = [regex]::Matches($content, '\]\(([^) ]+)\)') |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+    foreach ($target in $targets) {
+        if ($target -match '^[a-zA-Z][a-zA-Z0-9+.-]*:' -or $target.StartsWith('#')) { continue }
+        $path = ($target -split '#', 2)[0]
+        $frag = if ($path -eq $target) { '' } else { '#' + ($target -split '#', 2)[1] }
+        if (-not $path) { continue }
+        $dir = Split-Path $f.FullName -Parent
+        if (Test-Path (Join-Path $dir $path)) { continue }
+
+        # GetFullPath, not Resolve-Path: the target does not exist, which is the
+        # whole reason we are here, and Resolve-Path fails on what is absent.
+        $resolved = [IO.Path]::GetFullPath((Join-Path $dir $path))
+        if (-not $resolved.StartsWith($OutDir + [IO.Path]::DirectorySeparatorChar, 'OrdinalIgnoreCase')) {
+            $fatalLinks += "  BROKEN   $rel -> $target (outside the bundle root)"
+            continue
+        }
+        $src = $resolved.Substring($OutDir.Length + 1).Replace('\', '/')
+
+        if (Test-Excluded $src) {
+            $fatalLinks += "  BROKEN   $rel -> $target (excluded from the public snapshot)"
+        }
+        elseif (Test-Path (Join-Path $root $src)) {
+            $content = $content.Replace("]($target)", "]($publicRepo/blob/main/$src$frag)")
+            $changed = $true
+            $rewritten++
+        }
+        else {
+            $fatalLinks += "  BROKEN   $rel -> $target (no such file in the source tree)"
+        }
+    }
+    if ($changed) {
+        # THE NON-ASCII BYTES MUST SURVIVE THE REWRITE UNCHANGED. Replacing a
+        # link substitutes ASCII for ASCII, so the number of bytes >= 0x80 in a
+        # document cannot change. Double-encoding doubles them, which is how the
+        # `Â§` damage above would be caught if a future edit reintroduces it --
+        # and a damaged document is still valid UTF-8, so decoding it proves
+        # nothing. Counted before the write, against what is about to be written.
+        $before = @([IO.File]::ReadAllBytes($f.FullName) | Where-Object { $_ -ge 0x80 }).Count
+        $bytes = $utf8NoBom.GetBytes($content)
+        $after = @($bytes | Where-Object { $_ -ge 0x80 }).Count
+        if ($before -ne $after) {
+            throw ("rewriting links in $rel changed its non-ASCII bytes from $before to $after. " +
+                'A link rewrite substitutes ASCII for ASCII, so this is an encoding fault, ' +
+                'not a link fault, and the document would ship damaged.')
+        }
+        [IO.File]::WriteAllBytes($f.FullName, $bytes)
+    }
+}
+$fatalLinks | ForEach-Object { Write-Host $_ }
+Write-Host "links      $rewritten link(s) to the source tree rewritten to the public repository"
+if ($fatalLinks.Count -gt 0) {
+    throw "$($fatalLinks.Count) dead link(s) in the bundled documents; the bundle is not shippable"
 }
 
 # ---- configuration template ----------------------------------------------
