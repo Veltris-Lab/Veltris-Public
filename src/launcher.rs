@@ -583,12 +583,29 @@ fn node_say(args: &[&str]) -> Result<Said, String> {
 
 /// Run `veltris-node` with this process's stdio, so its own prompts reach the
 /// user and no passphrase passes through here.
+/// Run the node for a step a person may have to answer, keeping its chatter out.
+///
+/// STDIN AND STDERR ARE INHERITED; STDOUT IS NOT. The passphrase prompt is
+/// written to **stderr** by `econ_node::credential` on both platforms, and read
+/// with its own no-echo reader from the inherited stdin, so the passphrase still
+/// never passes through this process or a command line. Refusals are on stderr
+/// too and reach the user verbatim.
+///
+/// Stdout is swallowed because `init`'s closing line is
+///
+///     Next: veltris-node start --dir C:\Users\...\very\long\path\node
+///
+/// and this launcher prints its own next steps three lines later. A newcomer
+/// reading top to bottom met the raw command first, and that command is exactly
+/// what the launcher exists to spare them from composing. Two sets of
+/// instructions, the first one contradicting the second, in the first thing
+/// anybody runs. Measured from the built bundle, not imagined.
 fn node_interactive(args: &[&str]) -> Result<bool, String> {
     let bin = find_node_bin().ok_or_else(|| "veltris-node was not found".to_string())?;
     let status = Command::new(&bin)
         .args(args)
         .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
+        .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .status()
         .map_err(|e| format!("could not run {}: {e}", bin.display()))?;
