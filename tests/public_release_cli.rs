@@ -1,4 +1,4 @@
-﻿//! The public mining release, Batch A, through the real `veltris-node` binary
+//! The public mining release, Batch A, through the real `veltris-node` binary
 //! with synthetic passphrases only: `status` and `address` while the node
 //! runs (answered by the node, no passphrase read), the same commands on a
 //! stopped node, and the public testnet refused until its genesis ceremony.
@@ -621,4 +621,117 @@ fn the_mainnet_is_still_refused_until_its_own_ceremony() {
     assert!(g.contains("veltris-private-testnet-1"), "{g}");
     assert!(g.contains("pow limit  2^250"), "{g}");
     assert!(g.contains("target     2^248"), "{g}");
+}
+
+/// SQ801: what `export-static` writes is safe to publish, asserted against the
+/// real files the real binary produces.
+///
+/// The point of this command is that its output can be put on a public static
+/// host, so the thing worth testing is not that it runs but what it does NOT
+/// contain. Four things, each for its own reason:
+///
+///   * the wallet, because a chain's height is public and its operator's
+///     holdings are not;
+///   * the payout address, for the same reason;
+///   * peers and ports, because they describe the operator's network rather
+///     than the chain;
+///   * any path on this machine, because a path discloses a username.
+///
+/// An export that slowly acquired one of these would look exactly like this
+/// one from the outside, which is why they are asserted rather than reviewed.
+/// Also asserted: that the page claims to be a snapshot rather than a live
+/// view, and that it fetches nothing -- a published page that called back to
+/// the operator's node would undo the whole arrangement.
+#[test]
+fn sq801_the_static_export_carries_nothing_of_the_operators_computer() {
+    let dir = scratch("sq801");
+    std::fs::create_dir_all(&dir).expect("scratch");
+
+    // Unencrypted and on the development network on purpose: no passphrase
+    // source is needed, so this runs on Windows too (OPEN-6), and 256 KiB /
+    // 4,096 iterations mines in seconds instead of 48.9 ms a hash.
+    let o = run(
+        &[
+            "init",
+            "--dir",
+            d(&dir),
+            "--network",
+            PRIVATE,
+            "--wallet-encryption",
+            "none",
+        ],
+        None,
+    );
+    assert!(o.status.success(), "init: {}", text(&o));
+    let address = text(&run(&["address", "--dir", d(&dir)], None))
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .expect("an address")
+        .to_string();
+    assert!(address.len() > 20, "the address to look for: {address:?}");
+
+    with_spare_ports(&dir.join("node.toml"));
+    let o = run(
+        &["start", "--dir", d(&dir), "--mine", "--blocks", "3"],
+        None,
+    );
+    assert!(o.status.success(), "mining three blocks: {}", text(&o));
+
+    let site = dir.join("site");
+    let o = run(
+        &["export-static", "--dir", d(&dir), "--out", d(&site)],
+        None,
+    );
+    assert!(o.status.success(), "export-static: {}", text(&o));
+
+    let json = std::fs::read_to_string(site.join("chain.json")).expect("chain.json");
+    let html = std::fs::read_to_string(site.join("index.html")).expect("index.html");
+
+    // It is a real export of a real chain, not an empty shell -- otherwise the
+    // absence assertions below would all pass on two empty files.
+    assert!(
+        json.contains("\"height\": 3"),
+        "the height is in it:\n{json}"
+    );
+    assert!(
+        json.contains("\"issuance_stardust\": 30000000000"),
+        "three blocks at 100 VLTR:\n{json}"
+    );
+    assert!(html.contains("most recent blocks"), "the table is there");
+
+    let dir_text = dir.display().to_string();
+    for (what, needle) in [
+        ("the payout address", address.as_str()),
+        ("a path on this machine", dir_text.as_str()),
+        ("the wallet balance line", "confirmed"),
+        ("a peer list", "peers"),
+        ("a listening port", "p2p_port"),
+    ] {
+        assert!(
+            !json.contains(needle),
+            "chain.json must not carry {what} ({needle:?}):\n{json}"
+        );
+        assert!(
+            !html.contains(needle),
+            "index.html must not carry {what} ({needle:?})"
+        );
+    }
+
+    // It must never present itself as live.
+    assert!(json.contains("\"live\": false"), "chain.json:\n{json}");
+    assert!(json.contains("\"taken_at_utc\""), "chain.json:\n{json}");
+    assert!(
+        html.contains("This is a snapshot, not a live view."),
+        "index.html must say so, and before anything else"
+    );
+
+    // And it must fetch nothing: no scripts, no external anything.
+    for forbidden in ["<script", "http://", "https://", "@import", "fetch("] {
+        assert!(
+            !html.contains(forbidden),
+            "the published page must not contain {forbidden:?}: it would reach \
+             outside the file a reader was served"
+        );
+    }
 }

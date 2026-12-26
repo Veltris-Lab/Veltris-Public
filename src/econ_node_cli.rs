@@ -41,6 +41,15 @@ COMMANDS:
               either of these: a chain can open and report a correct height and
               tip with no body ever validated. Read-only; writes nothing and
               takes the chain only as a reader. Needs the node stopped.
+    export-static
+              Write a publishable snapshot of this chain: --out <DIR>, and
+              optionally --recent <N> blocks (default 25). Produces
+              index.html and chain.json. The page is self-contained with no
+              scripts and no external requests, and neither file carries a
+              wallet, an address, a peer, a port or a path on this computer,
+              so publishing them to a static host exposes nothing of it.
+              Both say plainly that they are a snapshot and when it was
+              taken. Read-only; needs the node stopped.
     genesis   Print this network's genesis and allocation, and exit.
     address   Print the node wallet's payout address, and exit.
     send      Pay from the running node's wallet: --to <ADDRESS> --amount <VLTR>.
@@ -168,7 +177,14 @@ struct Options {
     txid: Option<String>,
     /// `--file`, for `wallet verify-backup`.
     verify_file: Option<PathBuf>,
+    /// `--out`, for `export-static`: where the snapshot files are written.
+    out_dir: Option<PathBuf>,
+    /// `--recent`, for `export-static`: how many of the newest blocks to list.
+    recent: Option<usize>,
 }
+
+/// How many blocks `export-static` lists when `--recent` is not given.
+const DEFAULT_RECENT_BLOCKS: usize = 25;
 
 fn parse(args: &[String]) -> Result<(String, Options), String> {
     let command = args[0].clone();
@@ -191,6 +207,8 @@ fn parse(args: &[String]) -> Result<(String, Options), String> {
         write_plaintext: false,
         txid: None,
         verify_file: None,
+        out_dir: None,
+        recent: None,
     };
     // `wallet` takes a sub-command: `wallet encrypt`.
     let (command, mut i) = if command == "wallet" {
@@ -248,6 +266,22 @@ fn parse(args: &[String]) -> Result<(String, Options), String> {
             "--file" => {
                 i += 1;
                 opts.verify_file = Some(PathBuf::from(args.get(i).ok_or("--file needs a path")?));
+            }
+            "--out" => {
+                i += 1;
+                opts.out_dir = Some(PathBuf::from(args.get(i).ok_or("--out needs a directory")?));
+            }
+            "--recent" => {
+                i += 1;
+                let n: usize = args
+                    .get(i)
+                    .ok_or("--recent needs a number of blocks")?
+                    .parse()
+                    .map_err(|_| "--recent needs a number of blocks")?;
+                if n == 0 {
+                    return Err("--recent 0 would publish a chain with no blocks in it".to_string());
+                }
+                opts.recent = Some(n);
             }
             "--amount" => {
                 i += 1;
@@ -514,6 +548,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "tx" => tx(&opts),
         "check" => check(&opts),
         "verify-chain" => verify_chain(&opts),
+        "export-static" => export_static(&opts),
         "wallet verify-backup" => wallet_verify_backup(&opts),
         "wallet encrypt" => wallet_encrypt(&opts),
         "wallet decrypt" => wallet_decrypt(&opts),
@@ -699,6 +734,305 @@ fn verify_chain(opts: &Options) -> Result<(), String> {
     println!("commit to, and the economic state is the one those bodies produce.");
     println!("Nothing was written and no recovery was performed.");
     Ok(())
+}
+
+/// `export-static --out <dir>`: a snapshot of this chain that can be published
+/// as plain files, with nothing of the operator's computer in it.
+///
+/// WHY NOT THE EXISTING EXPLORER. There is one in the tree and it serves a
+/// wallet send form from an HTTP listener. Publishing that means publishing a
+/// spending interface and an open port on the owner's machine, which is a
+/// steep price for wanting a block explorer. This writes files instead: the
+/// snapshot goes to a static host, the host serves it, and the owner's computer
+/// is never reachable from the page.
+///
+/// WHAT IS DELIBERATELY ABSENT FROM THE OUTPUT, and why each one:
+///
+/// * The wallet. No balance, no address, not even that a wallet exists.
+///   `status` prints a balance because `status` is for the operator; this is
+///   for the public, and a chain's height is public while its operator's
+///   holdings are not.
+/// * Peers. A peer list is a map of who the operator talks to, and it says
+///   nothing about the chain.
+/// * Ports. A port is an invitation.
+/// * Local paths. `verify-chain` prints `dir` because its reader is standing at
+///   the machine; this reader is not, and a path on this system discloses a
+///   username.
+///
+/// `sq801` asserts all four against the real output, because an export that
+/// gradually acquired one of them would look exactly like this one.
+///
+/// AND IT NEVER CLAIMS TO BE LIVE. The JSON carries `"live": false` and the
+/// time it was taken; the page says so above everything else. A static file
+/// dressed as a live explorer is a file that will one day show somebody a
+/// three-week-old height while the chain has moved on.
+fn export_static(opts: &Options) -> Result<(), String> {
+    let out = opts
+        .out_dir
+        .as_ref()
+        .ok_or("export-static needs --out <dir>: the directory to write the snapshot into")?;
+    let recent = opts.recent.unwrap_or(DEFAULT_RECENT_BLOCKS);
+
+    let config = Node::load_initialized(&opts.dir).map_err(|e| format!("{e}"))?;
+    let profile = config.profile().map_err(|e| format!("{e}"))?;
+    let chain_config = profile.chain_config().map_err(|e| format!("{e}"))?;
+    // READ-ONLY, and the same wait `status` and `verify-chain` take: this is a
+    // report, and a report must not be able to create or change a chain.
+    let chain = veltris::econ_chain::EconomicChain::open_within_with_access(
+        chain_config,
+        &config.chain_dir(),
+        STATUS_CHAIN_WAIT,
+        ChainAccess::ReadOnly,
+    )
+    .map_err(|e| {
+        format!(
+            "the chain in this data directory could not be opened ({e}). If a node \
+             is running on it, stop that one first."
+        )
+    })?;
+
+    let s = chain.status();
+    let taken_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let taken = veltris::logging::format_utc(taken_at);
+
+    // The tail of the active chain. `headers()` returns all of it, so the tail
+    // is taken here; `--recent` bounds the output so a long chain cannot make
+    // the published page unbounded.
+    let all = chain.frozen_chain().headers();
+    let start = all.len().saturating_sub(recent);
+    let shown: Vec<_> = all[start..].iter().rev().collect();
+
+    let pow = chain.pow_params();
+    let rows: Vec<(u64, String, u64, u32)> = shown
+        .iter()
+        .map(|h| {
+            let hash = chain
+                .frozen_chain()
+                .hash_at(h.height)
+                .map(|b| hex32(&b))
+                .unwrap_or_else(|| "unknown".to_string());
+            (h.height, hash, h.timestamp, h.nbits)
+        })
+        .collect();
+
+    let mut json = String::new();
+    json.push_str("{\n");
+    json.push_str("  \"live\": false,\n");
+    json.push_str(&format!("  \"taken_at_unix\": {taken_at},\n"));
+    json.push_str(&format!("  \"taken_at_utc\": \"{taken}\",\n"));
+    json.push_str(&format!("  \"network\": \"{}\",\n", config.network));
+    json.push_str(&format!("  \"genesis\": \"{}\",\n", hex32(&s.genesis_hash)));
+    json.push_str(&format!("  \"height\": {},\n", s.header_tip.height));
+    json.push_str(&format!("  \"tip\": \"{}\",\n", hex32(&s.header_tip.hash)));
+    json.push_str(&format!(
+        "  \"issuance_stardust\": {},\n",
+        s.economic_tip.cumulative_issuance
+    ));
+    json.push_str(&format!(
+        "  \"issuance_vltr\": \"{}\",\n",
+        veltris::types::format_vltr(s.economic_tip.cumulative_issuance)
+    ));
+    json.push_str(&format!(
+        "  \"economic_height\": {},\n",
+        s.economic_tip.height
+    ));
+    json.push_str(&format!(
+        "  \"chain_work\": \"{}\",\n",
+        s.header_tip.total_work.to_hex()
+    ));
+    json.push_str(&format!(
+        "  \"utxo_commitment\": \"{}\",\n",
+        hex32(&s.economic_tip.utxo_commitment)
+    ));
+    json.push_str(&format!(
+        "  \"bodies_persisted\": {},\n",
+        chain.persisted_body_count()
+    ));
+    json.push_str(&format!(
+        "  \"pow\": {{\"scratchpad_bytes\": {}, \"iterations\": {}}},\n",
+        pow.scratchpad_bytes, pow.iterations
+    ));
+    json.push_str("  \"recent_blocks\": [\n");
+    for (i, (height, hash, ts, nbits)) in rows.iter().enumerate() {
+        json.push_str(&format!(
+            "    {{\"height\": {}, \"hash\": \"{}\", \"timestamp_unix\": {}, \
+             \"timestamp_utc\": \"{}\", \"nbits\": \"{:08x}\"}}{}\n",
+            height,
+            hash,
+            ts,
+            veltris::logging::format_utc(*ts),
+            nbits,
+            if i + 1 == rows.len() { "" } else { "," }
+        ));
+    }
+    json.push_str("  ]\n}\n");
+
+    let page = static_page(
+        &config.network,
+        &s,
+        &taken,
+        &rows,
+        chain.persisted_body_count(),
+    );
+
+    std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let json_path = out.join("chain.json");
+    let html_path = out.join("index.html");
+    std::fs::write(&json_path, json.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", json_path.display()))?;
+    std::fs::write(&html_path, page.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", html_path.display()))?;
+
+    println!("network    {}", config.network);
+    println!("height     {}", s.header_tip.height);
+    println!("taken      {taken}");
+    println!("blocks     {} most recent", rows.len());
+    println!("wrote      chain.json");
+    println!("wrote      index.html");
+    println!();
+    println!("A SNAPSHOT, not a live view. These two files hold no wallet, no");
+    println!("address, no peer list, no port and no path on this computer, so");
+    println!("publishing them exposes nothing of it. Re-run to refresh.");
+    Ok(())
+}
+
+/// The published page: one self-contained HTML file, no scripts and no
+/// external requests.
+///
+/// NO JAVASCRIPT AND NOTHING FETCHED. A page that fetches is a page that can be
+/// pointed somewhere, and a static host serving a page which calls home to the
+/// operator's node would undo the whole reason this writes files. Styling is
+/// inline for the same reason: a stylesheet from a CDN is a third party
+/// watching everyone who reads the chain.
+fn static_page(
+    network: &str,
+    s: &veltris::econ_chain::ChainStatus,
+    taken: &str,
+    rows: &[(u64, String, u64, u32)],
+    bodies: usize,
+) -> String {
+    // Everything interpolated below is hex, a decimal number, or the network
+    // id, and the network id is one of a fixed set the node accepts -- but it
+    // arrives from a config file, so it is escaped rather than trusted.
+    let net = escape_html(network);
+    let mut h = String::new();
+    h.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
+    h.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+    h.push_str(&format!("<title>Veltris — {net}</title>\n"));
+    h.push_str("<style>\n");
+    h.push_str(
+        "body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:2rem 1rem;\
+                background:#0f1115;color:#e6e6e6}\n",
+    );
+    h.push_str("main{max-width:60rem;margin:0 auto}\n");
+    h.push_str("h1{font-size:1.4rem;margin:0 0 .25rem}\n");
+    h.push_str(
+        ".snap{background:#2a1f05;border:1px solid #6b5208;border-radius:6px;\
+                padding:.75rem 1rem;margin:1rem 0}\n",
+    );
+    h.push_str(
+        "dl{display:grid;grid-template-columns:max-content 1fr;gap:.35rem 1.25rem;\
+                margin:1.5rem 0}\n",
+    );
+    h.push_str(
+        "dt{color:#9aa4b2}\ndd{margin:0;word-break:break-all;font-family:ui-monospace,monospace}\n",
+    );
+    h.push_str(
+        "table{border-collapse:collapse;width:100%;font-family:ui-monospace,monospace;\
+                font-size:.85rem}\n",
+    );
+    h.push_str("th,td{text-align:left;padding:.4rem .6rem;border-bottom:1px solid #222733}\n");
+    h.push_str("th{color:#9aa4b2;font-weight:normal}\n");
+    h.push_str("td.h{word-break:break-all}\n");
+    h.push_str("footer{color:#9aa4b2;font-size:.85rem;margin-top:2rem}\n");
+    // A 64-character hash in a `max-content 1fr` grid on a phone gives a value
+    // column a few characters wide and a hash twelve lines tall. Checked in the
+    // browser at 278px before this was added, which is how it was noticed.
+    h.push_str(
+        "@media(max-width:40rem){dl{grid-template-columns:1fr;gap:0 0}\
+                dt{margin-top:.75rem}.wrap{overflow-x:auto}}\n",
+    );
+    h.push_str("</style>\n</head>\n<body>\n<main>\n");
+
+    h.push_str(&format!("<h1>Veltris — {net}</h1>\n"));
+    // THE FIRST THING ON THE PAGE, because it is the thing a reader will
+    // otherwise assume. Everything below it is as of this moment and no later.
+    h.push_str(&format!(
+        "<div class=\"snap\"><strong>This is a snapshot, not a live view.</strong><br>\n\
+         Taken {taken}. Nothing on this page updates by itself; the chain has very \
+         probably moved on since.</div>\n"
+    ));
+
+    h.push_str("<dl>\n");
+    h.push_str(&format!(
+        "<dt>height</dt><dd>{}</dd>\n",
+        s.header_tip.height
+    ));
+    h.push_str(&format!(
+        "<dt>tip</dt><dd>{}</dd>\n",
+        hex32(&s.header_tip.hash)
+    ));
+    h.push_str(&format!(
+        "<dt>genesis</dt><dd>{}</dd>\n",
+        hex32(&s.genesis_hash)
+    ));
+    h.push_str(&format!(
+        "<dt>issued</dt><dd>{} ({} stardust)</dd>\n",
+        veltris::types::format_vltr(s.economic_tip.cumulative_issuance),
+        s.economic_tip.cumulative_issuance
+    ));
+    h.push_str(&format!(
+        "<dt>chain work</dt><dd>{}</dd>\n",
+        s.header_tip.total_work.to_hex()
+    ));
+    h.push_str(&format!(
+        "<dt>utxo commitment</dt><dd>{}</dd>\n",
+        hex32(&s.economic_tip.utxo_commitment)
+    ));
+    h.push_str(&format!("<dt>bodies stored</dt><dd>{bodies}</dd>\n"));
+    h.push_str("</dl>\n");
+
+    h.push_str(&format!("<h2>{} most recent blocks</h2>\n", rows.len()));
+    h.push_str("<div class=\"wrap\">\n");
+    h.push_str("<table>\n<tr><th>height</th><th>time (UTC)</th><th>nbits</th><th>hash</th></tr>\n");
+    for (height, hash, ts, nbits) in rows {
+        h.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{:08x}</td><td class=\"h\">{}</td></tr>\n",
+            height,
+            veltris::logging::format_utc(*ts),
+            nbits,
+            hash
+        ));
+    }
+    h.push_str("</table>\n</div>\n");
+
+    h.push_str(
+        "<footer>Test coins on a test network have no value and are not an investment. \
+         This page carries no wallet, address, peer or connection information, by \
+         design. The machine-readable form of the same snapshot is chain.json beside \
+         this file.</footer>\n",
+    );
+    h.push_str("</main>\n</body>\n</html>\n");
+    h
+}
+
+/// Escape the five characters that matter in HTML text and attributes.
+fn escape_html(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&#39;"),
+            _ => o.push(c),
+        }
+    }
+    o
 }
 
 /// `wallet verify-backup --file <path>`: is this backup the wallet you think

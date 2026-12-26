@@ -199,7 +199,13 @@ fn now_stamp() -> String {
 
 /// Format Unix seconds as `YYYY-MM-DDTHH:MM:SSZ` (UTC). Pure, so it is unit
 /// testable and shared by every log-file line.
-fn format_utc(secs: u64) -> String {
+///
+/// Public so the binaries can use it instead of writing the calendar
+/// arithmetic again. `explorer.rs` already contains a second copy of the same
+/// Hinnant algorithm with a different output format; a third would have been
+/// the one that disagreed. The tests below cover the epoch, a known date, a
+/// time of day and a leap day.
+pub fn format_utc(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let tod = secs % 86_400;
     let (h, mi, s) = (tod / 3600, (tod % 3600) / 60, tod % 60);
