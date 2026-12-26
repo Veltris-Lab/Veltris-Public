@@ -1,0 +1,113 @@
+name: consensus lockdown guard
+
+# M-21 HAS TWO HALVES AND ONLY ONE OF THEM EXISTED.
+#
+# "`tests/consensus_lockdown.rs` passes in CI, and CI **fails the build** on any
+# change to it without a governance reference." The first half has been true for
+# a long time -- the binary ran and its eight tests passed on hosted Linux and
+# Windows on 2026-12-25. The second half was not implemented anywhere: before
+# this file, no workflow in this repository mentioned `consensus_lockdown`,
+# `governance` or `consensus` at all. The criterion was credited on the half
+# that was easy to see.
+#
+# What this does: if the lockdown suite changed, at least one commit in the
+# range must cite the governance decision that authorised it -- a `G-nn`
+# reference or a `Governance:` line. It does not judge the change. It makes it
+# impossible to alter a frozen consensus assertion silently, which is the whole
+# point of freezing one.
+#
+# A GUARD THAT CANNOT MEASURE MUST NOT PASS. If the base commit cannot be
+# established, this fails rather than waving the push through: "I could not
+# check" and "there was nothing to check" are not the same answer, and a guard
+# that confuses them is worse than none.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  guard:
+    name: a frozen consensus assertion cannot change quietly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The guard compares two commits, so it needs more than one.
+          fetch-depth: 0
+
+      # THE CONTROL, FIRST. The guard watches one path by name. If that file is
+      # renamed or moved, every check below goes on passing while watching
+      # nothing -- the same shape of false green as a test filter that matches
+      # no tests. So the path's existence is asserted before it is relied on.
+      - name: the file this guard watches must exist
+        run: |
+          set -eu
+          if [ ! -f tests/consensus_lockdown.rs ]; then
+            echo "CONTROL FAILED: tests/consensus_lockdown.rs is not in this tree."
+            echo "Either the consensus lockdown suite moved, in which case this"
+            echo "guard has been watching a path that no longer exists, or it was"
+            echo "deleted, which is the exact thing M-21 is meant to prevent."
+            exit 1
+          fi
+          echo "OK: tests/consensus_lockdown.rs is present."
+
+      - name: a change to it must cite its governance decision
+        run: |
+          set -eu
+          WATCHED=tests/consensus_lockdown.rs
+
+          # The base: the commit this push or pull request is measured against.
+          BASE=""
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BEFORE="${{ github.event.before }}"
+            ZERO=0000000000000000000000000000000000000000
+            if [ -n "$BEFORE" ] && [ "$BEFORE" != "$ZERO" ] \
+               && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              BASE="$BEFORE"
+            else
+              # A new branch, or a force push: measure against the default
+              # branch instead of assuming nothing changed.
+              git fetch --no-tags --quiet origin main || true
+              BASE=$(git merge-base origin/main HEAD 2>/dev/null || true)
+            fi
+          fi
+
+          if [ -z "$BASE" ]; then
+            echo "FAIL: no base commit could be established, so whether $WATCHED"
+            echo "changed is UNKNOWN. This guard does not pass on 'unknown'."
+            exit 1
+          fi
+          echo "base: $BASE"
+          echo "head: ${{ github.sha }}"
+
+          if ! git diff --name-only "$BASE" HEAD | grep -qx "$WATCHED"; then
+            echo "OK: $WATCHED is unchanged in $BASE..HEAD."
+            exit 0
+          fi
+
+          echo "$WATCHED CHANGED. Looking for the governance reference."
+          git diff --stat "$BASE" HEAD -- "$WATCHED"
+          MSGS=$(git log --format='%B' "$BASE..HEAD")
+          if printf '%s' "$MSGS" | grep -Eq '(^|[^A-Za-z0-9])G-[0-9]+([^0-9]|$)|[Gg]overnance:'; then
+            echo "OK: a commit in this range cites its governance decision:"
+            printf '%s\n' "$MSGS" | grep -En '(^|[^A-Za-z0-9])G-[0-9]+([^0-9]|$)|[Gg]overnance:'
+            exit 0
+          fi
+
+          echo "FAIL: $WATCHED changed and no commit in $BASE..HEAD cites a"
+          echo "governance decision."
+          echo
+          echo "That file holds the frozen consensus assertions -- the emission"
+          echo "schedule's terminal total, the frozen timestamp constants, the"
+          echo "minimum target. Changing one changes what Veltris considers a"
+          echo "valid chain, and after genesis that is a flag-day hard fork."
+          echo
+          echo "If the change is authorised, name the decision in the commit"
+          echo "message: a 'G-nn' reference from docs/Protocol-Governance.md, or"
+          echo "a 'Governance: ...' line saying which decision permits it."
+          echo "If it is not authorised, it is not a change this repository can"
+          echo "take."
+          exit 1

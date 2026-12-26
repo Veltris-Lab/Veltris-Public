@@ -138,17 +138,57 @@ fn encrypted(tag: &str) -> (PathBuf, String) {
     (dir, address)
 }
 
-/// Start a mining node on `dir`, its passphrase on stdin.
+/// Where a started node's own output is kept, beside the data directory so it
+/// is not an entry inside it.
+///
+/// `Stdio::null()` THREW AWAY THE ONE THING WORTH HAVING. When a started node
+/// did not answer, the fixture reported only that nothing answered, and the
+/// node's own explanation -- the reason it refused, or where it stopped -- had
+/// been discarded at spawn. The 2026-12-25 and 2026-12-26 runs both ended in a
+/// guess for exactly that reason.
+#[cfg(unix)]
+fn node_log(dir: &Path, which: &str) -> PathBuf {
+    dir.parent()
+        .unwrap_or(dir)
+        .join(format!("node.{which}.log"))
+}
+
+/// What a started node said, for a failure message.
+#[cfg(unix)]
+fn node_said(dir: &Path) -> String {
+    let mut s = String::new();
+    for which in ["out", "err"] {
+        let p = node_log(dir, which);
+        let body = std::fs::read_to_string(&p).unwrap_or_default();
+        s.push_str(&format!(
+            "\n--- node.{which}.log ({}) ---\n{}",
+            p.display(),
+            if body.trim().is_empty() {
+                "(empty)".to_string()
+            } else {
+                body
+            }
+        ));
+    }
+    s
+}
+
+/// Start a mining node on `dir`, its passphrase on stdin, keeping its output.
+#[cfg(unix)]
 fn start_mining(dir: &Path) -> Child {
+    let out = std::fs::File::create(node_log(dir, "out")).expect("node.out.log");
+    let err = std::fs::File::create(node_log(dir, "err")).expect("node.err.log");
     let mut child = Command::new(NODE)
         .args(["start", "--dir", d(dir), "--mine", "--passphrase-fd", "0"])
         .env_remove("CREDENTIALS_DIRECTORY")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err))
         .spawn()
         .expect("start veltris-node");
-    child.stdin.take().unwrap().write_all(&secret()).unwrap();
+    // A node that refuses before reading stdin closes the pipe; that is its
+    // answer, and `node_said` will carry it. Writing must not panic over it.
+    let _ = child.stdin.take().unwrap().write_all(&secret());
     child
 }
 
@@ -176,19 +216,29 @@ fn create_chain(dir: &Path) {
         .args(["start", "--dir", d(dir), "--passphrase-fd", "0"])
         .env_remove("CREDENTIALS_DIRECTORY")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::from(
+            std::fs::File::create(node_log(dir, "init.out")).expect("log"),
+        ))
+        .stderr(Stdio::from(
+            std::fs::File::create(node_log(dir, "init.err")).expect("log"),
+        ))
         .spawn()
         .expect("start veltris-node");
     let _ = child.stdin.take().unwrap().write_all(&secret());
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
-        if run(&["status", "--dir", d(dir)], None).status.success() {
+        let o = run(&["status", "--dir", d(dir)], None);
+        if o.status.success() {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "the node never answered `status`, so the chain stores were never created"
+            "the node never answered `status`, so the chain stores were never \
+             created.\n--- the last `status` said ---\n{}\n\
+             --- node.init.out.log ---\n{}\n--- node.init.err.log ---\n{}",
+            text(&o),
+            std::fs::read_to_string(node_log(dir, "init.out")).unwrap_or_default(),
+            std::fs::read_to_string(node_log(dir, "init.err")).unwrap_or_default(),
         );
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -235,7 +285,11 @@ fn status_and_address_are_answered_by_the_running_node_without_a_passphrase() {
         }
         assert!(
             Instant::now() < deadline,
-            "no answer from the running node: {t}"
+            "no answer from the running node.\n\
+             --- the last `status` said ---\n{t}{}\n\
+             --- node process still alive: {:?} ---",
+            node_said(&dir),
+            node.try_wait()
         );
         std::thread::sleep(Duration::from_millis(300));
     };
