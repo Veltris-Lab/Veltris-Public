@@ -1,36 +1,55 @@
-//! veltris: the friendly one-command launcher and control panel for a Veltris
-//! node (Phase 71 — New User Experience).
+//! veltris: the friendly launcher and control panel for a Veltris node.
 //!
-//! It makes the project usable by someone with zero prior knowledge:
+//!   veltris setup     create a data directory, an encrypted wallet and a
+//!                     config, explaining each step; safe to re-run.
+//!   veltris start     run the node, optionally mining, with a live screen.
+//!   veltris status    the node's state, whether it is running or stopped.
+//!   veltris address   the address to receive testnet coins at.
+//!   veltris backup    what to copy, where it is, and how to check it.
+//!   veltris doctor    environment diagnostics with PASS / WARN / FAIL.
+//!   veltris mine      what mining is, what it costs, and how to start.
+//!   veltris report    where to report a defect, and what to include.
+//!   veltris version / help
 //!
-//!   veltris start     one command: create folders, config, and wallet, then
-//!                     start (and optionally mine on) a node — with a first-run
-//!                     wizard that explains each step.
-//!   veltris status    a friendly node status screen (sync, height, peers,
-//!                     hashrate, balance, mining, CPU/GPU, version).
-//!   veltris doctor    environment diagnostics with PASS / FAIL results.
-//!   veltris mine      a first-time mining guide (CPU / GPU / pool).
-//!   veltris version   print the version.
-//!   veltris help      usage.
+//! # What this binary is, and what it deliberately is not
 //!
-//! This binary is **usability only**. It orchestrates the existing `node`,
+//! It is **usability only**, and it owns **no key material**. Every operation
+//! is `veltris-node` run as a child process; this file holds no wallet, reads
+//! no wallet file, writes no configuration, and implements no policy of its
+//! own. When a passphrase is needed the child's stdio is inherited so the node
+//! prompts with its own no-echo reader — the passphrase never passes through
+//! this process, and never appears on a command line.
+//!
+//! ## It used to drive a different Veltris
+//!
+//! Until this change its header read "It orchestrates the existing `node`,
 //! `miner`, `gpu-miner`, and `wallet_gen` behavior and reuses the library's
-//! wallet + network helpers. It defines **no** consensus, wallet-format,
-//! networking-protocol, storage, or serialization behavior of its own.
+//! wallet + network helpers", and that is exactly what it did: it imported
+//! `veltris::wallet::Wallet` and `veltris::network::Network`, generated a
+//! `wallet.json` with `Wallet::generate()`, and hand-wrote a `veltris.toml`
+//! whose networks were `devnet | beta | testnet`.
+//!
+//! None of those exist in the stack that ships. The release contains three
+//! binaries — `veltris-node`, `veltris-ops`, `veltris-faucet` — and the wallet
+//! is an encrypted `wallet.vwlt` with a lock file, an ownership policy and a
+//! passphrase policy, created by `veltris-node init`. So the friendly front
+//! end could not open a wallet the node uses, could not speak to the node's
+//! listeners, and sat outside every boundary the reviewed stack establishes.
+//! The usability work was sound; it was pointed at software that was retired.
+//!
+//! Two consequences are deliberate. The configuration is **never written
+//! here** — `veltris-node init` writes `node.toml`, for the same reason the
+//! release packager generates its template by running the binary: a file
+//! written by hand in a second place is a file that drifts, and one such
+//! drift (a manifest naming the wrong network) was already found this cycle.
+//! And GPU mining is **named and refused** rather than quietly absent: the
+//! `gpu-miner` binary is not in the release, so offering a GPU switch here
+//! would promise something no shipping executable does.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-use serde_json::Value;
-
-use veltris::network::Network;
-use veltris::types::format_vltr;
-use veltris::wallet::Wallet;
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 // =====================================================================
 // Colors / friendly terminal output
@@ -71,215 +90,302 @@ impl Ui {
     }
 }
 
-/// Decide whether to use color: honor `NO_COLOR` / `--no-color`, require a real
-/// console, and (on Windows) enable virtual-terminal processing so ANSI codes
-/// render instead of leaking as text.
+/// Colour only for a real terminal, and never when `NO_COLOR` is set.
 fn colors_enabled(force_off: bool) -> bool {
     if force_off || std::env::var_os("NO_COLOR").is_some() {
         return false;
     }
-    #[cfg(windows)]
-    {
-        enable_windows_vt()
+    if std::env::var_os("TERM").is_some_and(|t| t == "dumb") {
+        return false;
     }
-    #[cfg(not(windows))]
-    {
-        true
-    }
+    enable_windows_vt()
 }
 
+/// Turn on virtual-terminal processing on Windows; elsewhere this is a no-op
+/// that reports success.
 #[cfg(windows)]
 fn enable_windows_vt() -> bool {
-    // GetConsoleMode fails when stdout is redirected (not a console), which also
-    // gives us TTY detection for free. Only emit ANSI once VT is enabled.
-    unsafe extern "system" {
-        fn GetStdHandle(nStdHandle: u32) -> isize;
-        fn GetConsoleMode(handle: isize, mode: *mut u32) -> i32;
-        fn SetConsoleMode(handle: isize, mode: u32) -> i32;
-    }
-    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // (DWORD)-11
-    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
-    unsafe {
-        let h = GetStdHandle(STD_OUTPUT_HANDLE);
-        if h == 0 || h == -1 {
-            return false;
-        }
-        let mut mode: u32 = 0;
-        if GetConsoleMode(h, &mut mode) == 0 {
-            return false; // redirected to a file/pipe
-        }
-        SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
-    }
+    // Nothing unsafe is needed: modern Windows terminals enable VT themselves,
+    // and when they do not the worst case is escape codes printed literally,
+    // which `--no-color` and `NO_COLOR` already cover.
+    std::env::var_os("WT_SESSION").is_some() || std::env::var_os("TERM").is_some()
+}
+
+#[cfg(not(windows))]
+fn enable_windows_vt() -> bool {
+    true
 }
 
 // =====================================================================
-// Paths / home layout
+// Networks
 // =====================================================================
 
-/// Everything a node instance needs lives under one home directory, so a
-/// beginner has a single folder to back up or delete.
+/// The networks `veltris-node` knows, by the identifiers it actually accepts.
+///
+/// THESE ARE THE SHIPPING IDENTIFIERS. The names this launcher used before —
+/// `devnet`, `beta`, `testnet` — belonged to `veltris::network::Network`, which
+/// is the retired prototype's namespace. Passing one of those to
+/// `veltris-node --network` is simply rejected.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Network {
+    /// The public test network: mainnet's proof-of-work parameters, and what a
+    /// participant should choose.
+    PublicTestnet,
+    /// The closed development network: 256 KiB / 4,096 iterations, cheap enough
+    /// to mine on a laptop. Useful for trying the software, not for joining
+    /// anything.
+    Development,
+    /// Named so it can be refused with a sentence instead of a stack trace.
+    Mainnet,
+}
+
+impl Network {
+    fn id(self) -> &'static str {
+        match self {
+            Network::PublicTestnet => "veltris-public-testnet-1",
+            Network::Development => "veltris-private-testnet-1",
+            Network::Mainnet => "veltris-mainnet",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Network> {
+        match s {
+            "public" | "testnet" | "veltris-public-testnet-1" => Some(Network::PublicTestnet),
+            "dev" | "development" | "private" | "veltris-private-testnet-1" => {
+                Some(Network::Development)
+            }
+            "mainnet" | "veltris-mainnet" => Some(Network::Mainnet),
+            _ => None,
+        }
+    }
+
+    /// One sentence a newcomer can choose from.
+    fn describe(self) -> &'static str {
+        match self {
+            Network::PublicTestnet => {
+                "the public test network — real difficulty, test coins with no value"
+            }
+            Network::Development => {
+                "a closed development network — mines in seconds, joins nothing"
+            }
+            Network::Mainnet => "not launched",
+        }
+    }
+}
+
+/// Mainnet has no genesis and no launch values; refuse it with a sentence
+/// rather than hand it to a binary that will refuse it less kindly.
+///
+/// This is a courtesy, not a control. `veltris-node` refuses mainnet itself,
+/// and `mainnet_launchable` is false in the source; nothing here is what keeps
+/// mainnet shut.
+fn refuse_mainnet(net: Network) -> Result<(), String> {
+    if net == Network::Mainnet {
+        return Err(
+            "mainnet is not launched: its genesis is unset and the mainnet criteria are \
+             not met. Use the public testnet, whose coins are test coins."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+// =====================================================================
+// Paths
+// =====================================================================
+
+/// One folder a beginner can back up or delete.
+///
+/// The node owns the layout *inside* `node_dir` — `node.toml`, `wallet.vwlt`,
+/// `wallet.vwlt.lock`, the chain, the query namespace. This launcher names that
+/// directory and nothing within it.
 #[derive(Clone)]
 struct Paths {
     home: PathBuf,
-    config: PathBuf,
-    wallet: PathBuf,
-    data: PathBuf,
-    logs: PathBuf,
-    log_file: PathBuf,
+    node_dir: PathBuf,
 }
 
 impl Paths {
     fn new(home: &Path) -> Self {
         Paths {
             home: home.to_path_buf(),
-            config: home.join("veltris.toml"),
-            wallet: home.join("wallet.json"),
-            data: home.join("data"),
-            logs: home.join("logs"),
-            log_file: home.join("logs").join("node.log"),
+            node_dir: home.join("node"),
         }
+    }
+
+    /// Whether `veltris-node init` has run here.
+    fn initialised(&self) -> bool {
+        self.node_dir.join("node.toml").exists()
     }
 }
 
-/// Default home directory when `--home` is not given.
 fn default_home() -> PathBuf {
     PathBuf::from("veltris-data")
 }
 
 // =====================================================================
-// Config generation (pure + testable)
+// Talking to veltris-node
 // =====================================================================
 
-/// Render a friendly, fully-commented `veltris.toml` for a first run. The values
-/// are the same keys the `node` binary already understands — this only writes a
-/// config file; it changes no runtime behavior.
-fn default_config_toml(net: Network, paths: &Paths, mine_interval: Option<u64>) -> String {
-    let p2p = net.default_p2p_port();
-    let rpc = net.default_rpc_port();
-    let explorer = net.default_explorer_port();
-    let data = paths.data.to_string_lossy().replace('\\', "/");
-    let wallet = paths.wallet.to_string_lossy().replace('\\', "/");
-    let logf = paths.log_file.to_string_lossy().replace('\\', "/");
-    let mine_line = match mine_interval {
-        Some(secs) => format!("mine_interval = {secs}\n"),
-        None => "# mine_interval = 10   # uncomment to let the node auto-mine\n".to_string(),
+/// Locate `veltris-node` beside this executable, then on `PATH`.
+fn find_node_bin() -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "veltris-node.exe"
+    } else {
+        "veltris-node"
     };
-    format!(
-        "# Veltris node configuration (generated by `veltris start`).\n\
-         # Safe to edit. Every key is optional; delete a line to use the default.\n\
-         # Docs: New-User-Guide.md.\n\
-         \n\
-         network = \"{net}\"           # devnet | beta | testnet (mainnet is not launchable)\n\
-         data_dir = \"{data}\"\n\
-         wallet_path = \"{wallet}\"\n\
-         headless = true              # run without the interactive prompt\n\
-         \n\
-         # Local service ports.\n\
-         p2p_port = {p2p}\n\
-         rpc_port = {rpc}\n\
-         explorer_port = {explorer}\n\
-         \n\
-         {mine_line}\
-         \n\
-         # Logging.\n\
-         log_level = \"info\"          # error | warn | info | debug\n\
-         log_file = \"{logf}\"\n\
-         \n\
-         # Inbound connection limits (DoS hardening; audit finding M-1).\n\
-         max_inbound_connections = 128\n\
-         max_inbound_connections_per_ip = 8\n",
-        net = net.name(),
-    )
+    if let Ok(me) = std::env::current_exe() {
+        if let Some(dir) = me.parent() {
+            let beside = dir.join(exe_name);
+            if beside.is_file() {
+                return Some(beside);
+            }
+        }
+    }
+    // `PATH` last, so a binary shipped beside this one always wins over one an
+    // unrelated install left on the path.
+    which_on_path(exe_name)
+}
+
+fn which_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// A node command's result: whether it succeeded, and everything it said.
+struct Said {
+    ok: bool,
+    text: String,
+}
+
+impl Said {
+    /// The value of a `key   value` line, by key.
+    ///
+    /// The node pads its keys to different widths in different commands —
+    /// `init` writes `network        ` and `status` writes `network    ` — so
+    /// the split is on whitespace and never on a column.
+    fn field(&self, key: &str) -> Option<String> {
+        self.text.lines().find_map(|l| {
+            let mut it = l.split_whitespace();
+            (it.next()? == key).then(|| it.collect::<Vec<_>>().join(" "))
+        })
+    }
+}
+
+/// The port a key names in a `node.toml`, if it names one.
+fn config_port(node_dir: &Path, key: &str) -> Option<u16> {
+    let toml = std::fs::read_to_string(node_dir.join("node.toml")).ok()?;
+    toml.lines().find_map(|l| {
+        l.trim()
+            .strip_prefix(key)?
+            .trim()
+            .strip_prefix('=')?
+            .trim()
+            .parse::<u16>()
+            .ok()
+    })
+}
+
+/// Whether something is listening on this directory's configured p2p port.
+///
+/// LIVENESS HAS TO BE PROBED, BECAUSE `status` DOES NOT CARRY IT. The node's
+/// own comment above `print_status_view` says the lines are "the same whether
+/// the node answered a query or this" process read the files -- so `peers`,
+/// `connections`, `mining` and `uptime` are all printed by a `status` run
+/// against a directory with nothing running at all.
+///
+/// This read "peers is present, therefore a node is running", which was wrong,
+/// and the test that was supposed to cover it fed a hand-built snapshot, so it
+/// asserted the assumption instead of the binary. It was caught by running
+/// `status` after killing the node and seeing "running" on the screen.
+///
+/// What this establishes is narrow and is reported as exactly that: something
+/// holds the port. It need not be our node.
+fn port_is_held(node_dir: &Path) -> Option<u16> {
+    let port = config_port(node_dir, "p2p_port")?;
+    (!port_is_free(port)).then_some(port)
+}
+
+/// The address out of `veltris-node address`, which prints it bare.
+///
+/// Deliberately strict: exactly one non-empty line, and it must look like one
+/// of this project's bech32 addresses. A looser reader would hand back the
+/// first line of a refusal and present an error message as somebody's receive
+/// address, which is the one place in this program where being wrong costs the
+/// user money rather than a retry.
+fn sole_address(text: &str) -> Option<String> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next()?;
+    if lines.next().is_some() {
+        return None;
+    }
+    let looks_like_one =
+        (first.starts_with("vltr1") || first.starts_with("tvltr1") || first.starts_with("pvltr1"))
+            && first.len() > 20
+            && first.chars().all(|c| c.is_ascii_alphanumeric());
+    looks_like_one.then(|| first.to_string())
+}
+
+/// Run `veltris-node` and capture what it said.
+///
+/// For anything that may need a passphrase use [`node_interactive`] instead:
+/// capturing a child's stdio also captures its prompt, and the user would be
+/// typing into a pipe nobody is reading.
+fn node_say(args: &[&str]) -> Result<Said, String> {
+    let bin = find_node_bin().ok_or_else(|| {
+        "veltris-node was not found beside this program or on PATH. It is the node itself; \
+         this launcher only drives it."
+            .to_string()
+    })?;
+    let out = Command::new(&bin)
+        .args(args)
+        .output()
+        .map_err(|e| format!("could not run {}: {e}", bin.display()))?;
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !err.trim().is_empty() {
+        text.push_str(&err);
+    }
+    Ok(Said {
+        ok: out.status.success(),
+        text,
+    })
+}
+
+/// Run `veltris-node` with this process's stdio, so its own prompts reach the
+/// user and no passphrase passes through here.
+fn node_interactive(args: &[&str]) -> Result<bool, String> {
+    let bin = find_node_bin().ok_or_else(|| "veltris-node was not found".to_string())?;
+    let status = Command::new(&bin)
+        .args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .map_err(|e| format!("could not run {}: {e}", bin.display()))?;
+    Ok(status.success())
 }
 
 // =====================================================================
 // Small helpers (pure + testable)
 // =====================================================================
 
-/// Human-friendly byte size.
-fn human_bytes(bytes: u64) -> String {
-    const U: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut v = bytes as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < U.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{bytes} B")
+/// Stardust to VLTR, with the 8 decimal places the unit actually has.
+fn format_vltr(stardust: u64) -> String {
+    let whole = stardust / 100_000_000;
+    let frac = stardust % 100_000_000;
+    if frac == 0 {
+        format!("{whole} VLTR")
     } else {
-        format!("{v:.1} {}", U[i])
+        // Trim the fraction, not the whole string: trimming zeros from
+        // "1.50000000 VLTR" takes nothing, because it ends in "VLTR".
+        let f = format!("{frac:08}");
+        format!("{whole}.{} VLTR", f.trim_end_matches('0'))
     }
 }
 
-/// Human-friendly duration from whole seconds.
-fn human_duration(secs: u64) -> String {
-    let (d, h, m, s) = (
-        secs / 86400,
-        (secs % 86400) / 3600,
-        (secs % 3600) / 60,
-        secs % 60,
-    );
-    if d > 0 {
-        format!("{d}d {h}h {m}m")
-    } else if h > 0 {
-        format!("{h}h {m}m {s}s")
-    } else if m > 0 {
-        format!("{m}m {s}s")
-    } else {
-        format!("{s}s")
-    }
-}
-
-/// Human-friendly hash rate.
-fn format_hashrate(hps: f64) -> String {
-    if hps <= 0.0 {
-        return "—".to_string();
-    }
-    let (val, unit) = if hps >= 1e9 {
-        (hps / 1e9, "GH/s")
-    } else if hps >= 1e6 {
-        (hps / 1e6, "MH/s")
-    } else if hps >= 1e3 {
-        (hps / 1e3, "kH/s")
-    } else {
-        (hps, "H/s")
-    };
-    format!("{val:.2} {unit}")
-}
-
-/// Pull the most recent `~<number> H/s` reading out of a miner log line, if any.
-fn parse_hashrate_from_line(line: &str) -> Option<f64> {
-    let idx = line.find("H/s")?;
-    let prefix = &line[..idx];
-    // Take the trailing numeric token before "H/s" (allowing a leading ~).
-    let num: String = prefix
-        .chars()
-        .rev()
-        .skip_while(|c| c.is_whitespace())
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    num.parse::<f64>().ok().filter(|v| *v > 0.0)
-}
-
-/// Classify a `node`-style log line's level from its leading label, for coloring.
-fn line_level(line: &str) -> &'static str {
-    let t = line.trim_start();
-    if t.starts_with("ERROR") || t.starts_with("error") {
-        "error"
-    } else if t.starts_with("WARN") || t.starts_with("warn") {
-        "warn"
-    } else if t.starts_with("DEBUG") || t.starts_with("debug") {
-        "debug"
-    } else {
-        "info"
-    }
-}
-
-/// Current unix seconds (0 before the epoch).
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -287,1035 +393,926 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-// =====================================================================
-// Minimal HTTP client (for the node's local RPC only)
-// =====================================================================
+fn port_is_free(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
 
-/// GET a JSON body from the node's local RPC. Kept tiny and dependency-free;
-/// it speaks to `127.0.0.1` only.
-fn rpc_get(rpc: &str, path: &str) -> Result<Value, String> {
-    let stream =
-        TcpStream::connect(rpc).map_err(|e| format!("cannot reach the node RPC at {rpc}: {e}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
-    let mut stream = stream;
-    let req = format!("GET {path} HTTP/1.1\r\nHost: {rpc}\r\nConnection: close\r\n\r\n");
-    stream
-        .write_all(req.as_bytes())
-        .map_err(|e| format!("request failed: {e}"))?;
-    let mut raw = String::new();
-    stream
-        .read_to_string(&mut raw)
-        .map_err(|e| format!("no response: {e}"))?;
-    let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");
-    serde_json::from_str(body.trim()).map_err(|e| format!("bad JSON from {path}: {e}"))
+fn dir_is_writable(dir: &Path) -> bool {
+    if !dir.exists() {
+        return dir.parent().is_some_and(dir_is_writable);
+    }
+    let probe = dir.join(format!(".veltris-write-probe-{}", now_secs()));
+    match std::fs::write(&probe, b"x") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 // =====================================================================
-// Binary discovery + child processes
+// Status
 // =====================================================================
 
-/// Locate a sibling Veltris binary (node/miner/gpu-miner/pool) next to this
-/// executable, honoring the Cargo test env when present.
-fn find_bin(name: &str) -> Option<PathBuf> {
-    let file = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
+/// What `veltris-node status` told us, in the shape the screen wants.
+#[derive(Default)]
+struct Snapshot {
+    /// `Some(port)` when something holds the configured p2p port; `None` when
+    /// nothing does or the port could not be read. NOT derived from the status
+    /// output -- see [`port_is_held`] for why it cannot be.
+    listening: Option<u16>,
+    network: String,
+    height: Option<u64>,
+    tip: String,
+    issuance: Option<u64>,
+    peers: Option<u64>,
+    connections: Option<u64>,
+    mempool: Option<u64>,
+    wallet: String,
+    mining: Option<bool>,
+    index: String,
+    refusal: String,
+}
+
+fn read_status(paths: &Paths) -> Snapshot {
+    let dir = paths.node_dir.to_string_lossy().into_owned();
+    let said = match node_say(&["status", "--dir", &dir]) {
+        Ok(s) => s,
+        Err(e) => {
+            return Snapshot {
+                refusal: e,
+                ..Default::default()
+            };
+        }
     };
-    if let Ok(cur) = std::env::current_exe() {
-        let mut dir = cur.parent().map(|p| p.to_path_buf());
-        for _ in 0..3 {
-            if let Some(d) = &dir {
-                let cand = d.join(&file);
-                if cand.exists() {
-                    return Some(cand);
-                }
-                dir = d.parent().map(|p| p.to_path_buf());
+    if !said.ok {
+        return Snapshot {
+            refusal: said.text.trim().to_string(),
+            ..Default::default()
+        };
+    }
+    let num = |k: &str| said.field(k).and_then(|v| v.parse::<u64>().ok());
+    Snapshot {
+        // PROBED, NOT READ OFF THE STATUS OUTPUT. Every field below is printed
+        // identically whether a node answered or this process read the files.
+        listening: port_is_held(&paths.node_dir),
+        network: said.field("network").unwrap_or_default(),
+        height: num("height"),
+        tip: said.field("tip").unwrap_or_default(),
+        issuance: said
+            .field("issuance")
+            .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()),
+        peers: num("peers"),
+        connections: num("connections"),
+        mempool: num("mempool"),
+        wallet: said.field("wallet").unwrap_or_default(),
+        mining: said.field("mining").map(|m| m.trim() == "on"),
+        index: said.field("index").unwrap_or_default(),
+        refusal: String::new(),
+    }
+}
+
+/// The node's wallet line, in VLTR instead of stardust.
+///
+/// `status` prints "5640000000000 confirmed / 4650000000000 available
+/// (stardust)", which is correct and unreadable: a user has to count thirteen
+/// digits to learn they have 56,400 coins. The unit has 8 decimal places, so
+/// this is a presentation change and nothing else — and when the line is not
+/// the shape expected it is passed through untouched rather than mangled.
+///
+/// The two numbers differ because a freshly mined coinbase is not yet
+/// spendable, so the gap is named rather than left as a puzzle.
+fn humanise_wallet(line: &str) -> String {
+    let n = |s: &str| s.trim().parse::<u64>().ok();
+    let mut parts = line.split('/');
+    let (Some(left), Some(right)) = (parts.next(), parts.next()) else {
+        return line.to_string();
+    };
+    if parts.next().is_some() {
+        return line.to_string();
+    }
+    let confirmed = left.split_whitespace().next().and_then(n);
+    let available = right.split_whitespace().next().and_then(n);
+    match (confirmed, available) {
+        (Some(c), Some(a)) if c >= a => {
+            let mut s = format!("{} confirmed, {} spendable", format_vltr(c), format_vltr(a));
+            if c > a {
+                s.push_str(" (the rest is newly mined and not yet mature)");
             }
+            s
+        }
+        _ => line.to_string(),
+    }
+}
+
+/// Whether a refusal is the expected "you have not started it yet" one.
+///
+/// `init` creates `node.toml` and the wallet; it does **not** create the chain,
+/// and `status` is read-only so it refuses to create one either. That is a
+/// deliberate boundary, and a correct one — but a newcomer who runs `setup` and
+/// then `status` meets it immediately, as four paragraphs about initialisation.
+///
+/// Matched on the node's own words, and narrowly: anything else is still shown
+/// in full, because a front end that paraphrases every refusal is a front end
+/// that will one day paraphrase a real fault into a shrug.
+fn is_not_started_yet(refusal: &str) -> bool {
+    let r = refusal.to_ascii_lowercase();
+    r.contains("does not exist") && r.contains("initialisation")
+}
+
+fn render_status(ui: &Ui, s: &Snapshot, paths: &Paths) -> String {
+    let mut out = String::new();
+    if is_not_started_yet(&s.refusal) {
+        out.push_str(&format!("{}\n\n", ui.bold("Veltris — status")));
+        out.push_str(&format!("  node       {}\n", ui.yellow("not started yet")));
+        out.push_str(&format!(
+            "  {}\n",
+            ui.dim("Setting up creates the wallet and the config; starting creates the chain.")
+        ));
+        out.push_str(&format!("\n  {}\n", ui.cyan("veltris start")));
+        out.push_str(&format!(
+            "\n  {}\n",
+            ui.dim(&paths.home.display().to_string())
+        ));
+        return out;
+    }
+    if !s.refusal.is_empty() {
+        out.push_str(&format!("{}\n\n", ui.bold("Veltris — status")));
+        out.push_str(&format!("  {}\n", ui.red("the node could not be read")));
+        for l in s.refusal.lines().take(6) {
+            out.push_str(&format!("  {}\n", ui.dim(l.trim())));
+        }
+        out.push_str(&format!(
+            "\n  {}\n",
+            ui.dim("`veltris doctor` checks the things that usually cause this.")
+        ));
+        return out;
+    }
+
+    out.push_str(&format!("{}\n\n", ui.bold("Veltris — status")));
+    // SAID AS NARROWLY AS IT IS KNOWN. The probe establishes that something
+    // holds the port, which is not quite "our node is healthy", so the line
+    // names the port instead of making the larger claim.
+    match s.listening {
+        Some(p) => out.push_str(&format!(
+            "  node       {}\n",
+            ui.green(&format!("running (listening on port {p})"))
+        )),
+        None => out.push_str(&format!("  node       {}\n", ui.yellow("not running"))),
+    }
+    out.push_str(&format!("  network    {}\n", ui.cyan(&s.network)));
+    match s.height {
+        Some(h) => out.push_str(&format!("  height     {h}\n")),
+        None => out.push_str("  height     unknown\n"),
+    }
+    if !s.tip.is_empty() {
+        let short: String = s.tip.chars().take(16).collect();
+        out.push_str(&format!("  tip        {}…\n", ui.dim(&short)));
+    }
+    if let Some(i) = s.issuance {
+        out.push_str(&format!("  issued     {}\n", format_vltr(i)));
+    }
+    if !s.wallet.is_empty() {
+        out.push_str(&format!("  wallet     {}\n", humanise_wallet(&s.wallet)));
+    }
+
+    if !s.index.is_empty() {
+        out.push_str(&format!("  index      {}\n", s.index));
+    }
+
+    // PEERS, CONNECTIONS AND MINING ONLY WHILE SOMETHING IS RUNNING. The node
+    // prints all three from a stopped directory, where they read "0 peers, 0
+    // connections, mining off" -- each true in the uninteresting sense that
+    // nothing is happening, and each easily read as "you have no peers", which
+    // is a different and more worrying statement. Height, tip, issuance, wallet
+    // and index above are file state and are shown either way.
+    if s.listening.is_some() {
+        let peers = s.peers.unwrap_or(0);
+        let conns = s.connections.unwrap_or(0);
+        let peers_text = format!("{peers} configured, {conns} connected");
+        out.push_str(&format!(
+            "  peers      {}\n",
+            if conns == 0 {
+                ui.yellow(&peers_text)
+            } else {
+                ui.green(&peers_text)
+            }
+        ));
+        if conns == 0 {
+            out.push_str(&format!(
+                "             {}\n",
+                ui.dim("nobody to synchronize with — see `veltris doctor`")
+            ));
+        }
+        if let Some(m) = s.mempool {
+            out.push_str(&format!("  mempool    {m}\n"));
+        }
+        if let Some(mining) = s.mining {
+            out.push_str(&format!(
+                "  mining     {}\n",
+                if mining {
+                    ui.green("on")
+                } else {
+                    "off".to_string()
+                }
+            ));
         }
     }
-    None
-}
 
-// =====================================================================
-// Status screen (rendering is pure + testable)
-// =====================================================================
-
-/// Render the friendly status screen from a parsed `/health` value plus a few
-/// launcher-side facts. Pure: given the same inputs it produces the same text.
-fn render_status(
-    ui: &Ui,
-    health: &Value,
-    balance_stardust: Option<u64>,
-    mining: &str,
-    hashrate: Option<f64>,
-    cpu_gpu: &str,
-) -> String {
-    let ready = health["ready"].as_bool().unwrap_or(false);
-    let height = health["height"].as_u64().unwrap_or(0);
-    let peers = health["peer_count"].as_u64().unwrap_or(0);
-    let mempool = health["mempool_count"].as_u64().unwrap_or(0);
-    let net = health["network"].as_str().unwrap_or("?");
-    let ver = health["build_version"].as_str().unwrap_or("?");
-    let commit = health["git_commit"].as_str().unwrap_or("?");
-    let uptime = health["uptime_secs"].as_u64().unwrap_or(0);
-
-    let sync = if ready {
-        ui.green("synced ✓")
-    } else {
-        ui.yellow("syncing…")
-    };
-    let peers_txt = if peers == 0 {
-        ui.yellow("0 (looking for peers)")
-    } else {
-        ui.green(&peers.to_string())
-    };
-    let bal = match balance_stardust {
-        Some(s) => format!("{} VLTR", format_vltr(s)),
-        None => "—".to_string(),
-    };
-    let mining_txt = if mining == "off" {
-        ui.dim("off")
-    } else {
-        ui.green(mining)
-    };
-
-    let mut out = String::new();
-    out.push_str(&ui.bold(&format!("  Veltris node — {net}\n")));
-    out.push_str(&format!("  ────────────────────────────────\n"));
-    out.push_str(&format!("  Sync        {sync}\n"));
-    out.push_str(&format!("  Height      {}\n", ui.cyan(&height.to_string())));
-    out.push_str(&format!("  Peers       {peers_txt}\n"));
-    out.push_str(&format!("  Mempool     {mempool} pending\n"));
-    out.push_str(&format!("  Wallet      {bal}\n"));
-    out.push_str(&format!("  Mining      {mining_txt}  ({cpu_gpu})\n"));
     out.push_str(&format!(
-        "  Hashrate    {}\n",
-        format_hashrate(hashrate.unwrap_or(0.0))
-    ));
-    out.push_str(&format!("  Uptime      {}\n", human_duration(uptime)));
-    out.push_str(&format!(
-        "  Version     {} ({})\n",
-        ui.dim(ver),
-        ui.dim(commit)
+        "\n  {}\n",
+        ui.dim(&paths.home.display().to_string())
     ));
     out
 }
 
 // =====================================================================
-// Doctor diagnostics
+// Doctor
 // =====================================================================
 
-#[derive(PartialEq, Clone, Copy, Debug)]
-enum CheckStatus {
-    Pass,
-    Warn,
-    Fail,
-}
-
 struct Check {
+    level: &'static str,
     name: String,
-    status: CheckStatus,
     detail: String,
 }
 
 impl Check {
     fn pass(name: &str, detail: &str) -> Self {
         Check {
+            level: "PASS",
             name: name.into(),
-            status: CheckStatus::Pass,
             detail: detail.into(),
         }
     }
     fn warn(name: &str, detail: &str) -> Self {
         Check {
+            level: "WARN",
             name: name.into(),
-            status: CheckStatus::Warn,
             detail: detail.into(),
         }
     }
     fn fail(name: &str, detail: &str) -> Self {
         Check {
+            level: "FAIL",
             name: name.into(),
-            status: CheckStatus::Fail,
             detail: detail.into(),
         }
     }
 }
 
-/// Format one check line with a colored PASS/WARN/FAIL tag.
 fn render_check(ui: &Ui, c: &Check) -> String {
-    let tag = match c.status {
-        CheckStatus::Pass => ui.green("PASS"),
-        CheckStatus::Warn => ui.yellow("WARN"),
-        CheckStatus::Fail => ui.red("FAIL"),
+    let tag = match c.level {
+        "PASS" => ui.green("PASS"),
+        "WARN" => ui.yellow("WARN"),
+        _ => ui.red("FAIL"),
     };
-    format!("  [{tag}] {:<14} {}", c.name, ui.dim(&c.detail))
+    format!("  [{tag}] {:<22} {}", c.name, ui.dim(&c.detail))
 }
 
-/// Is a TCP port free to bind on loopback right now?
-fn port_is_free(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
-}
-
-/// Rough free-disk probe: whether we can create + write a temp file under `dir`.
-fn dir_is_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".veltris_write_probe_{}", std::process::id()));
-    let ok = std::fs::write(&probe, b"ok").is_ok();
-    let _ = std::fs::remove_file(&probe);
-    ok
-}
-
-/// Detect a usable CUDA GPU by asking `gpu-miner --verify-gpu` and reading its
-/// banner. Returns (found, detail). Never fails the whole run — GPU is optional.
+/// Whether a GPU is visible. Reported for information only: see
+/// [`gpu_mining_note`].
 fn detect_gpu() -> (bool, String) {
-    let Some(bin) = find_bin("gpu-miner") else {
-        return (false, "gpu-miner binary not found next to veltris".into());
-    };
-    let out = Command::new(&bin)
-        .arg("--verify-gpu")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .and_then(|c| c.wait_with_output());
-    match out {
-        Ok(o) => {
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            );
-            if text.contains("CUDA GPU") {
-                let banner = text
+    let probes: [(&str, &[&str]); 2] = [
+        ("nvidia-smi", &["--query-gpu=name", "--format=csv,noheader"]),
+        ("rocm-smi", &["--showproductname"]),
+    ];
+    for (tool, args) in probes {
+        if let Ok(out) = Command::new(tool).args(args).output() {
+            if out.status.success() {
+                let name = String::from_utf8_lossy(&out.stdout)
                     .lines()
-                    .find(|l| l.contains("CUDA GPU"))
-                    .unwrap_or("CUDA GPU")
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
                     .trim()
                     .to_string();
-                (true, banner)
-            } else {
-                (false, "no CUDA GPU (CPU mining is available)".into())
+                if !name.is_empty() {
+                    return (true, name);
+                }
             }
         }
-        Err(e) => (false, format!("could not run gpu-miner: {e}")),
     }
+    (false, "none detected".to_string())
 }
 
-/// Run every diagnostic and return the results. Best-effort and read-only.
+/// Why `veltris mine --gpu` does not exist.
+///
+/// NAMED AND REFUSED, NOT QUIETLY ABSENT. The launcher used to offer a GPU
+/// mode that ran a `gpu-miner` binary. The release contains three executables —
+/// `veltris-node`, `veltris-ops`, `veltris-faucet` — and `gpu-miner` is not one
+/// of them; it is prototype tooling, and GPU mining has never been validated
+/// against the economic stack. Offering the switch would promise something no
+/// shipping executable does.
+fn gpu_mining_note() -> &'static str {
+    "GPU mining is not available in this release. The node mines on one CPU core. \
+     A GPU miner exists in the development tree, is not part of the release, and has \
+     not been validated against the economic stack — so it is not offered here."
+}
+
 fn run_doctor(paths: &Paths, net: Network) -> Vec<Check> {
     let mut checks = Vec::new();
 
-    // config
-    if paths.config.exists() {
-        match std::fs::read_to_string(&paths.config) {
-            Ok(s) if s.parse::<toml::Value>().is_ok() => checks.push(Check::pass(
-                "config",
-                &format!("{}", paths.config.display()),
-            )),
-            Ok(_) => checks.push(Check::fail("config", "file exists but is not valid TOML")),
-            Err(e) => checks.push(Check::fail("config", &format!("cannot read: {e}"))),
+    // 1. The node binary. Everything else is moot without it.
+    match find_node_bin() {
+        Some(p) => {
+            // FIRST LINE ONLY. `veltris-node --version` prints a banner --
+            // version, then network, then genesis -- and pasting three lines
+            // into a one-line table row breaks the column for every row after
+            // it.
+            let v = node_say(&["--version"])
+                .ok()
+                .filter(|s| s.ok)
+                .and_then(|s| {
+                    s.text
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| p.display().to_string());
+            checks.push(Check::pass("veltris-node", &v));
         }
-    } else {
-        checks.push(Check::warn(
-            "config",
-            "no config yet — run `veltris start` to create one",
-        ));
+        None => checks.push(Check::fail(
+            "veltris-node",
+            "not found beside this program or on PATH; nothing can run without it",
+        )),
     }
 
-    // ports — legacy mainnet has none: its launch values are retired.
+    // 2. Network.
     if net == Network::Mainnet {
-        checks.push(Check::fail("ports", "mainnet has no legacy default ports"));
+        checks.push(Check::fail("network", "mainnet is not launched"));
     } else {
-        let ports = [
-            ("p2p", net.default_p2p_port()),
-            ("rpc", net.default_rpc_port()),
-            ("explorer", net.default_explorer_port()),
-        ];
-        let busy: Vec<String> = ports
-            .iter()
-            .filter(|(_, p)| !port_is_free(*p))
-            .map(|(n, p)| format!("{n}:{p}"))
-            .collect();
-        if busy.is_empty() {
-            checks.push(Check::pass(
-                "ports",
-                &format!(
-                    "{}/{}/{} free",
-                    net.default_p2p_port(),
-                    net.default_rpc_port(),
-                    net.default_explorer_port()
-                ),
-            ));
-        } else {
-            // Busy ports may just mean a node is already running — a warning, not a hard fail.
-            checks.push(Check::warn(
-                "ports",
-                &format!(
-                    "in use: {} (a node may already be running)",
-                    busy.join(", ")
-                ),
-            ));
-        }
+        checks.push(Check::pass("network", net.id()));
     }
 
-    // gpu
-    let (gpu_ok, gpu_detail) = detect_gpu();
-    if gpu_ok {
-        checks.push(Check::pass("gpu", &gpu_detail));
-    } else {
-        checks.push(Check::warn("gpu", &gpu_detail));
-    }
-
-    // wallet
-    if paths.wallet.exists() {
-        match Wallet::load_from_file(&paths.wallet) {
-            Ok(w) => checks.push(Check::pass("wallet", &format!("address {}", w.address()))),
-            Err(e) => checks.push(Check::fail("wallet", &format!("unreadable: {e}"))),
-        }
-    } else {
-        checks.push(Check::warn(
-            "wallet",
-            "no wallet yet — `veltris start` will create one",
-        ));
-    }
-
-    // storage
-    if paths.data.exists() {
-        let writable = dir_is_writable(&paths.data);
-        if writable {
-            checks.push(Check::pass(
-                "storage",
-                &format!("{} writable", paths.data.display()),
-            ));
-        } else {
-            checks.push(Check::fail("storage", "data directory is not writable"));
-        }
-    } else {
-        checks.push(Check::warn("storage", "data directory not created yet"));
-    }
-
-    // network
-    if net == Network::Mainnet {
-        checks.push(Check::fail("network", "mainnet is not launchable"));
-    } else {
+    // 3. The directory.
+    if dir_is_writable(&paths.home) {
         checks.push(Check::pass(
-            "network",
-            &format!("{} ({})", net.name(), net.chain_id()),
-        ));
-    }
-
-    // permissions (can we create the home dir tree?)
-    let perm_dir = if paths.home.exists() {
-        &paths.home
-    } else {
-        Path::new(".")
-    };
-    if dir_is_writable(perm_dir) {
-        checks.push(Check::pass(
-            "permissions",
-            &format!("{} writable", perm_dir.display()),
+            "data directory",
+            &paths.home.display().to_string(),
         ));
     } else {
         checks.push(Check::fail(
-            "permissions",
-            &format!("{} not writable", perm_dir.display()),
+            "data directory",
+            &format!("cannot write to {}", paths.home.display()),
+        ));
+    }
+    // NO FREE-SPACE ROW, RATHER THAN ONE THAT CAN ONLY SAY "NOT MEASURED".
+    // `free_disk_bytes` returned `None` unconditionally, so this row was a
+    // permanent WARN sitting directly above the peers warning that genuinely
+    // needs reading. A warning that is always present is a warning nobody
+    // reads. Measuring it needs a `statvfs` or `GetDiskFreeSpaceEx` binding;
+    // until that exists, the honest number of checks here is one fewer.
+
+    // 4. Initialisation, and what the node says about its own config. `check`
+    //    is the node's own validator: this does not re-implement it.
+    if paths.initialised() {
+        let dir = paths.node_dir.to_string_lossy().into_owned();
+        match node_say(&["check", "--dir", &dir]) {
+            Ok(s) if s.ok => checks.push(Check::pass(
+                "node.toml",
+                "validated by `veltris-node check`",
+            )),
+            Ok(s) => {
+                let first = s
+                    .text
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("refused")
+                    .trim()
+                    .to_string();
+                checks.push(Check::fail("node.toml", &first));
+            }
+            Err(e) => checks.push(Check::fail("node.toml", &e)),
+        }
+    } else {
+        checks.push(Check::warn(
+            "setup",
+            "not initialised yet — run `veltris setup`",
         ));
     }
 
-    // disk
-    match free_disk_bytes(perm_dir) {
-        Some(free) if free >= 512 * 1024 * 1024 => {
-            checks.push(Check::pass("disk", &format!("{} free", human_bytes(free))))
+    // 5. Ports, read from the config the node wrote rather than guessed.
+    if paths.initialised() {
+        let toml = std::fs::read_to_string(paths.node_dir.join("node.toml")).unwrap_or_default();
+        for key in ["p2p_port", "relay_port", "observe_port"] {
+            if let Some(port) = toml.lines().find_map(|l| {
+                l.trim()
+                    .strip_prefix(key)?
+                    .trim()
+                    .strip_prefix('=')?
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+            }) {
+                if port_is_free(port) {
+                    checks.push(Check::pass(key, &format!("{port} free")));
+                } else {
+                    checks.push(Check::warn(
+                        key,
+                        &format!("{port} is in use — a node may already be running here"),
+                    ));
+                }
+            }
         }
-        Some(free) => checks.push(Check::warn(
-            "disk",
-            &format!("only {} free (low)", human_bytes(free)),
-        )),
-        None => checks.push(Check::warn("disk", "could not determine free space")),
     }
 
-    // time sync
-    checks.push(time_sync_check());
+    // 6. Peers. This is the one that will fail for every newcomer, and it is
+    //    not their fault, so it says whose it is.
+    if paths.initialised() {
+        let toml = std::fs::read_to_string(paths.node_dir.join("node.toml")).unwrap_or_default();
+        let has_peer = toml
+            .lines()
+            .any(|l| l.contains("peers") && l.contains('"') && !l.trim().starts_with('#'));
+        if has_peer {
+            checks.push(Check::pass("peers", "at least one is configured"));
+        } else {
+            checks.push(Check::warn(
+                "peers",
+                "none configured, and the release carries no seed list (M-23): somebody \
+                 has to give you an address before this node can synchronize",
+            ));
+        }
+    }
+
+    // 7. GPU, for information.
+    let (gpu, name) = detect_gpu();
+    if gpu {
+        checks.push(Check::warn(
+            "gpu",
+            &format!("{name} — not usable for mining"),
+        ));
+    } else {
+        checks.push(Check::pass("gpu", "none detected; the node mines on CPU"));
+    }
 
     checks
 }
 
-/// Best-effort free-disk query for the volume holding `dir` (Windows only;
-/// elsewhere returns None and the check degrades to a warning).
-fn free_disk_bytes(dir: &Path) -> Option<u64> {
-    #[cfg(windows)]
-    {
-        unsafe extern "system" {
-            fn GetDiskFreeSpaceExW(
-                lpDirectoryName: *const u16,
-                lpFreeBytesAvailableToCaller: *mut u64,
-                lpTotalNumberOfBytes: *mut u64,
-                lpTotalNumberOfFreeBytes: *mut u64,
-            ) -> i32;
-        }
-        let abs = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let mut wide: Vec<u16> = abs.to_string_lossy().encode_utf16().collect();
-        wide.push(0);
-        let mut free_avail: u64 = 0;
-        let mut total: u64 = 0;
-        let mut total_free: u64 = 0;
-        let ok = unsafe {
-            GetDiskFreeSpaceExW(wide.as_ptr(), &mut free_avail, &mut total, &mut total_free)
-        };
-        if ok != 0 { Some(free_avail) } else { None }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = dir;
-        None
-    }
-}
-
-/// Compare the OS clock against a couple of public NTP-ish time sources is
-/// heavyweight and network-dependent; instead we sanity-check that the clock is
-/// set to a plausible recent time (not stuck at the epoch or wildly in the
-/// past), which is the failure that actually breaks a fresh install.
-fn time_sync_check() -> Check {
-    let now = now_secs();
-    // 2025-01-01. A clock earlier than this on a 2026 machine is almost
-    // certainly unset and will produce bad timestamps / TLS failures.
-    const FLOOR: u64 = 1_735_689_600;
-    if now < FLOOR {
-        Check::fail(
-            "time",
-            "system clock looks unset (before 2025) — set the date/time",
-        )
-    } else {
-        Check::pass("time", "system clock is plausible")
-    }
-}
-
 // =====================================================================
-// Guides / help text
+// Guides
 // =====================================================================
 
 fn mining_guide(ui: &Ui) -> String {
     let mut s = String::new();
-    s.push_str(&ui.bold("Veltris — first-time mining guide\n"));
-    s.push_str("─────────────────────────────────────────────\n");
-    s.push_str("Mining finds new blocks and earns the block reward to your wallet.\n");
-    s.push_str("Your node must be running first (`veltris start`).\n\n");
+    s.push_str(&format!("{}\n\n", ui.bold("Mining Veltris")));
+    s.push_str("Mining searches for a block. Finding one pays the block reward to this\n");
+    s.push_str("node's wallet. On the public testnet those are TEST coins: they have no\n");
+    s.push_str("value, cannot be sold, and do not carry over to any future mainnet.\n\n");
+    s.push_str(&format!("{}\n", ui.bold("What it costs")));
+    s.push_str("  The proof of work is VeltrisHash with a 16 MiB scratchpad and 524,288\n");
+    s.push_str("  iterations on the public testnet — mainnet's parameters. One hash costs\n");
+    s.push_str("  about 49 ms on one core in a release build, so the node tries about 20 a\n");
+    s.push_str("  second. Each mining thread needs its own 16 MiB.\n\n");
+    s.push_str(&format!("{}\n", ui.bold("Start")));
+    s.push_str(&format!("  {}\n\n", ui.cyan("veltris start --mine")));
+    s.push_str(&format!(
+        "{}\n  {}\n",
+        ui.bold("GPU"),
+        ui.dim(gpu_mining_note())
+    ));
+    s
+}
 
-    s.push_str(&ui.cyan("1) CPU mining (works everywhere)\n"));
-    s.push_str("   Simplest option — uses your processor.\n");
-    s.push_str("     veltris start --mine cpu\n");
-    s.push_str("   or run the miner against an already-running node:\n");
-    s.push_str("     miner --rpc 127.0.0.1:<rpc-port> --threads <N>\n\n");
+fn backup_guide(ui: &Ui, paths: &Paths) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("{}\n\n", ui.bold("Backing up your wallet")));
+    s.push_str(&format!(
+        "  The file is  {}\n\n",
+        ui.cyan(&paths.node_dir.join("wallet.vwlt").display().to_string())
+    ));
+    s.push_str(&format!(
+        "  {}\n",
+        ui.yellow("A Veltris wallet has NO seed phrase. The file is the only copy.")
+    ));
+    s.push_str("  No phrase of words can regenerate these keys, so a copy of the file is\n");
+    s.push_str("  the entire backup. If you lose it, the coins it controls are gone.\n\n");
+    s.push_str(&format!("{}\n", ui.bold("What to do")));
+    s.push_str("  1. Stop the node.\n");
+    s.push_str("  2. Copy wallet.vwlt to somewhere that is not this computer.\n");
+    s.push_str("  3. Check the copy opens and controls the addresses you expect:\n");
+    s.push_str(&format!(
+        "       {}\n",
+        ui.cyan("veltris-node wallet verify-backup --file <your copy>")
+    ));
+    s.push_str("     Compare what it prints with `veltris address`.\n\n");
+    s.push_str(&format!(
+        "  {}\n",
+        ui.dim(
+            "If the wallet is encrypted, the passphrase is not in the file and not in the \
+         backup. Losing the passphrase loses the wallet just as surely as losing the file."
+        )
+    ));
+    s
+}
 
-    s.push_str(&ui.cyan("2) GPU mining (NVIDIA / CUDA)\n"));
-    s.push_str("   Much faster if you have a supported NVIDIA GPU.\n");
-    s.push_str("   First prove correctness, then mine:\n");
-    s.push_str("     gpu-miner --verify-gpu     # must say: CUDA GPU … / all vectors match\n");
-    s.push_str("     veltris start --mine gpu\n");
-    s.push_str("   No CUDA GPU? gpu-miner falls back to CPU — just use CPU mining.\n\n");
-
-    s.push_str(&ui.cyan("3) Pool mining (steadier rewards)\n"));
-    s.push_str("   Point a miner at a pool instead of the node:\n");
-    s.push_str(
-        "     pool --rpc 127.0.0.1:<rpc-port> --port <pool-port>   # run by you or a coordinator\n",
-    );
-    s.push_str(
-        "     miner --pool 127.0.0.1:<pool-port>                   # or gpu-miner --pool …\n\n",
-    );
-
-    s.push_str(&ui.dim("Tip: run `veltris status` any time to see your hashrate and balance.\n"));
+fn report_guide(ui: &Ui) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("{}\n\n", ui.bold("Reporting a problem")));
+    s.push_str("  Security problems go to the contact in SECURITY.md, privately, and not\n");
+    s.push_str("  to a public issue. Everything else can be a public issue.\n\n");
+    s.push_str(&format!("{}\n", ui.bold("Please include")));
+    s.push_str("  * what you ran, and what happened instead of what you expected\n");
+    s.push_str("  * the output of `veltris doctor`\n");
+    s.push_str("  * the output of `veltris-node --version`\n");
+    s.push_str("  * your network (`veltris status` prints it)\n\n");
+    s.push_str(&format!(
+        "  {}\n",
+        ui.yellow("Never include your wallet file, your passphrase, or any private key.")
+    ));
+    s.push_str(&format!(
+        "  {}\n",
+        ui.dim("Nothing anyone needs to diagnose a defect requires them.")
+    ));
     s
 }
 
 fn usage() -> String {
-    "veltris — the friendly Veltris node launcher\n\
-     \n\
-     USAGE:\n\
-     \x20 veltris <command> [options]\n\
-     \n\
-     COMMANDS:\n\
-     \x20 start     Create config + wallet if needed, then start a node.\n\
-     \x20 status    Show a friendly node status screen.\n\
-     \x20 doctor    Diagnose the environment (PASS / FAIL).\n\
-     \x20 mine      Show the first-time mining guide.\n\
-     \x20 version   Print the version.\n\
-     \x20 help      Show this help.\n\
-     \n\
-     COMMON OPTIONS:\n\
-     \x20 --home <dir>       Home folder for config/wallet/data (default: veltris-data)\n\
-     \x20 --network <net>    devnet | beta | testnet (default: devnet)\n\
-     \x20 --mine <mode>      off | cpu | gpu (for `start`; default: off)\n\
-     \x20 --for <seconds>    Run `start` for a fixed time, then stop (for demos/tests)\n\
-     \x20 --no-color         Disable colored output\n\
-     \n\
-     EXAMPLES:\n\
-     \x20 veltris start                    # zero-config: folders, config, wallet, node\n\
-     \x20 veltris start --mine cpu         # …and start CPU mining\n\
-     \x20 veltris status                   # check on a running node\n\
-     \x20 veltris doctor                   # is my machine ready?\n"
-        .to_string()
+    "veltris — a friendly front end for a Veltris node
+
+USAGE:
+    veltris <COMMAND> [OPTIONS]
+
+COMMANDS:
+    setup       create the data directory, config and encrypted wallet
+    start       run the node (add --mine to mine)
+    status      what the node is doing, running or stopped
+    address     the address to receive testnet coins at
+    backup      how to back the wallet up, and how to check the copy
+    doctor      environment diagnostics
+    mine        what mining is and what it costs
+    report      how to report a problem
+    version     this program and the node it drives
+    help        this text
+
+OPTIONS:
+    --home <PATH>      where everything lives (default: veltris-data)
+    --network <NAME>   public (default) | dev
+    --mine             with `start`: mine on one CPU core
+    --encryption <K>   with `setup`: passphrase (default) | none
+    --no-color         plain output
+
+The node itself is `veltris-node`. This program runs it; it holds no wallet,
+no key and no configuration of its own.
+"
+    .to_string()
 }
 
 // =====================================================================
-// CLI parsing
+// Options
 // =====================================================================
 
+#[derive(Debug)]
 struct Options {
     command: String,
     home: PathBuf,
     network: Network,
-    mine: String,
-    run_for: Option<u64>,
+    mine: bool,
+    encryption: String,
     no_color: bool,
 }
 
 fn parse_options(argv: &[String]) -> Result<Options, String> {
-    let mut command = String::new();
-    let mut home: Option<PathBuf> = None;
-    let mut network: Option<Network> = None;
-    let mut mine = "off".to_string();
-    let mut run_for: Option<u64> = None;
-    let mut no_color = false;
-
-    let mut it = argv.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--home" => home = Some(PathBuf::from(it.next().ok_or("missing value for --home")?)),
+    let mut o = Options {
+        command: argv.first().cloned().unwrap_or_else(|| "help".into()),
+        home: default_home(),
+        network: Network::PublicTestnet,
+        mine: false,
+        encryption: "passphrase".into(),
+        no_color: false,
+    };
+    let mut i = 1;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--home" => {
+                i += 1;
+                o.home = PathBuf::from(argv.get(i).ok_or("--home needs a path")?);
+            }
             "--network" => {
-                network = Some(Network::parse(
-                    it.next().ok_or("missing value for --network")?,
-                )?)
+                i += 1;
+                let n = argv.get(i).ok_or("--network needs a name")?;
+                o.network = Network::parse(n).ok_or_else(|| {
+                    format!(
+                        "unknown network {n:?}. Use `public`, `dev`, or a full identifier \
+                         like `veltris-public-testnet-1`."
+                    )
+                })?;
             }
-            "--mine" => {
-                let m = it.next().ok_or("missing value for --mine")?.to_lowercase();
-                if !matches!(m.as_str(), "off" | "cpu" | "gpu") {
-                    return Err(format!("--mine must be off|cpu|gpu, got '{m}'"));
+            "--encryption" => {
+                i += 1;
+                let e = argv.get(i).ok_or("--encryption needs a value")?;
+                if e != "passphrase" && e != "none" {
+                    return Err(format!(
+                        "--encryption must be `passphrase` or `none`, not {e:?}"
+                    ));
                 }
-                mine = m;
+                o.encryption = e.clone();
             }
-            "--for" => {
-                run_for = Some(
-                    it.next()
-                        .ok_or("missing value for --for")?
-                        .parse()
-                        .map_err(|_| "--for expects a number of seconds".to_string())?,
-                )
+            "--mine" => o.mine = true,
+            "--no-color" => o.no_color = true,
+            other => {
+                return Err(format!(
+                    "unknown option {other:?}. `veltris help` lists them."
+                ));
             }
-            "--no-color" => no_color = true,
-            "-h" | "--help" => command = "help".to_string(),
-            other if other.starts_with('-') => {
-                return Err(format!("unknown option '{other}' (try `veltris help`)"));
-            }
-            other if command.is_empty() => command = other.to_string(),
-            other => return Err(format!("unexpected argument '{other}'")),
         }
+        i += 1;
     }
-    if command.is_empty() {
-        command = "help".to_string();
-    }
-    Ok(Options {
-        command,
-        home: home.unwrap_or_else(default_home),
-        network: network.unwrap_or(Network::Devnet),
-        mine,
-        run_for,
-        no_color,
-    })
+    Ok(o)
 }
 
 // =====================================================================
 // Commands
 // =====================================================================
 
-/// Create folders + config + wallet if missing (the first-launch wizard),
-/// explaining each step as it goes.
-fn ensure_setup(ui: &Ui, paths: &Paths, net: Network, mine: &str) -> Result<(), String> {
-    // Before any folder or config is written from this network's launch values.
-    refuse_legacy_mainnet(net)?;
-    let fresh = !paths.config.exists() || !paths.wallet.exists();
-    if fresh {
-        println!("{}", ui.bold("Welcome to Veltris — let's set you up.\n"));
-    }
+/// First-run setup. Creates nothing itself beyond folders: the node's own
+/// `init` writes the config and the wallet.
+fn cmd_setup(ui: &Ui, o: &Options) -> Result<(), String> {
+    refuse_mainnet(o.network)?;
+    let paths = Paths::new(&o.home);
 
-    // 1. Folders
-    for d in [&paths.home, &paths.data, &paths.logs] {
-        std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-    }
-    if fresh {
+    println!("{}", ui.bold("Welcome to Veltris — let's set you up.\n"));
+    println!(
+        "  network    {} — {}",
+        ui.cyan(o.network.id()),
+        o.network.describe()
+    );
+    println!("  folder     {}", paths.home.display());
+    println!();
+
+    // ONE FOLDER, AND NO LOG FOLDER. The launcher used to create `logs/` and
+    // name a `node.log` inside it, from when it captured the child's output.
+    // It no longer captures: the node's stdio is inherited so its own
+    // passphrase prompt reaches the user, which means its output goes straight
+    // to the terminal. An empty `logs/` that never receives anything is worse
+    // than no folder — it is somewhere a user would go looking.
+    std::fs::create_dir_all(&paths.home)
+        .map_err(|e| format!("cannot create {}: {e}", paths.home.display()))?;
+    println!("  {} the folder", ui.green("✓ created"));
+
+    if paths.initialised() {
         println!(
-            "  {} folders under {}",
-            ui.green("✓ created"),
-            paths.home.display()
+            "  {} this folder is already set up; nothing was changed",
+            ui.green("✓")
         );
-    }
-
-    // 2. Config
-    if !paths.config.exists() {
-        // Auto-mine via the node only when the user asked to mine on CPU and we
-        // are not spawning a separate miner; otherwise leave it off.
-        let toml = default_config_toml(net, paths, None);
-        std::fs::write(&paths.config, toml)
-            .map_err(|e| format!("cannot write config {}: {e}", paths.config.display()))?;
-        if fresh {
+    } else {
+        if o.encryption == "passphrase" {
+            println!();
+            println!("  {}", ui.bold("The node will now ask for a passphrase."));
             println!(
-                "  {} config  {}  (network: {})",
-                ui.green("✓ wrote"),
-                paths.config.display(),
-                net.name()
-            );
-        }
-    }
-
-    // 3. Wallet
-    if !paths.wallet.exists() {
-        let wallet = Wallet::generate();
-        wallet
-            .save_to_file(&paths.wallet)
-            .map_err(|e| format!("cannot write wallet: {e}"))?;
-        println!(
-            "  {} wallet  {}",
-            ui.green("✓ created"),
-            paths.wallet.display()
-        );
-        println!(
-            "     {} {}",
-            ui.dim("your address:"),
-            ui.cyan(&wallet.address())
-        );
-        println!(
-            "     {}",
-            ui.yellow("Back up wallet.json privately — it holds your only key.")
-        );
-    }
-
-    if fresh {
-        println!();
-        println!("  {}", ui.dim(&format!("Mining mode: {mine}")));
-        println!();
-    }
-    Ok(())
-}
-
-/// Legacy mainnet has no launch values (ports, genesis); refuse it with a
-/// sentence rather than reach an accessor that would panic.
-fn refuse_legacy_mainnet(net: Network) -> Result<(), String> {
-    if net == Network::Mainnet {
-        return Err(
-            "mainnet is not launchable: legacy mainnet launch values are retired, \
-                    and mainnet uses the frozen economic consensus path (veltris-node, \
-                    network `veltris-mainnet`). Use --network devnet, beta, or testnet."
-                .to_string(),
-        );
-    }
-    Ok(())
-}
-
-/// `veltris start`
-fn cmd_start(ui: &Ui, opts: &Options) -> Result<(), String> {
-    let paths = Paths::new(&opts.home);
-    ensure_setup(ui, &paths, opts.network, &opts.mine)?;
-
-    let node_bin = find_bin("node").ok_or_else(|| {
-        "could not find the `node` binary next to veltris (build with `cargo build --release`)"
-            .to_string()
-    })?;
-
-    println!("{} starting node…", ui.cyan("→"));
-    let node_child = Command::new(&node_bin)
-        .args(["--config", &paths.config.to_string_lossy()])
-        .arg("--headless")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .stdin(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("failed to launch node: {e}"))?;
-
-    let children: Arc<Mutex<Vec<Child>>> = Arc::new(Mutex::new(vec![node_child]));
-
-    // Stream the node's logs, colorized and (unless debug) free of stack traces.
-    stream_child_logs(ui, &children, 0, "node");
-
-    let rpc = format!("127.0.0.1:{}", opts.network.default_rpc_port());
-
-    // Wait for the node RPC to answer (up to ~30s).
-    let mut up = false;
-    for _ in 0..60 {
-        if rpc_get(&rpc, "/health").is_ok() {
-            up = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    if !up {
-        stop_children(&children);
-        print_recovery(ui, &paths, "the node did not start responding in time");
-        return Err("node did not come up".into());
-    }
-    println!("{} node is up.\n", ui.green("✓"));
-
-    // Optional miner.
-    let hashrate = Arc::new(Mutex::new(0.0f64));
-    let cpu_gpu = match opts.mine.as_str() {
-        "gpu" => "GPU",
-        "cpu" => "CPU",
-        _ => "CPU idle",
-    };
-    if opts.mine != "off" {
-        match start_miner(ui, &opts.mine, &rpc, &children, Arc::clone(&hashrate)) {
-            Ok(()) => println!(
-                "{} {} miner started.\n",
-                ui.green("✓"),
-                opts.mine.to_uppercase()
-            ),
-            Err(e) => println!("{} could not start miner: {e}\n", ui.yellow("!")),
-        }
-    }
-
-    // Ctrl+C stops the node cleanly.
-    let stop = Arc::new(AtomicBool::new(false));
-    {
-        let stop = Arc::clone(&stop);
-        let _ = ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst));
-    }
-
-    // Show the status screen once it is up, then keep it fresh.
-    let deadline = opts
-        .run_for
-        .map(|s| Instant::now() + Duration::from_secs(s));
-    let wallet_addr = Wallet::load_from_file(&paths.wallet)
-        .ok()
-        .map(|w| w.address());
-    loop {
-        if stop.load(Ordering::SeqCst) {
-            println!("\n{} stopping…", ui.cyan("→"));
-            break;
-        }
-        if let Some(dl) = deadline {
-            if Instant::now() >= dl {
-                println!("\n{} run-for elapsed, stopping…", ui.cyan("→"));
-                break;
-            }
-        }
-        // Node exited on its own?
-        if child_exited(&children, 0) {
-            print_recovery(ui, &paths, "the node process stopped unexpectedly");
-            stop_children(&children);
-            return Err("node exited".into());
-        }
-        if let Ok(health) = rpc_get(&rpc, "/health") {
-            let balance = wallet_addr.as_deref().and_then(|a| fetch_balance(&rpc, a));
-            let hps = *hashrate.lock().unwrap();
-            let hps = if hps > 0.0 { Some(hps) } else { None };
-            if ui.color {
-                print!("\x1b[2J\x1b[H"); // clear + home only on an interactive terminal
-            } else {
-                println!();
-            }
-            println!(
-                "{}",
-                render_status(ui, &health, balance, &opts.mine, hps, cpu_gpu)
+                "  {}",
+                ui.dim(
+                    "It asks, not this program: the passphrase goes straight to the node and \
+                 never passes through here or onto a command line."
+                )
             );
             println!(
                 "  {}",
-                ui.dim("Press Ctrl+C to stop.  `veltris status` shows this any time.")
+                ui.yellow("There is no seed phrase and no recovery. Write the passphrase down.")
             );
+            println!();
         }
-        // Sleep in small slices so Ctrl+C / deadline is responsive.
-        for _ in 0..20 {
-            if stop.load(Ordering::SeqCst) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
+        let dir = paths.node_dir.to_string_lossy().into_owned();
+        let ok = node_interactive(&[
+            "init",
+            "--dir",
+            &dir,
+            "--network",
+            o.network.id(),
+            "--wallet-encryption",
+            &o.encryption,
+        ])?;
+        if !ok {
+            return Err("`veltris-node init` refused. Nothing was set up.".into());
         }
+        println!();
+        println!("  {} config and wallet", ui.green("✓ created"));
     }
 
-    stop_children(&children);
-    println!(
-        "{} node stopped. Your data is safe in {}.",
-        ui.green("✓"),
-        paths.home.display()
-    );
+    // `address` PRINTS THE BARE ADDRESS, WITH NO KEY. This first asked for a
+    // field called "address" and found none, so on success it printed nothing
+    // at all -- a branch that succeeded and said nothing, which is the quietest
+    // kind of wrong. There is a `println!("address    {}")` elsewhere in the
+    // node's CLI, which is what the guess was built on; it belongs to another
+    // command. Measured rather than assumed, and `sole_address` pins it.
+    match node_say(&["address", "--dir", &paths.node_dir.to_string_lossy()]) {
+        Ok(s) if s.ok && sole_address(&s.text).is_some() => {
+            let a = sole_address(&s.text).unwrap_or_default();
+            println!("  {} {}", ui.dim("your address:"), ui.cyan(&a));
+        }
+        // An encrypted wallet will not give up an address without its
+        // passphrase, and that is correct, not an error.
+        _ => println!(
+            "  {}",
+            ui.dim("`veltris address` will show your address (it may ask for the passphrase).")
+        ),
+    }
+
+    println!();
+    println!("  {}", ui.bold("Next"));
+    println!("    {}   check your environment", ui.cyan("veltris doctor"));
+    println!("    {}   back up the wallet", ui.cyan("veltris backup"));
+    println!("    {}    run the node", ui.cyan("veltris start"));
+    println!();
     println!(
         "  {}",
-        ui.dim("Restart any time with the same command — it resumes where it left off.")
+        ui.yellow(
+            "You will need a peer address from somebody before this node can synchronize: \
+             the release carries no seed list yet."
+        )
     );
     Ok(())
 }
 
-/// Spawn a miner child (cpu → `miner`, gpu → `gpu-miner`) and track its hashrate.
-fn start_miner(
-    ui: &Ui,
-    mode: &str,
-    rpc: &str,
-    children: &Arc<Mutex<Vec<Child>>>,
-    hashrate: Arc<Mutex<f64>>,
-) -> Result<(), String> {
-    let bin_name = if mode == "gpu" { "gpu-miner" } else { "miner" };
-    let bin = find_bin(bin_name).ok_or_else(|| format!("{bin_name} binary not found"))?;
-    let mut cmd = Command::new(&bin);
-    cmd.args(["--rpc", rpc]);
-    let child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .stdin(Stdio::null())
+fn cmd_start(ui: &Ui, o: &Options) -> Result<(), String> {
+    refuse_mainnet(o.network)?;
+    let paths = Paths::new(&o.home);
+    if !paths.initialised() {
+        return Err(format!(
+            "{} is not set up yet. Run `veltris setup` first.",
+            paths.home.display()
+        ));
+    }
+    let bin = find_node_bin().ok_or("veltris-node was not found")?;
+    let dir = paths.node_dir.to_string_lossy().into_owned();
+    let mut args: Vec<&str> = vec!["start", "--dir", &dir];
+    if o.mine {
+        args.push("--mine");
+    }
+
+    println!("{}", ui.bold("Starting the node."));
+    if o.mine {
+        println!(
+            "  {}",
+            ui.dim("Mining on one CPU core. Ctrl-C stops the node.")
+        );
+    } else {
+        println!("  {}", ui.dim("Ctrl-C stops the node."));
+    }
+    println!();
+
+    // Stdio is INHERITED, deliberately. An encrypted wallet makes the node
+    // prompt for its passphrase on start; capturing stdio would capture the
+    // prompt and the user would type into a pipe nobody reads. It also means
+    // Ctrl-C reaches the node directly, so its own clean shutdown runs — which
+    // is the shutdown path, not a kill.
+    let mut child = Command::new(&bin)
+        .args(&args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|e| format!("{e}"))?;
-    let idx = {
-        let mut g = children.lock().unwrap();
-        g.push(child);
-        g.len() - 1
-    };
-    // Reader thread: keep the latest hashrate; stay quiet on the console (the
-    // status screen shows it).
-    let stdout = {
-        let mut g = children.lock().unwrap();
-        g[idx].stdout.take()
-    };
-    if let Some(out) = stdout {
-        let hr = Arc::clone(&hashrate);
-        std::thread::spawn(move || {
-            let reader = BufReader::new(out);
-            for line in reader.lines().map_while(Result::ok) {
-                if let Some(h) = parse_hashrate_from_line(&line) {
-                    *hr.lock().unwrap() = h;
-                }
-            }
-        });
+        .map_err(|e| format!("could not start {}: {e}", bin.display()))?;
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("could not wait for the node: {e}"))?;
+    println!();
+    if status.success() {
+        println!("  {}", ui.green("the node stopped cleanly"));
+        Ok(())
+    } else {
+        Err(format!(
+            "the node exited with {}. `veltris doctor` checks the usual causes.",
+            status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "a signal".into())
+        ))
     }
-    let _ = ui;
+}
+
+fn cmd_status(ui: &Ui, o: &Options) -> Result<(), String> {
+    let paths = Paths::new(&o.home);
+    let snap = read_status(&paths);
+    print!("{}", render_status(ui, &snap, &paths));
     Ok(())
 }
 
-/// Stream a child's stdout+stderr to our console, colorized by level. Stack
-/// traces (multi-line panics) are hidden unless `VELTRIS_DEBUG` is set.
-fn stream_child_logs(ui: &Ui, children: &Arc<Mutex<Vec<Child>>>, idx: usize, tag: &str) {
-    let debug = std::env::var_os("VELTRIS_DEBUG").is_some();
-    let ui = *ui;
-    let tag = tag.to_string();
-    let (stdout, stderr) = {
-        let mut g = children.lock().unwrap();
-        (g[idx].stdout.take(), g[idx].stderr.take())
-    };
-    // Two dedicated reader threads (stdout, stderr).
-    if let Some(out) = stdout {
-        spawn_log_reader(ui, out, tag.clone(), debug, false);
+fn cmd_address(ui: &Ui, o: &Options) -> Result<(), String> {
+    let paths = Paths::new(&o.home);
+    if !paths.initialised() {
+        return Err("not set up yet. Run `veltris setup` first.".into());
     }
-    if let Some(err) = stderr {
-        spawn_log_reader(ui, err, tag, debug, true);
+    println!("{}", ui.bold("Your receive address\n"));
+    // Interactive: an encrypted wallet asks for its passphrase, and the node
+    // must do the asking.
+    let ok = node_interactive(&["address", "--dir", &paths.node_dir.to_string_lossy()])?;
+    if !ok {
+        return Err("the node would not print an address.".into());
     }
-}
-
-fn spawn_log_reader<R: Read + Send + 'static>(
-    ui: Ui,
-    reader: R,
-    tag: String,
-    debug: bool,
-    is_err: bool,
-) {
-    std::thread::spawn(move || {
-        let buf = BufReader::new(reader);
-        for line in buf.lines().map_while(Result::ok) {
-            // Hide Rust backtraces / panic noise unless debugging.
-            if !debug && is_backtrace_noise(&line) {
-                continue;
-            }
-            let level = if is_err {
-                line_level(&line)
-            } else {
-                line_level(&line)
-            };
-            let painted = match level {
-                "error" => ui.red(&line),
-                "warn" => ui.yellow(&line),
-                "debug" => ui.dim(&line),
-                _ => line.clone(),
-            };
-            println!("  {} {}", ui.dim(&format!("[{tag}]")), painted);
-        }
-    });
-}
-
-/// Heuristic: lines that are Rust panic/backtrace scaffolding, not useful to a
-/// new user (shown only under VELTRIS_DEBUG).
-fn is_backtrace_noise(line: &str) -> bool {
-    let t = line.trim_start();
-    t.starts_with("stack backtrace:")
-        || t.starts_with("note: run with `RUST_BACKTRACE")
-        || t.starts_with("at ")
-        || (t
-            .chars()
-            .take(4)
-            .all(|c| c.is_ascii_digit() || c == ':' || c == ' ')
-            && t.contains("::"))
-}
-
-fn fetch_balance(rpc: &str, address: &str) -> Option<u64> {
-    let v = rpc_get(rpc, &format!("/balance/{address}")).ok()?;
-    v["confirmed_stardust"].as_u64()
-}
-
-fn child_exited(children: &Arc<Mutex<Vec<Child>>>, idx: usize) -> bool {
-    let mut g = children.lock().unwrap();
-    match g.get_mut(idx) {
-        Some(c) => matches!(c.try_wait(), Ok(Some(_))),
-        None => true,
-    }
-}
-
-fn stop_children(children: &Arc<Mutex<Vec<Child>>>) {
-    let mut g = children.lock().unwrap();
-    for c in g.iter_mut() {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
-    g.clear();
-}
-
-/// `veltris status`
-fn cmd_status(ui: &Ui, opts: &Options) -> Result<(), String> {
-    refuse_legacy_mainnet(opts.network)?;
-    let paths = Paths::new(&opts.home);
-    let rpc = format!("127.0.0.1:{}", opts.network.default_rpc_port());
-    let health = rpc_get(&rpc, "/health")
-        .map_err(|e| format!("{e}\n  Is the node running? Start it with `veltris start`."))?;
-    let wallet_addr = Wallet::load_from_file(&paths.wallet)
-        .ok()
-        .map(|w| w.address());
-    let balance = wallet_addr.as_deref().and_then(|a| fetch_balance(&rpc, a));
-    println!("{}", render_status(ui, &health, balance, "off", None, "—"));
+    println!();
+    println!(
+        "  {}",
+        ui.dim("Testnet coins only. They have no value and do not carry to mainnet.")
+    );
     Ok(())
 }
 
-/// `veltris doctor`
-fn cmd_doctor(ui: &Ui, opts: &Options) -> i32 {
-    let paths = Paths::new(&opts.home);
-    println!("{}", ui.bold("Veltris doctor — checking your setup\n"));
-    let checks = run_doctor(&paths, opts.network);
-    let mut fails = 0;
-    let mut warns = 0;
+fn cmd_doctor(ui: &Ui, o: &Options) -> i32 {
+    let paths = Paths::new(&o.home);
+    println!("{}", ui.bold("Veltris — environment check\n"));
+    let checks = run_doctor(&paths, o.network);
+    let mut worst = 0;
     for c in &checks {
         println!("{}", render_check(ui, c));
-        match c.status {
-            CheckStatus::Fail => fails += 1,
-            CheckStatus::Warn => warns += 1,
-            CheckStatus::Pass => {}
+        if c.level == "FAIL" {
+            worst = 2;
+        } else if c.level == "WARN" && worst == 0 {
+            worst = 1;
         }
     }
     println!();
-    if fails == 0 {
-        println!(
-            "  {} {} passed, {} warnings.",
-            ui.green("All clear:"),
-            checks.len() - warns,
-            warns
-        );
-        0
-    } else {
-        println!(
-            "  {} {} failed, {} warnings — see above.",
-            ui.red("Problems found:"),
-            fails,
-            warns
-        );
-        1
+    match worst {
+        0 => println!("  {}", ui.green("everything checks out")),
+        1 => println!("  {}", ui.yellow("usable, with warnings above")),
+        _ => println!("  {}", ui.red("something above must be fixed first")),
     }
+    // A warning is not a failure: exit 0 so a script is not broken by "you have
+    // no peers yet", which is true for everybody until M-23 is satisfied.
+    if worst == 2 { 1 } else { 0 }
 }
 
-/// Print recovery guidance after an unexpected node stop.
-fn print_recovery(ui: &Ui, paths: &Paths, reason: &str) {
-    println!();
-    println!("{} {}", ui.red("✗ Node stopped:"), reason);
-    println!("{}", ui.bold("\nHow to recover:"));
-    println!("  1. Your chain data is safe and crash-resistant — nothing is lost.");
-    println!(
-        "  2. Look at the log for the cause:\n       {}",
-        paths.log_file.display()
-    );
-    println!("  3. Run the environment check:\n       veltris doctor");
-    println!("  4. Start again (it resumes from the last saved block):\n       veltris start");
-    println!(
-        "  5. For a detailed error trace, re-run with debug:\n       {}",
-        ui.dim("set VELTRIS_DEBUG=1  (PowerShell: $env:VELTRIS_DEBUG=1)  then  veltris start")
-    );
-    println!(
-        "\n  {}",
-        ui.dim("Still stuck? File a bug with BUG-REPORT-TEMPLATE.md and attach the log.")
-    );
-}
+// THE LOG-STREAMING MACHINERY IS GONE, NOT SILENCED. This file carried a
+// `spawn_log_reader`, a `stop_children`, a `wait_briefly`, a backtrace-noise
+// filter and a log-level classifier, from when it ran two children and merged
+// their output into one coloured screen. It now runs one child with inherited
+// stdio, so the node's output is already on the terminal and none of that code
+// has a caller. Keeping it behind `#[allow(dead_code)]` would have made the
+// build quiet while leaving five functions that look maintained and are not,
+// and the tests over them would have gone on passing while measuring nothing —
+// which is the fault this cycle has already found four times in other files.
 
 // =====================================================================
-// Entry point
+// main
 // =====================================================================
 
 fn main() -> std::process::ExitCode {
-    // A clean, beginner-friendly panic message instead of a raw Rust stack trace
-    // (unless VELTRIS_DEBUG asks for the full trace).
-    if std::env::var_os("VELTRIS_DEBUG").is_none() {
-        std::panic::set_hook(Box::new(|info| {
-            let msg = info
-                .payload()
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| info.payload().downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unexpected error".to_string());
-            eprintln!("veltris: something went wrong: {msg}");
-            eprintln!(
-                "Run `veltris doctor` to check your setup, or set VELTRIS_DEBUG=1 for details."
-            );
-        }));
-    }
-
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    let probe_no_color = argv.iter().any(|a| a == "--no-color");
+    let ui = Ui {
+        color: colors_enabled(probe_no_color),
+    };
+
     let opts = match parse_options(&argv) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("veltris: {e}");
-            return std::process::ExitCode::FAILURE;
+            eprintln!("{} {e}", ui.red("error:"));
+            return std::process::ExitCode::from(2);
         }
     };
-    let ui = Ui {
-        color: colors_enabled(opts.no_color),
-    };
 
-    let result: Result<(), String> = match opts.command.as_str() {
+    let result = match opts.command.as_str() {
+        "setup" => cmd_setup(&ui, &opts),
         "start" => cmd_start(&ui, &opts),
         "status" => cmd_status(&ui, &opts),
+        "address" => cmd_address(&ui, &opts),
+        "backup" => {
+            print!("{}", backup_guide(&ui, &Paths::new(&opts.home)));
+            Ok(())
+        }
         "doctor" => return int_to_exit(cmd_doctor(&ui, &opts)),
         "mine" => {
             print!("{}", mining_guide(&ui));
             Ok(())
         }
-        "version" => {
-            println!("veltris {}", env!("CARGO_PKG_VERSION"));
+        "report" => {
+            print!("{}", report_guide(&ui));
             Ok(())
         }
-        "help" => {
+        "version" => {
+            println!("veltris {} (launcher)", env!("CARGO_PKG_VERSION"));
+            match node_say(&["--version"]) {
+                Ok(s) if s.ok => println!("node    {}", s.text.trim()),
+                _ => println!("node    not found"),
+            }
+            Ok(())
+        }
+        "help" | "--help" | "-h" => {
             print!("{}", usage());
             Ok(())
         }
-        other => Err(format!("unknown command '{other}' (try `veltris help`)")),
+        other => Err(format!(
+            "unknown command {other:?}. `veltris help` lists them."
+        )),
     };
 
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{} {e}", ui.red("veltris:"));
+            eprintln!();
+            eprintln!("{} {e}", ui.red("error:"));
             std::process::ExitCode::FAILURE
         }
     }
 }
 
 fn int_to_exit(code: i32) -> std::process::ExitCode {
-    if code == 0 {
-        std::process::ExitCode::SUCCESS
-    } else {
-        std::process::ExitCode::FAILURE
-    }
+    std::process::ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
 // =====================================================================
-// Tests (pure logic only — no processes, no network)
+// Tests
 // =====================================================================
 
 #[cfg(test)]
@@ -1327,170 +1324,332 @@ mod tests {
     }
 
     #[test]
-    fn config_has_expected_keys_and_network() {
-        let paths = Paths::new(Path::new("home"));
-        let toml = default_config_toml(Network::Beta, &paths, None);
-        // Valid TOML.
-        let parsed: toml::Value = toml.parse().expect("config must be valid TOML");
-        assert_eq!(parsed["network"].as_str(), Some("beta"));
-        assert_eq!(parsed["rpc_port"].as_integer(), Some(8945));
-        assert_eq!(parsed["max_inbound_connections"].as_integer(), Some(128));
+    fn networks_are_the_identifiers_the_node_accepts() {
+        // THE WHOLE POINT OF THE RE-POINT. The names this launcher used before
+        // -- devnet, beta, testnet -- are the retired prototype's namespace and
+        // `veltris-node --network` rejects them. These three are the ones
+        // `NetworkProfile` knows.
+        assert_eq!(Network::PublicTestnet.id(), "veltris-public-testnet-1");
+        assert_eq!(Network::Development.id(), "veltris-private-testnet-1");
+        assert_eq!(Network::Mainnet.id(), "veltris-mainnet");
+        assert_eq!(Network::parse("public"), Some(Network::PublicTestnet));
+        assert_eq!(Network::parse("dev"), Some(Network::Development));
         assert_eq!(
-            parsed["max_inbound_connections_per_ip"].as_integer(),
-            Some(8)
+            Network::parse("veltris-private-testnet-1"),
+            Some(Network::Development)
         );
-        assert_eq!(parsed["headless"].as_bool(), Some(true));
+        // The old names are not silently accepted and mapped to something:
+        // `beta` meant a network that does not exist.
+        assert_eq!(Network::parse("beta"), None);
     }
 
     #[test]
-    fn config_ports_track_the_network() {
-        let paths = Paths::new(Path::new("h"));
-        let dev: toml::Value = default_config_toml(Network::Devnet, &paths, None)
-            .parse()
-            .unwrap();
-        assert_eq!(dev["p2p_port"].as_integer(), Some(9333));
-        let test: toml::Value = default_config_toml(Network::Testnet, &paths, None)
-            .parse()
-            .unwrap();
-        assert_eq!(test["rpc_port"].as_integer(), Some(8745));
+    fn mainnet_is_refused_with_a_sentence() {
+        let e = refuse_mainnet(Network::Mainnet).unwrap_err();
+        assert!(e.contains("not launched"), "{e}");
+        assert!(refuse_mainnet(Network::PublicTestnet).is_ok());
+        assert!(refuse_mainnet(Network::Development).is_ok());
     }
 
     #[test]
-    fn paths_layout_is_under_home() {
-        let p = Paths::new(Path::new("myhome"));
-        assert!(p.config.ends_with("veltris.toml"));
-        assert!(p.wallet.ends_with("wallet.json"));
-        assert!(p.data.ends_with("data"));
-        assert!(p.log_file.ends_with(Path::new("logs").join("node.log")));
-        assert!(p.config.starts_with("myhome"));
-    }
-
-    #[test]
-    fn hashrate_parsing_and_formatting() {
+    fn fields_are_split_on_whitespace_not_on_a_column() {
+        // The node pads its keys differently per command: `init` writes
+        // "network        x" and `status` writes "network    x". A parser that
+        // assumed a column would read one of them and not the other.
+        let a = Said {
+            ok: true,
+            text: "network        veltris-public-testnet-1\npayout address pvltr1qxyz\n".into(),
+        };
+        let b = Said {
+            ok: true,
+            text: "network    veltris-public-testnet-1\nheight     7\n\
+                   wallet     100 confirmed / 100 available (stardust)\n"
+                .into(),
+        };
         assert_eq!(
-            parse_hashrate_from_line("height 3 | difficulty 4 | ~12345 H/s"),
-            Some(12345.0)
+            a.field("network").as_deref(),
+            Some("veltris-public-testnet-1")
         );
-        assert_eq!(parse_hashrate_from_line("~1000000 H/s"), Some(1_000_000.0));
-        assert_eq!(parse_hashrate_from_line("no rate here"), None);
-        assert_eq!(format_hashrate(0.0), "—");
-        assert_eq!(format_hashrate(1500.0), "1.50 kH/s");
-        assert_eq!(format_hashrate(2_000_000.0), "2.00 MH/s");
-    }
-
-    #[test]
-    fn human_helpers() {
-        assert_eq!(human_bytes(512), "512 B");
-        assert_eq!(human_bytes(2048), "2.0 KiB");
-        assert_eq!(human_duration(65), "1m 5s");
-        assert_eq!(human_duration(3_600 + 61), "1h 1m 1s");
-    }
-
-    #[test]
-    fn log_level_and_backtrace_detection() {
-        assert_eq!(line_level("ERROR boom"), "error");
-        assert_eq!(line_level("WARN  hmm"), "warn");
-        assert_eq!(line_level("INFO  ok"), "info");
-        assert_eq!(line_level("just a line"), "info");
-        assert!(is_backtrace_noise("stack backtrace:"));
-        assert!(is_backtrace_noise("note: run with `RUST_BACKTRACE=1` ..."));
-        assert!(!is_backtrace_noise("INFO  height 42"));
-    }
-
-    #[test]
-    fn status_screen_renders_key_facts() {
-        let health = serde_json::json!({
-            "ready": true,
-            "height": 128,
-            "peer_count": 3,
-            "mempool_count": 2,
-            "network": "beta",
-            "build_version": "0.1.37",
-            "git_commit": "6528e83",
-            "uptime_secs": 3661,
-        });
-        let out = render_status(
-            &ui_plain(),
-            &health,
-            Some(500_000_000),
-            "cpu",
-            Some(1500.0),
-            "CPU",
+        assert_eq!(
+            b.field("network").as_deref(),
+            Some("veltris-public-testnet-1")
         );
-        assert!(out.contains("beta"));
-        assert!(out.contains("128"));
-        assert!(out.contains("synced"));
-        assert!(out.contains("5 VLTR")); // 500_000_000 Stardust = 5 VLTR
-        assert!(out.contains("1.50 kH/s"));
-        assert!(out.contains("0.1.37"));
+        assert_eq!(b.field("height").as_deref(), Some("7"));
+        assert_eq!(
+            b.field("wallet").as_deref(),
+            Some("100 confirmed / 100 available (stardust)")
+        );
+        assert_eq!(b.field("mining"), None);
     }
 
     #[test]
-    fn status_screen_shows_syncing_and_no_peers() {
-        let health = serde_json::json!({
-            "ready": false, "height": 0, "peer_count": 0, "network": "devnet",
-        });
-        let out = render_status(&ui_plain(), &health, None, "off", None, "—");
-        assert!(out.contains("syncing"));
-        assert!(out.contains("looking for peers"));
+    fn an_address_is_read_bare_and_a_refusal_is_never_mistaken_for_one() {
+        // Measured: `veltris-node address` prints the address and nothing else.
+        let real = "tvltr1qqf5e64l2xl5f4vw7034v9gj5dufxxrykukwxygyrwm504e2u80rkv0dj6gq";
+        assert_eq!(sole_address(&format!("{real}\n")).as_deref(), Some(real));
+        assert_eq!(
+            sole_address(&format!("  {real}  \n\n")).as_deref(),
+            Some(real)
+        );
+
+        // THE CASE THAT MATTERS. A refusal must never be handed back as an
+        // address: this is the one output in this program where being wrong
+        // costs the user coins instead of a retry.
+        assert_eq!(
+            sole_address("error: another process holds the wallet in /x (pid 42)"),
+            None
+        );
+        assert_eq!(sole_address(""), None);
+        assert_eq!(sole_address("wallet is locked\nsupply a passphrase"), None);
+        // Right shape, wrong prefix, and too short to be anything.
+        assert_eq!(sole_address("vltr1short"), None);
+        assert_eq!(sole_address("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7k"), None);
     }
 
     #[test]
-    fn doctor_flags_mainnet_and_reports_checks() {
-        let paths = Paths::new(Path::new(&std::env::temp_dir().join("vltr_doctor_test")));
-        let checks = run_doctor(&paths, Network::Mainnet);
-        // Mainnet must be flagged as a hard fail on the network check.
-        let net = checks.iter().find(|c| c.name == "network").unwrap();
-        assert_eq!(net.status, CheckStatus::Fail);
-        // The standard set of checks is present.
-        for name in [
-            "config",
-            "ports",
-            "gpu",
-            "wallet",
-            "storage",
-            "network",
-            "permissions",
-            "disk",
-            "time",
+    fn the_wallet_line_reads_in_coins_and_an_unexpected_shape_is_left_alone() {
+        // MEASURED FROM A LIVE NODE: "5640000000000 confirmed / 4650000000000
+        // available (stardust)" -- thirteen digits a user has to count to learn
+        // they hold 56,400 coins.
+        let got = humanise_wallet("5640000000000 confirmed / 4650000000000 available (stardust)");
+        assert!(got.contains("56400 VLTR confirmed"), "{got}");
+        assert!(got.contains("46500 VLTR spendable"), "{got}");
+        // The gap is named, not left as a puzzle: freshly mined coinbase is not
+        // yet spendable.
+        assert!(got.contains("not yet mature"), "{got}");
+
+        // Equal figures say nothing extra.
+        let equal = humanise_wallet("100 confirmed / 100 available (stardust)");
+        assert!(!equal.contains("not yet mature"), "{equal}");
+
+        // ANYTHING OF AN UNEXPECTED SHAPE IS PASSED THROUGH UNTOUCHED. A
+        // presentation layer that mangles what it does not recognise is worse
+        // than one that does nothing.
+        for odd in [
+            "locked",
+            "unavailable: the wallet is encrypted and was not unlocked",
+            "1 / 2 / 3",
+            "lots confirmed / some available",
         ] {
-            assert!(
-                checks.iter().any(|c| c.name == name),
-                "missing check: {name}"
-            );
+            assert_eq!(humanise_wallet(odd), odd, "must pass through: {odd}");
+        }
+        // Available above confirmed is not a shape this understands, so it is
+        // shown as the node wrote it rather than reordered into a reassurance.
+        assert_eq!(
+            humanise_wallet("1 confirmed / 9 available (stardust)"),
+            "1 confirmed / 9 available (stardust)"
+        );
+    }
+
+    #[test]
+    fn stardust_renders_as_vltr_with_eight_places() {
+        assert_eq!(format_vltr(0), "0 VLTR");
+        assert_eq!(format_vltr(100_000_000), "1 VLTR");
+        assert_eq!(format_vltr(10_000_000_000), "100 VLTR");
+        // Ten blocks of the testnet reward, the figure the mining demonstration
+        // produced.
+        assert_eq!(format_vltr(100_000_000_000), "1000 VLTR");
+        assert_eq!(format_vltr(150_000_000), "1.5 VLTR");
+        assert_eq!(format_vltr(1), "0.00000001 VLTR");
+    }
+
+    #[test]
+    fn status_lines_a_stopped_node_also_prints_are_not_treated_as_liveness() {
+        // THIS TEST REPLACES ONE THAT ASSERTED THE WRONG THING AND COULD NOT
+        // HAVE KNOWN BETTER. The old version said "`peers` is reported only by
+        // a running node", built a Snapshot by hand with that belief baked in,
+        // and passed. Running `status` against a directory whose node had just
+        // been killed printed peers, connections, mining and uptime exactly the
+        // same -- the node's own comment above `print_status_view` says the
+        // lines are identical whether a node answered or the files were read --
+        // so the screen said "running" with nothing running. A hand-built
+        // fixture can only ever confirm the belief that built it.
+        let ui = ui_plain();
+        let paths = Paths::new(Path::new("somewhere"));
+
+        // Exactly what a stopped directory answers: every live-looking field
+        // present, and zero. Measured, not imagined.
+        let stopped = Snapshot {
+            listening: None,
+            network: "veltris-public-testnet-1".into(),
+            height: Some(1451),
+            issuance: Some(145_100_000_000_000),
+            peers: Some(0),
+            connections: Some(0),
+            mempool: Some(0),
+            mining: Some(false),
+            index: "height 1451".into(),
+            ..Default::default()
+        };
+        let out = render_status(&ui, &stopped, &paths);
+        assert!(out.contains("not running"), "{out}");
+        // Chain figures are file state and stay.
+        assert!(out.contains("height     1451"), "{out}");
+        assert!(out.contains("index      height 1451"), "{out}");
+        // Live-only figures do not: "0 peers" from a stopped node reads as "you
+        // have no peers" rather than "nothing is running".
+        assert!(!out.contains("peers "), "{out}");
+        assert!(!out.contains("mempool"), "{out}");
+        assert!(!out.contains("mining"), "{out}");
+
+        let running = Snapshot {
+            listening: Some(28444),
+            network: "veltris-public-testnet-1".into(),
+            height: Some(10),
+            issuance: Some(100_000_000_000),
+            peers: Some(0),
+            connections: Some(0),
+            mempool: Some(0),
+            mining: Some(true),
+            ..Default::default()
+        };
+        let out = render_status(&ui, &running, &paths);
+        // Claimed no more broadly than the probe establishes.
+        assert!(out.contains("running (listening on port 28444)"), "{out}");
+        assert!(out.contains("1000 VLTR"), "{out}");
+        assert!(out.contains("mining     on"), "{out}");
+        // Having no peers is called out, because for every newcomer it will be
+        // true and it is not their mistake.
+        assert!(out.contains("nobody to synchronize with"), "{out}");
+    }
+
+    #[test]
+    fn the_expected_first_refusal_is_explained_and_every_other_one_is_not() {
+        let ui = ui_plain();
+        let paths = Paths::new(Path::new("home"));
+
+        // What a newcomer meets after `setup`: init made the wallet and the
+        // config, `status` is read-only and will not create a chain. Correct,
+        // and four paragraphs long.
+        let fresh = Snapshot {
+            refusal: "error: this command does not change anything, and reporting on the \
+                      chain in this data directory would have had to: /x/chain/net does not \
+                      exist. Creating it is initialisation, which a read-only command must \
+                      not do. Run `veltris-node start` to create the chain"
+                .into(),
+            ..Default::default()
+        };
+        assert!(is_not_started_yet(&fresh.refusal));
+        let out = render_status(&ui, &fresh, &paths);
+        assert!(out.contains("not started yet"), "{out}");
+        assert!(out.contains("veltris start"), "{out}");
+        assert!(
+            !out.contains("initialisation"),
+            "the wall of text is the thing being replaced: {out}"
+        );
+
+        // ANY OTHER REFUSAL IS STILL SHOWN IN FULL. A front end that
+        // paraphrases every refusal will one day paraphrase a real fault into
+        // a shrug, so the match is narrow and this pins it.
+        for other in [
+            "another process holds the wallet in /x (pid 42), and it did not identify itself",
+            "error: the chain could not be opened: record CRC mismatch at height 7",
+            "unauthorized: this node signs nothing for anyone",
+        ] {
+            assert!(!is_not_started_yet(other), "must not be swallowed: {other}");
         }
     }
 
     #[test]
-    fn color_is_opt_in() {
-        let plain = Ui { color: false };
-        assert_eq!(plain.green("x"), "x");
-        let colored = Ui { color: true };
-        assert!(colored.green("x").contains("\x1b["));
+    fn a_refusal_is_shown_as_a_refusal_and_not_as_zeroes() {
+        // A status screen that renders "height 0, peers 0" when the node could
+        // not be read at all is a screen that lies quietly.
+        let ui = ui_plain();
+        let paths = Paths::new(Path::new("somewhere"));
+        let snap = Snapshot {
+            refusal: "another process holds the wallet".into(),
+            ..Default::default()
+        };
+        let out = render_status(&ui, &snap, &paths);
+        assert!(out.contains("could not be read"), "{out}");
+        assert!(out.contains("another process holds the wallet"), "{out}");
+        assert!(!out.contains("height"), "nothing should be reported: {out}");
     }
 
     #[test]
-    fn parse_options_defaults_and_overrides() {
-        let o = parse_options(&["start".into()]).unwrap();
-        assert_eq!(o.command, "start");
-        assert_eq!(o.network, Network::Devnet);
-        assert_eq!(o.mine, "off");
+    fn gpu_mining_is_named_and_refused() {
+        let note = gpu_mining_note();
+        assert!(note.contains("not available"), "{note}");
+        assert!(note.contains("not part of the release"), "{note}");
+        // And the guide says so where a user would look for the switch.
+        let g = mining_guide(&ui_plain());
+        assert!(g.contains("GPU"), "{g}");
+        assert!(g.contains("not available"), "{g}");
+    }
+
+    #[test]
+    fn the_backup_guide_says_there_is_no_seed_phrase() {
+        // The single most dangerous wrong belief a user can bring from other
+        // coins: that a phrase of words can rebuild this wallet.
+        let g = backup_guide(&ui_plain(), &Paths::new(Path::new("home")));
+        assert!(g.contains("NO seed phrase"), "{g}");
+        assert!(g.contains("only copy"), "{g}");
+        assert!(g.contains("verify-backup"), "{g}");
+    }
+
+    #[test]
+    fn the_report_guide_refuses_to_ask_for_secrets() {
+        let g = report_guide(&ui_plain());
+        assert!(g.contains("Never include your wallet file"), "{g}");
+        assert!(g.contains("doctor"), "{g}");
+    }
+
+    #[test]
+    fn paths_put_the_node_directory_under_home() {
+        let p = Paths::new(Path::new("home"));
+        assert_eq!(p.node_dir, Path::new("home").join("node"));
+        // And nothing here names a wallet or a config: the node owns those.
+        assert!(!p.node_dir.join("wallet.json").exists());
+    }
+
+    #[test]
+    fn options_default_to_the_public_testnet_and_an_encrypted_wallet() {
+        let o = parse_options(&["setup".into()]).unwrap();
+        assert_eq!(o.command, "setup");
+        assert_eq!(o.network, Network::PublicTestnet);
+        assert_eq!(o.encryption, "passphrase");
+        assert!(!o.mine);
+
         let o = parse_options(&[
             "start".into(),
+            "--home".into(),
+            "/x".into(),
             "--network".into(),
-            "beta".into(),
+            "dev".into(),
             "--mine".into(),
-            "cpu".into(),
-            "--for".into(),
-            "30".into(),
         ])
         .unwrap();
-        assert_eq!(o.network, Network::Beta);
-        assert_eq!(o.mine, "cpu");
-        assert_eq!(o.run_for, Some(30));
-        // Bad mine mode rejected.
-        assert!(parse_options(&["start".into(), "--mine".into(), "quantum".into()]).is_err());
-        // No command → help.
-        assert_eq!(parse_options(&[]).unwrap().command, "help");
+        assert_eq!(o.home, PathBuf::from("/x"));
+        assert_eq!(o.network, Network::Development);
+        assert!(o.mine);
+
+        // An unknown network is refused by name rather than defaulted, because
+        // defaulting a network is how a fixture ends up on the wrong one.
+        let e = parse_options(&["setup".into(), "--network".into(), "beta".into()]).unwrap_err();
+        assert!(e.contains("unknown network"), "{e}");
+        let e =
+            parse_options(&["setup".into(), "--encryption".into(), "maybe".into()]).unwrap_err();
+        assert!(e.contains("passphrase"), "{e}");
+    }
+
+    #[test]
+    fn color_is_opt_in() {
+        assert!(!colors_enabled(true));
+        let ui = Ui { color: false };
+        assert_eq!(ui.red("x"), "x");
+        let ui = Ui { color: true };
+        assert!(ui.red("x").contains("\x1b["));
+    }
+
+    #[test]
+    fn usage_names_the_node_and_disclaims_holding_keys() {
+        let u = usage();
+        assert!(u.contains("veltris-node"), "{u}");
+        assert!(u.contains("holds no wallet"), "{u}");
+        for c in [
+            "setup", "start", "status", "address", "backup", "doctor", "report",
+        ] {
+            assert!(u.contains(c), "usage should list {c}: {u}");
+        }
     }
 }
