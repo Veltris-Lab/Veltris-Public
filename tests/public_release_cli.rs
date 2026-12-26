@@ -734,6 +734,75 @@ fn sq801_the_static_export_carries_nothing_of_the_operators_computer() {
              outside the file a reader was served"
         );
     }
+
+    // ---- what a reader has to be able to learn from it ------------------------
+    //
+    // A snapshot that is safe to publish but does not say what it is would still
+    // be useless, so the absences above are only half of it.
+
+    // Supply, so "is 30000000000 a lot" has an answer on the page itself.
+    assert!(
+        json.contains("\"max_supply_vltr\": \"40000000\""),
+        "the maximum supply belongs in the snapshot:\n{json}"
+    );
+    assert!(
+        json.contains("\"halving_interval_blocks\": 210000"),
+        "the emission schedule belongs in the snapshot:\n{json}"
+    );
+    assert!(
+        html.contains("maximum supply") && html.contains("halving every"),
+        "the page must state the supply and emission too"
+    );
+
+    // THE IMPORTANT ONE, and this fixture happens to contain both halves of it.
+    //
+    // Three blocks were mined, so their bodies are here and each must report a
+    // real count. The GENESIS BODY IS NOT STORED -- measured, not assumed: this
+    // assertion was first written the other way round and the export proved it
+    // wrong -- and for that row the honest answer is "not stored", NOT zero. A
+    // snapshot that printed 0 there would be stating that a block is empty when
+    // the truth is that this node cannot see inside it, and the two are not the
+    // same claim.
+    assert!(
+        json.contains("\"body_stored\": true") && json.contains("\"transactions\": 1"),
+        "each mined block's coinbase must be counted:\n{json}"
+    );
+    assert!(
+        json.contains("\"body_stored\": false") && json.contains("\"transactions\": null"),
+        "the block whose body is absent must report null, never a count:\n{json}"
+    );
+    assert!(
+        !json.contains("\"body_stored\": false, \"transactions\": 0"),
+        "an absent body must never be reported as an empty block:\n{json}"
+    );
+    assert!(
+        html.contains("coinbase only"),
+        "the page must distinguish a coinbase from a payment"
+    );
+    assert!(
+        html.contains("body not stored here"),
+        "and must say so plainly where it cannot see inside a block"
+    );
+
+    // Which chain this is, DERIVED rather than assumed. This fixture is on the
+    // private network, so a snapshot calling itself the public testnet would be
+    // a false statement about the reader's own chain -- which is what it said
+    // before this assertion existed, because the label was hardcoded.
+    assert!(
+        json.contains("\"kind\": \"a private or development network, not the public testnet\""),
+        "this fixture is NOT the public testnet and must not claim to be:\n{json}"
+    );
+    assert!(!html.contains("the public test network"), "nor on the page");
+
+    // And that mainnet is not launched, with the reason read from the profile.
+    assert!(
+        json.contains("\"mainnet\": {\"launched\": false, \"genesis\": null"),
+        "mainnet is not launched and its genesis is unset:\n{json}"
+    );
+    assert!(
+        html.contains("not launched"),
+        "the page must say mainnet is not launched"
+    );
 }
 
 /// `genesis` answers about the network the directory is on, not a default.

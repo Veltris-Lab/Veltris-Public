@@ -806,17 +806,59 @@ fn export_static(opts: &Options) -> Result<(), String> {
     let shown: Vec<_> = all[start..].iter().rev().collect();
 
     let pow = chain.pow_params();
-    let rows: Vec<(u64, String, u64, u32)> = shown
+    // `None` means THE BODY IS NOT STORED HERE, which is not the same as a block
+    // with no transactions, and the difference matters on exactly this chain: the
+    // recovered public testnet has two headers and one persisted body, so a
+    // snapshot that printed `0` for the other one would be stating as fact that a
+    // block is empty when the truth is that this node cannot see inside it.
+    // Headers carry no transaction count, so there is nothing to fall back on.
+    let rows: Vec<StaticRow> = shown
         .iter()
         .map(|h| {
-            let hash = chain
-                .frozen_chain()
-                .hash_at(h.height)
+            let raw = chain.frozen_chain().hash_at(h.height);
+            let hash = raw
                 .map(|b| hex32(&b))
                 .unwrap_or_else(|| "unknown".to_string());
-            (h.height, hash, h.timestamp, h.nbits)
+            let transactions = raw.and_then(|b| chain.body_by_hash(&b)).map(|body| {
+                let n = body.transactions.len();
+                // Economic rule, not a body rule: the coinbase is expected first.
+                // Reported as a count and a note, never inferred away.
+                (n, n.saturating_sub(1))
+            });
+            StaticRow {
+                height: h.height,
+                hash,
+                timestamp: h.timestamp,
+                nbits: h.nbits,
+                transactions,
+            }
         })
         .collect();
+
+    // THE SUPPLY IS REPORTED, NEVER DECIDED HERE. These are the consensus
+    // constants; this snapshot states them so a reader can see what fraction of
+    // the whole has been issued without having to trust a separate document.
+    let max_supply = veltris::MAX_SUPPLY_STARDUST;
+    let issued = s.economic_tip.cumulative_issuance;
+
+    // The mainnet line is READ FROM THE MAINNET PROFILE, not written here, so a
+    // launched mainnet could never leave this page claiming otherwise.
+    let mainnet = veltris::econ_node::mainnet::profile();
+    let mainnet_genesis = mainnet.genesis_hash_hex();
+    let mainnet_reason = mainnet.unavailable_reason();
+
+    // DERIVED, NOT ASSUMED. This command also exports private and development
+    // chains -- `sq801` exports one -- and a snapshot of a private chain that
+    // called itself "the public test network" would be a false statement about
+    // which chain the reader is looking at, written by me rather than measured.
+    // Identity is the test: the same id as the public testnet profile, or not it.
+    let kind = if profile.id == veltris::econ_node::public_testnet::profile().id {
+        "the public test network"
+    } else if profile.address_network == mainnet.address_network {
+        "the main network"
+    } else {
+        "a private or development network, not the public testnet"
+    };
 
     let mut json = String::new();
     json.push_str("{\n");
@@ -855,16 +897,64 @@ fn export_static(opts: &Options) -> Result<(), String> {
         "  \"pow\": {{\"scratchpad_bytes\": {}, \"iterations\": {}}},\n",
         pow.scratchpad_bytes, pow.iterations
     ));
+    json.push_str(&format!(
+        "  \"supply\": {{\"issued_stardust\": {}, \"issued_vltr\": \"{}\", \
+         \"max_supply_stardust\": {}, \"max_supply_vltr\": \"{}\", \
+         \"initial_block_reward_vltr\": {}, \"halving_interval_blocks\": {}}},\n",
+        issued,
+        veltris::types::format_vltr(issued),
+        max_supply,
+        veltris::types::format_vltr(max_supply),
+        veltris::types::INITIAL_BLOCK_REWARD_VLTR,
+        veltris::types::HALVING_INTERVAL_BLOCKS
+    ));
+    // Both networks, on every snapshot, so "which chain is this and is mainnet
+    // live" never needs a second source. `mainnet_genesis` is null until there
+    // is one, and that null IS the answer.
+    json.push_str("  \"networks\": {\n");
+    json.push_str(&format!(
+        "    \"this_snapshot\": {{\"network\": \"{}\", \"kind\": \"{}\", \
+         \"coins\": \"{}\"}},\n",
+        config.network,
+        kind,
+        if profile.address_network == mainnet.address_network {
+            "real coins"
+        } else {
+            "test coins, no value, do not carry to mainnet"
+        }
+    ));
+    json.push_str(&format!(
+        "    \"mainnet\": {{\"launched\": false, \"genesis\": {}, \"reason\": {}}}\n",
+        match mainnet_genesis {
+            Some(g) => format!("\"{g}\""),
+            None => "null".to_string(),
+        },
+        match mainnet_reason {
+            Some(r) => format!("\"{}\"", r.replace('"', "'")),
+            None => "null".to_string(),
+        }
+    ));
+    json.push_str("  },\n");
     json.push_str("  \"recent_blocks\": [\n");
-    for (i, (height, hash, ts, nbits)) in rows.iter().enumerate() {
+    for (i, r) in rows.iter().enumerate() {
+        // `null` where the body is absent. See the comment where rows are built:
+        // absent is not empty, and this file must not blur the two.
+        let (txs, payments) = match r.transactions {
+            Some((n, p)) => (n.to_string(), p.to_string()),
+            None => ("null".to_string(), "null".to_string()),
+        };
         json.push_str(&format!(
             "    {{\"height\": {}, \"hash\": \"{}\", \"timestamp_unix\": {}, \
-             \"timestamp_utc\": \"{}\", \"nbits\": \"{:08x}\"}}{}\n",
-            height,
-            hash,
-            ts,
-            veltris::logging::format_utc(*ts),
-            nbits,
+             \"timestamp_utc\": \"{}\", \"nbits\": \"{:08x}\", \"body_stored\": {}, \
+             \"transactions\": {}, \"payments_excluding_coinbase\": {}}}{}\n",
+            r.height,
+            r.hash,
+            r.timestamp,
+            veltris::logging::format_utc(r.timestamp),
+            r.nbits,
+            r.transactions.is_some(),
+            txs,
+            payments,
             if i + 1 == rows.len() { "" } else { "," }
         ));
     }
@@ -876,6 +966,15 @@ fn export_static(opts: &Options) -> Result<(), String> {
         &taken,
         &rows,
         chain.persisted_body_count(),
+        max_supply,
+        kind,
+        if profile.address_network == mainnet.address_network {
+            "Real coins."
+        } else {
+            "Test coins, no value, and they do not carry to mainnet."
+        },
+        mainnet_genesis,
+        mainnet_reason,
     );
 
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
@@ -907,12 +1006,34 @@ fn export_static(opts: &Options) -> Result<(), String> {
 /// operator's node would undo the whole reason this writes files. Styling is
 /// inline for the same reason: a stylesheet from a CDN is a third party
 /// watching everyone who reads the chain.
+/// One row of the snapshot's block table.
+///
+/// A named struct rather than a tuple because `transactions` is an `Option` whose
+/// `None` carries meaning -- the body is not stored, as against a block with no
+/// transactions -- and `(u64, String, u64, u32, Option<(usize, usize)>)` gives a
+/// reader no way to see that.
+struct StaticRow {
+    height: u64,
+    hash: String,
+    timestamp: u64,
+    nbits: u32,
+    /// `(transactions, payments excluding the coinbase)`, or `None` when this
+    /// node does not hold the body and therefore cannot say.
+    transactions: Option<(usize, usize)>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn static_page(
     network: &str,
     s: &veltris::econ_chain::ChainStatus,
     taken: &str,
-    rows: &[(u64, String, u64, u32)],
+    rows: &[StaticRow],
     bodies: usize,
+    max_supply: u64,
+    kind: &str,
+    coins: &str,
+    mainnet_genesis: Option<&str>,
+    mainnet_reason: Option<&str>,
 ) -> String {
     // Everything interpolated below is hex, a decimal number, or the network
     // id, and the network id is one of a fixed set the node accepts -- but it
@@ -992,22 +1113,91 @@ fn static_page(
         "<dt>utxo commitment</dt><dd>{}</dd>\n",
         hex32(&s.economic_tip.utxo_commitment)
     ));
+    let issued = s.economic_tip.cumulative_issuance;
+    h.push_str(&format!(
+        "<dt>maximum supply</dt><dd>{} ({} stardust)</dd>\n",
+        veltris::types::format_vltr(max_supply),
+        max_supply
+    ));
+    h.push_str(&format!(
+        "<dt>emission</dt><dd>{} VLTR per block, halving every {} blocks</dd>\n",
+        veltris::types::INITIAL_BLOCK_REWARD_VLTR,
+        veltris::types::HALVING_INTERVAL_BLOCKS
+    ));
+    // Integer arithmetic in ten-thousandths: a float here would print something
+    // like 0.00000025000000001 and invite the reader to wonder which digit is real.
+    let ten_thousandths = if max_supply == 0 {
+        0
+    } else {
+        (issued as u128 * 10_000 / max_supply as u128) as u64
+    };
+    // "0.00%" on a chain that HAS issued coins reads as a broken figure, and on
+    // this chain -- 100 of 40,000,000 -- that is exactly what two decimal places
+    // produce. So a non-zero amount below the resolution says so in words.
+    let share = if issued == 0 {
+        "none of the maximum".to_string()
+    } else if ten_thousandths == 0 {
+        "less than 0.01% of the maximum".to_string()
+    } else {
+        format!(
+            "{}.{:02}% of the maximum",
+            ten_thousandths / 100,
+            ten_thousandths % 100
+        )
+    };
+    h.push_str(&format!("<dt>issued so far</dt><dd>{share}</dd>\n"));
     h.push_str(&format!("<dt>bodies stored</dt><dd>{bodies}</dd>\n"));
     h.push_str("</dl>\n");
 
     h.push_str(&format!("<h2>{} most recent blocks</h2>\n", rows.len()));
     h.push_str("<div class=\"wrap\">\n");
-    h.push_str("<table>\n<tr><th>height</th><th>time (UTC)</th><th>nbits</th><th>hash</th></tr>\n");
-    for (height, hash, ts, nbits) in rows {
+    h.push_str(
+        "<table>\n<tr><th>height</th><th>time (UTC)</th><th>transactions</th>\
+         <th>nbits</th><th>hash</th></tr>\n",
+    );
+    for r in rows {
+        // "not stored" rather than a number this node cannot know. A dash or a
+        // zero would both read as "empty block".
+        let txs = match r.transactions {
+            Some((n, 0)) => format!("{n} (coinbase only)"),
+            Some((n, p)) => format!("{n} ({p} besides the coinbase)"),
+            None => "body not stored here".to_string(),
+        };
         h.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{:08x}</td><td class=\"h\">{}</td></tr>\n",
-            height,
-            veltris::logging::format_utc(*ts),
-            nbits,
-            hash
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{:08x}</td><td class=\"h\">{}</td></tr>\n",
+            r.height,
+            veltris::logging::format_utc(r.timestamp),
+            txs,
+            r.nbits,
+            r.hash
         ));
     }
     h.push_str("</table>\n</div>\n");
+
+    // WHICH NETWORK THIS IS, AND WHETHER MAINNET EXISTS. A reader who finds this
+    // page without its context should not have to work out whether these are
+    // coins worth anything, and the honest answer to "where is mainnet" is a
+    // plain no rather than silence.
+    h.push_str("<h2>Networks</h2>\n<dl>\n");
+    h.push_str(&format!(
+        "<dt>this snapshot</dt><dd>{net} — {}. {}</dd>\n",
+        escape_html(kind),
+        escape_html(coins)
+    ));
+    match (mainnet_genesis, mainnet_reason) {
+        (Some(g), _) => h.push_str(&format!(
+            "<dt>mainnet</dt><dd>genesis {}</dd>\n",
+            escape_html(g)
+        )),
+        (None, Some(r)) => h.push_str(&format!(
+            "<dt>mainnet</dt><dd>not launched — {}</dd>\n",
+            escape_html(r)
+        )),
+        (None, None) => {
+            h.push_str("<dt>mainnet</dt><dd>not launched — its genesis is unset.</dd>\n")
+        }
+    }
+    h.push_str("</dl>\n");
 
     h.push_str(
         "<footer>Test coins on a test network have no value and are not an investment. \
