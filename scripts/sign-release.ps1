@@ -111,6 +111,10 @@ if ((Test-Path -LiteralPath $sig) -and -not $Force) {
 foreach ($k in @($SecretKey, $PublicKey)) {
     if (-not (Test-RealFile $k)) { Deny "$k is not a regular file" }
 }
+# Absolute from here on. The downloader-equivalent verification below runs from
+# inside $Dir, so a key given as a relative path would be looked for in the
+# wrong directory and a good signature would be reported as unverifiable.
+$PublicKey = (Resolve-Path -LiteralPath $PublicKey).ProviderPath
 
 # The secret key must not live where it would be published or committed.
 $secretReal = (Resolve-Path -LiteralPath $SecretKey).ProviderPath
@@ -138,14 +142,37 @@ if (Test-Inside $secretReal $root) {
 # Patterns are built so this file does not match itself.
 function Find-PrivateKeyMaterial([string]$path) {
     $pem = 'BEGIN [A-Z ]*PRIVATE [K]EY'
-    $secret = '^untrusted comment: .*[s]ecret key\s*$'
+    # A MINISIGN SECRET KEY, AND NOT A MINISIGN SIGNATURE. Measured with
+    # minisign 2.0.1 on 2026-12-26:
+    #
+    #   secret key   untrusted comment: minisign2 encrypted secret key
+    #   SIGNATURE    untrusted comment: signature from minisign2 secret key
+    #
+    # Both end in "secret key", so the obvious pattern matches a signature as
+    # well -- and the first run of this script with a real key proved it.
+    # Having signed SHA256SUMS.txt and verified the result, the closing rescan
+    # found SHA256SUMS.txt.minisig, called it a secret key, and WITHDREW THE
+    # SIGNATURE IT HAD JUST MADE. Signing could never succeed. The stub used
+    # for the earlier refusal checks never produces a signature, so nothing
+    # short of a real key could have shown this.
+    #
+    # So a signature is excluded two ways: by its "signature from" wording, and
+    # by the `trusted comment:` line that every minisign signature carries and
+    # a secret key never does. Either would do; both are here because getting
+    # this wrong either blocks every release or lets a secret key through.
+    $secret = '^untrusted comment:.*[s]ecret key\s*$'
 
     # Text categories first. A file that is not valid text is handled below.
     try {
         $text = [IO.File]::ReadAllText($path, (New-Object System.Text.UTF8Encoding($false, $true)))
-        foreach ($line in ($text -split "`n")) {
+        $lines = $text -split "`n"
+        $isSignature = ($lines | Where-Object { $_ -match '^trusted comment:' }).Count -gt 0
+        foreach ($line in $lines) {
             if ($line -match $pem) { return 'a PEM private-key block' }
-            if ($line -match $secret) { return 'a minisign secret key' }
+            if ((-not $isSignature) -and ($line -notmatch 'signature from') -and
+                ($line -match $secret)) {
+                return 'a minisign secret key'
+            }
         }
     }
     catch {
@@ -235,6 +262,36 @@ if ($LASTEXITCODE -ne 0) {
     Deny "the new signature does not verify with $PublicKey (a different key pair?)" 1
 }
 Move-Item -LiteralPath $tmp -Destination $sig -Force
+
+# AND VERIFY IT THE WAY A DOWNLOADER WILL, which is not the same check. The
+# verification above passes `-x`, naming the signature file explicitly; nobody
+# downloading a release does that. Verifying-Downloads.md tells them to run
+#
+#     minisign -V -P <key> -m SHA256SUMS.txt
+#
+# and minisign finds the signature by NAME. Measured with minisign 2.0.1 on
+# 2026-12-26: `minisign -G` now generates an SLH-DSA key by default, whose
+# signatures are ~10 KB and are looked for as `SHA256SUMS.txt.minisig2`. Such a
+# signature passes the `-x` check above perfectly and is then invisible to the
+# published command -- and no minisign 0.x can read it at all. `-G -E` gives an
+# Ed25519 key, whose signature is ~280 bytes, is found as `.minisig`, and
+# verifies on both. Release-Authentication.md now says `-E` for that reason.
+#
+# A release that cannot be verified by its own published instructions is worse
+# than an unsigned one, because the failure looks like tampering. So this is
+# checked here rather than trusted, from inside $Dir so the lookup is the
+# downloader's.
+Push-Location -LiteralPath $Dir
+& minisign -V -q -p $PublicKey -m (Split-Path $sums -Leaf)
+$asDownloaded = $LASTEXITCODE
+Pop-Location
+if ($asDownloaded -ne 0) {
+    Remove-Item -LiteralPath $sig -Force
+    Deny ("the signature verifies only when named explicitly, not by the published command " +
+        "(minisign -V -P <key> -m $(Split-Path $sums -Leaf)). An SLH-DSA key does this: " +
+        'generate the release key with `minisign -G -E`. Nothing was signed') 1
+}
+
 if (Test-Path -LiteralPath $unsigned) { Remove-Item -LiteralPath $unsigned -Force }
 
 # ---- 5 no key material beside the release -----------------------------------

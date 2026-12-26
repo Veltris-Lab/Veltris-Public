@@ -77,6 +77,10 @@ fi
 for k in "$secret" "$public"; do
     [ -f "$k" ] && [ ! -L "$k" ] || refuse "$k is not a regular file"
 done
+# Absolute from here on. The downloader-equivalent verification below runs from
+# inside "$dir", so a key given as a relative path would be looked for in the
+# wrong directory and a good signature would be reported as unverifiable.
+public="$(realpath -- "$public")"
 secret_real="$(realpath -- "$secret")"
 case "$secret_real" in
     "$dir"/*) refuse "the secret key is inside the release directory, where it would be published" ;;
@@ -114,6 +118,27 @@ minisign -S -s "$secret" -m "$sums" -x "$tmp" -t "$comment" ||
 minisign -V -q -p "$public" -m "$sums" -x "$tmp" ||
     refuse "the new signature does not verify with $public (a different key pair?)" 1
 mv -f -- "$tmp" "$sig"
+
+# AND VERIFY IT THE WAY A DOWNLOADER WILL, which is not the same check. The
+# verification above passes -x, naming the signature file explicitly; nobody
+# downloading a release does that. Verifying-Downloads.md tells them to run
+#
+#     minisign -V -P <key> -m SHA256SUMS.txt
+#
+# and minisign finds the signature by NAME. Measured with minisign 2.0.1 on
+# 2026-12-26: `minisign -G` now generates an SLH-DSA key by default, whose
+# signatures are ~10 KB and are looked for as SHA256SUMS.txt.minisig2. Such a
+# signature passes the -x check above perfectly and is then invisible to the
+# published command, and no minisign 0.x can read it at all. `-G -E` gives an
+# Ed25519 key: ~280 bytes, found as .minisig, verifies on both.
+#
+# A release that cannot be verified by its own published instructions is worse
+# than an unsigned one, because the failure looks like tampering.
+( cd -- "$dir" && minisign -V -q -p "$public" -m "$(basename -- "$sums")" ) || {
+    rm -f -- "$sig"
+    refuse "the signature verifies only when named explicitly, not by the published command (minisign -V -P <key> -m $(basename -- "$sums")). An SLH-DSA key does this: generate the release key with \`minisign -G -E\`. Nothing was signed" 1
+}
+
 rm -f -- "$unsigned"
 
 # ---- 5 no key material beside the release ------------------------------------------------

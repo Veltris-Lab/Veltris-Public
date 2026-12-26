@@ -245,9 +245,36 @@ Ready, needing no key:
 Waiting on the owner, in order:
 
 1. install minisign on the signing machine
-2. `minisign -G -s <path on the signing media>` — **the owner runs this; nothing
-   in this repository generates a key, and the secret key and its password are
-   never read by, passed to, or stored by any script here**
+2. `minisign -G -E -p <public key file> -s <path on the signing media>` — **the
+   owner runs this; nothing in this repository generates a key, and the secret
+   key and its password are never read by, passed to, or stored by any script
+   here**
+
+   **`-E` is not optional, and it is new.** minisign 2.0 changed the default key
+   type to SLH-DSA, a post-quantum scheme. Measured with minisign 2.0.1 on
+   2026-12-26:
+
+   | key | `minisign -G` on 2.0.x | `minisign -G -E` |
+   | --- | --- | --- |
+   | type | SLH-DSA | Ed25519 |
+   | signature size | ~10 KB | ~280 bytes |
+   | signature looked for as | `SHA256SUMS.txt.minisig2` | `SHA256SUMS.txt.minisig` |
+   | readable by minisign 0.x | **no** | yes |
+   | found by the command in [Verifying-Downloads.md](Verifying-Downloads.md) | **no** | yes |
+
+   An SLH-DSA signature is not weaker — it is stronger, and one day it may be
+   the right choice. It is wrong *today* because almost every verifier has an
+   older minisign, and because a release nobody can verify with its own
+   published instructions is worse than an unsigned one: the failure looks like
+   tampering. Changing this later means publishing a new key, which is a
+   deliberate act, not a default.
+
+   `scripts/sign-release.ps1` and `scripts/sign-release.sh` now check this
+   themselves: after signing they verify a second time the way a downloader
+   does, from inside the release directory and without naming the signature
+   file. If that fails the signature is removed and the release stays UNSIGNED,
+   so a key of the wrong type cannot produce a release that looks authenticated
+   and is not.
 3. put the public key where it will be published, and the secret key under
    [Custody.md](Custody.md) §2
 4. run the signing step on a built bundle, which verifies before accepting
