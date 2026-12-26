@@ -1,10 +1,20 @@
 # Veltris public testnet — quick start
 
-> **Status: not live yet.** The public testnet (`veltris-public-testnet-1`) is
-> locked until its genesis, ports and seed nodes are published. Until the launch
-> announcement, `--network veltris-public-testnet-1` is refused with a message
-> saying so. Everything below is the exact procedure for launch day; the same
-> commands without `--network` already work on the private testnet.
+> **Status: the public testnet runs, and nobody is there to connect to yet.**
+> `veltris-public-testnet-1` has a fixed genesis and is what this build uses
+> when you do not pass `--network`. It is not refused.
+>
+> What is missing is other people. The release carries **no seed list**
+> (`public_testnet::DEFAULT_SEEDS` is deliberately empty), so a node you start
+> has nobody to synchronize with until somebody gives you a peer address. That
+> is requirement M-23, and it needs operators rather than code.
+>
+> This paragraph used to say the opposite — "not live yet", "locked until its
+> genesis … is published", "`--network veltris-public-testnet-1` is refused
+> with a message saying so". None of that has been true since the genesis
+> ceremony: `init --network veltris-public-testnet-1` succeeds. The refusal it
+> described belongs to **mainnet**, which is a different thing and is still
+> refused.
 
 Testnet VLTR has **no value**. The testnet may be reset. Never use a key or
 wallet from the testnet anywhere else, and never send real money to anyone who
@@ -48,6 +58,26 @@ cd veltris-testnet-linux-x86_64
 ```
 
 The examples below use `./veltris-node`; on Windows type `.\veltris-node.exe`.
+
+### The short way: `veltris`
+
+The bundle also contains `veltris`, a front end that runs `veltris-node` for
+you and explains each step as it goes. If you would rather not assemble the
+commands below by hand:
+
+```bash
+./veltris setup      # folder, config and encrypted wallet, with the reasons
+./veltris doctor     # checks your environment and says what is wrong
+./veltris start      # runs the node (add --mine to mine)
+./veltris status     # what it is doing
+./veltris backup     # how to back the wallet up, and how to check the copy
+```
+
+It holds no wallet and no key of its own: the passphrase goes straight to
+`veltris-node`, which asks for it itself. Everything it does, you can also do
+with the `veltris-node` commands below — it is a convenience, not a separate
+program with its own state. The rest of this page uses `veltris-node` directly,
+because that is what you will want when something needs investigating.
 
 ## 3. Create your node and wallet
 
@@ -94,7 +124,9 @@ the launch announcement and in `node.toml`).
 
 ## 5. Check your balance
 
-Stop the node first (Ctrl-C), then:
+You do not need to stop the node. `status` asks the running node if there is
+one and reads the files if there is not, and an encrypted wallet needs no
+passphrase for it:
 
 ```bash
 ./veltris-node status --dir my-node
@@ -107,7 +139,22 @@ wallet     500000000000 confirmed / 250000000000 available (stardust)
 
 Amounts are in **stardust**: 1 VLTR = 100,000,000 stardust. Newly mined coins
 become **available** after 100 more blocks have been mined on top of them.
-`./veltris-node address --dir my-node` prints your address again (node stopped).
+`./veltris-node address --dir my-node` prints your address again, running or
+not. (This page used to say both commands needed the node stopped. They do
+not: measured against a running node, both answer with exit 0.)
+
+### Showing the chain to other people
+
+```bash
+./veltris-node export-static --dir my-node --out site
+```
+
+writes `site/index.html` and `site/chain.json` — the height, the tip, what has
+been issued, and the most recent blocks. Put those two files on any static host
+and anyone can read them. They contain **no wallet, no address, no peer list,
+no port and no path from your computer**, the page runs no scripts and fetches
+nothing, and both say plainly that they are a snapshot and when it was taken.
+Your machine is never reachable from the published page. Re-run it to refresh.
 
 ## 6. Send testnet VLTR
 
@@ -134,8 +181,8 @@ it has accepted the payment.
 
 | You see | What it means |
 |---|---|
-| `network ... cannot be run yet` | The public testnet has not launched; wait for the announcement. |
-| `no peers and no seeds are configured` | This build has no published seeds for your network. Install the release from the launch announcement; its seeds are used automatically, even for a folder created earlier. |
-| height stays at 0 | Your node cannot reach the seeds: check your internet connection and firewall for outbound connections. |
-| `status` or `address` fails while the node runs | Stop the node first; these commands open the wallet, which the running node holds. |
+| `network ... cannot be run yet` | You asked for **mainnet**, which has no published genesis. The public testnet is not refused. |
+| `no peers and no seeds are configured` | Correct and expected: this release carries no seed list at all, for any network. Somebody has to give you a peer address, and then `peers = ["ADDRESS:PORT"]` in `node.toml`. No future release "turns seeds on" for a folder you already made. |
+| height stays at 0 | With no peer configured there is nothing to synchronize from, so this is the same condition as the row above. With a peer configured, check outbound connectivity to its address and port. |
+| `status` or `address` while the node runs | Both work while the node runs — they ask the running node, and an encrypted wallet needs no passphrase for them. You do **not** need to stop your node. |
 | `available` is lower than `confirmed` | Recently mined coins are waiting for 100 blocks to mature. |

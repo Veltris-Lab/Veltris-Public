@@ -127,7 +127,7 @@ likely to hit:
 
 | symptom | fix |
 |---|---|
-| `network ... cannot be run yet` | the public testnet has not launched (§0) |
+| `network ... cannot be run yet` | you asked for **mainnet**; the public testnet is not refused (§0) |
 | `warn    synchronization is failing` | no peer answered: check the outbound connection |
 | `could not bind p2p listener` | port in use, or `bind_address` is not yours |
 | `the chain … could not be opened` | another node already has this directory |
