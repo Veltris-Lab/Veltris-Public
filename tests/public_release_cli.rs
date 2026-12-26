@@ -360,9 +360,33 @@ fn status_and_address_are_answered_by_the_running_node_without_a_passphrase() {
         assert!(!t.contains(SECRET), "the passphrase leaked");
         assert!(!t.contains("Restore wallet.vwlt"), "{t}");
     }
-    // Every query cleaned up after itself.
-    let left = std::fs::read_dir(dir.join("query")).unwrap().count();
-    assert_eq!(left, 0, "query files left behind");
+    // EVERY QUERY CLEANED UP AFTER ITSELF -- IN THE DIRECTORY THE BUILD
+    // ACTUALLY USES. This read `dir.join("query")` and unwrapped it, which on
+    // Linux panicked with NotFound once the test got far enough to reach it.
+    // `query` is `LEGACY_QUERY_DIR`, documented as "the query directory this
+    // build will NEVER READ OR WRITE": a pre-cycle-15 `query` inherits its
+    // parent's permissions and so can never be shown to be private, which is
+    // why this build makes its own, "protected from the instant it exists".
+    // The live one is `QUERY_DIR`, `query.v2`.
+    //
+    // So the assertion was pointed at the one directory where cleanup cannot
+    // mean anything, and had it ever found that directory it would have passed
+    // for the wrong reason -- nothing writes there, so it is empty by
+    // construction. Both halves are now checked, and the second is the one with
+    // teeth: a `query` appearing would be a legacy object for an operator to
+    // inspect, not a tidy queue.
+    let left = match std::fs::read_dir(dir.join("query.v2")) {
+        // Absent means nothing was left behind, which is the property.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => panic!("query.v2 is present but unreadable: {e}"),
+        Ok(entries) => entries.count(),
+    };
+    assert_eq!(left, 0, "query files left behind in query.v2");
+    assert!(
+        !dir.join("query").exists(),
+        "this build never reads or writes the cycle-15 `query` namespace, so \
+         nothing of ours should have created it"
+    );
 
     let _ = node.kill();
     let _ = node.wait();
