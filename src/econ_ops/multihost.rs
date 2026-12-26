@@ -1526,6 +1526,65 @@ impl Run {
             for a in &s.actions {
                 out.push_str(&format!("         action   {a}\n"));
             }
+
+            // THE RELAY EVIDENCE, WHICH WAS COLLECTED AND THEN NEVER SHOWN.
+            //
+            // `RelayEvidence` already records which stage of propagation was
+            // reached -- `faucet_status` for the grant, `origin_held_after_secs`
+            // for the origin's own mempool, and per receiver the method, the
+            // address class, the poll count and the last answer. None of it was
+            // printed, and on a hosted runner the text report is the only
+            // output there is: run 51988259720 failed on ubuntu with "relayed
+            // never served it in 120 poll(s) over 60s; last answer: not-found"
+            // and nothing in the log said whether the origin had ever held the
+            // transaction at all. That is the difference between relay not
+            // carrying it and there being nothing to carry, and the run could
+            // not be read either way.
+            //
+            // Printing it changes no threshold, no deadline and no verdict.
+            if let Some(r) = &s.relay {
+                out.push_str(&format!(
+                    "         relay    txid {} from {} ({}), paid to {}\n",
+                    trim(&r.txid, 16),
+                    r.origin,
+                    r.faucet_status,
+                    trim(&r.recipient, 20)
+                ));
+                out.push_str(&format!(
+                    "                  origin held it: {}\n",
+                    match r.origin_held_after_secs {
+                        Some(s) => format!("yes, after {s:.1}s"),
+                        // The one that distinguishes "relay did not carry it"
+                        // from "the origin never had it to carry".
+                        None => "NO -- it was never seen in the origin's own \
+                                 mempool, so no relay could have carried it"
+                            .to_string(),
+                    }
+                ));
+                for rv in &r.receivers {
+                    out.push_str(&format!(
+                        "                  {} on {} [{}]: {}{}, {} poll(s), via {}, last answer: {}\n",
+                        rv.host,
+                        rv.relay,
+                        match rv.class {
+                            Some(AddrClass::Loopback) => "loopback",
+                            Some(AddrClass::Private) => "private",
+                            Some(AddrClass::Public) => "public",
+                            Some(AddrClass::Unusable) => "unusable",
+                            Some(AddrClass::Unresolved) => "unresolved",
+                            None => "address unknown",
+                        },
+                        if rv.observed { "HELD" } else { "did not hold" },
+                        match rv.after_secs {
+                            Some(s) => format!(" after {s:.1}s"),
+                            None => String::new(),
+                        },
+                        rv.polls,
+                        rv.method,
+                        rv.last_answer
+                    ));
+                }
+            }
         }
 
         // The last full set of readings, as a table: the state the fleet ended in
