@@ -168,10 +168,33 @@ pre-existing **L-3** — CAPTCHA is abstracted but not wired (disabled by defaul
 No new defect found.
 
 ### launcher (`src/launcher.rs`)
-**Verdict:** a usability wrapper with no protocol logic; it spawns `node` and polls
-RPC. Verified during RC3 that it prints the wallet **address only** and never the
-private key, in console or log. Panics are suppressed to a friendly one-line error
-unless `VELTRIS_DEBUG` is set. No defect found.
+
+> **THIS SECTION IS STALE AND IS NOT CURRENT COVERAGE.** It reviews the launcher
+> as it was before `bd614ca` (2026-12-26), which re-pointed it from the retired
+> prototype stack at the shipping economic node and wallet. The code it
+> describes — spawning `node` and polling RPC — no longer exists. The launcher
+> now drives `veltris-node` with `node.toml` and an encrypted `wallet.vwlt`, and
+> it has 20 of its own tests. **It has not been audited since.** Do not cite this
+> verdict as review coverage of the shipping launcher; it is kept because
+> deleting a past finding's record would lose the history, not because it still
+> holds.
+
+**Verdict (as of RC3, on code since replaced):** a usability wrapper with no
+protocol logic; it spawns `node` and polls RPC. Verified during RC3 that it
+prints the wallet **address only** and never the private key, in console or log.
+Panics are suppressed to a friendly one-line error unless `VELTRIS_DEBUG` is
+set. No defect found.
+
+**What has changed and would need reviewing.** The launcher no longer polls RPC:
+it reads the node's own `/status` observe endpoint over HTTP/1.1 and judges six
+distinct liveness outcomes, so that a port held by another service can never be
+reported as Veltris connectivity (`8056f1e`). It renders peers, sync, mempool
+and mining only for a node that answered on the configured genesis. It still
+handles no private keys: the binary contains no `--passphrase`,
+`passphrase-fd` or `VELTRIS_PASSPHRASE`, and passphrase prompting belongs to
+`veltris-node`, whose stderr the launcher inherits. The address-only property
+above was re-checked by hand on 2026-12-26 and still holds. None of that is a
+substitute for an audit pass.
 
 ### configuration (`src/node.rs` resolve/validate)
 **Verdict:** config is validated **before** startup — port collisions and in-use
