@@ -161,6 +161,16 @@ foreach ($b in $binaries) {
 # `../release/Reproducible-Builds.md` into a dead link in the shipped bundle,
 # which is the one place a dead link cannot be fixed by the reader.
 $docs = @(
+    # FIRST, AND AT THE TOP LEVEL ON PURPOSE. An extracted bundle showed a
+    # newcomer four executables and a docs/ folder of twenty files, with nothing
+    # saying which one to open -- and the obvious guess, veltris-node, is the
+    # wrong one. The closing line of this script named a document three
+    # directories down, which only helps somebody already reading its output.
+    #
+    # NO APOSTROPHES IN THIS BLOCK. package-testnet.sh reads this list with awk,
+    # matching single-quoted runs line by line, so two apostrophes on one
+    # comment line would be extracted as a document path.
+    'START-HERE.md',
     'docs/testnet/Mine-VLTR.md',
     'docs/testnet/Public-Testnet-Guide.md',
     'docs/testnet/Node-Operator-Guide.md',
@@ -460,7 +470,7 @@ Write-Host ""
 Get-ChildItem -Path $OutDir -Recurse -File |
     ForEach-Object { Write-Host ("  " + $_.FullName.Substring($OutDir.Length + 1)) }
 Write-Host ""
-Write-Host "Bundle ready. Start with docs/testnet/Public-Testnet-Guide.md."
+Write-Host "Bundle ready. Start with START-HERE.md, at the top of the bundle."
 
 
 

@@ -425,4 +425,4 @@ else
     echo "           scripts/sign-release.sh before publishing (Release-Checklist.md F3)."
 fi
 echo
-echo "Bundle ready. Start with docs/testnet/Public-Testnet-Guide.md."
+echo "Bundle ready. Start with START-HERE.md, at the top of the bundle."
