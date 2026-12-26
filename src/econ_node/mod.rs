@@ -2086,33 +2086,132 @@ fn open_wallet(
     Ok(wallet)
 }
 
-/// One mining round's grind: in slices of `slice` hashes, from nonce 0 upwards
-/// exactly as one call would, stopping after `max_hashes` or at `deadline`,
-/// whichever is first. At a real difficulty a single-threaded round of the
-/// default size runs for over a minute on one core, and the run loop — pulling
-/// peers' blocks, answering `send` and `status` — would wait for all of it.
+/// How many hashes the next slice should try: as many as are expected to fit in
+/// the time left, never more than `cap`, never more than remain, never zero.
+///
+/// THE SLICE IS A COUNT AND THE BUDGET IS A TIME, and converting one into the
+/// other was done once, statically, somewhere else. `default_hashes_per_round`
+/// in `config.rs` already does the conversion for the ROUND, from a model of
+/// "about 60 ns per unit" — and it is sound where it was calibrated: it assumes
+/// 63 ms a hash at 16 MiB / 2^19, and the measured release cost on this target
+/// is **48.9 ms**, so the round it sizes finishes inside its two seconds. What
+/// was missing is any conversion at the SLICE, which stayed a fixed 512 with
+/// [`MINING_ROUND_SECS`] checked only between slices.
+///
+/// That matters wherever the static model is wrong, and it is wrong by 26x in
+/// a debug build: 1,633 ms a hash, both figures measured with
+/// `veltrishash --benchmark --scratchpad-size 16`. The two places it bites:
+///
+/// * **Public testnet, debug.** The round is 31 hashes, so one slice is 31 and
+///   takes 50.6 s against a 2-second budget. A `status` query waiting 30 s gets
+///   no answer, and the node's own status lines come ~50 s apart — which is
+///   exactly the spacing recorded in the probe that found this.
+/// * **Private testnet, any build where a hash is slow.** Its 256 KiB is below
+///   the 8 MiB spec minimum, so the round keeps the flat 200,000 and the 512
+///   slice is live: about 9.8 s a slice in a debug binary.
+///
+/// **In a release build on the public testnet there is no overrun**, so this
+/// corrects a slow-hash and debug-build condition, not the shipping release on
+/// that network. It is still worth having: the static model is calibrated to
+/// one machine, and participants will not all have that machine. Where the
+/// model is already right this function returns the cap and changes nothing.
+///
+/// Two stale figures to distrust on the way past. `mining_progress` records
+/// "about 22.7 ms" from `sq793`; that was the reduced CI tier of 1,024
+/// iterations (18.8 ms here), not the 524,288 the network runs. And
+/// `veltrishash --benchmark` prints "VeltrisHash is NOT wired into consensus;
+/// live mining still uses SHA-256", which is true of the retired prototype and
+/// false here: `header_pow_hash` calls `veltris_hash_from_seed`.
+///
+/// `cost` is the average measured so far. The first slice has no measurement to
+/// work from, so it is one hash: the probe costs at most one hash's time and
+/// every slice after it is sized from evidence.
+fn next_slice(cost: Option<Duration>, left: Duration, cap: u64, remaining: u64) -> u64 {
+    let want = match cost {
+        // No measurement yet: one hash, which is also the measurement.
+        None => 1,
+        // A hash that somehow cost no measurable time cannot divide the budget;
+        // fall back to the cap rather than to a division by zero.
+        Some(c) if c.is_zero() => cap,
+        Some(c) => {
+            let fits = left.as_nanos() / c.as_nanos();
+            // Always at least one, so a round that is already over its budget
+            // still makes progress rather than spinning on a zero-size slice.
+            u64::try_from(fits).unwrap_or(u64::MAX).max(1)
+        }
+    };
+    want.min(cap.max(1)).min(remaining)
+}
+
+/// One mining round's grind: in slices sized to the time left, from nonce 0
+/// upwards exactly as one call would, stopping after `max_hashes` or at
+/// `deadline`, whichever is first. At a real difficulty a single-threaded round
+/// of the default size runs for over a minute on one core, and the run loop —
+/// pulling peers' blocks, answering `send` and `status` — would wait for all of
+/// it.
+///
+/// `cap` bounds a slice from above; the time left bounds it from below. Nothing
+/// here touches the proof-of-work function, the difficulty policy, the target,
+/// the supply or the emission schedule: the same nonces are tried in the same
+/// order against the same target, and only the number tried between two reads
+/// of the clock has changed.
 fn grind_round(
     template: &crate::block_template::BlockTemplate,
     max_hashes: u64,
     deadline: Instant,
-    slice: u64,
+    cap: u64,
     stop: &AtomicBool,
 ) -> Option<crate::block_template::MinedBlock> {
+    grind_round_with(max_hashes, deadline, cap, |start, n| {
+        match mine_template(template, start, n, stop) {
+            Ok(m) => Ok(Some(m)),
+            Err(crate::block_template::MineError::Exhausted { .. }) => Ok(None),
+            Err(_) => Err(()),
+        }
+    })
+}
+
+/// The scheduling half of [`grind_round`], with the grinding passed in.
+///
+/// SPLIT SO THE SCHEDULE CAN BE MEASURED WITHOUT WAITING FOR REAL HASHES. A
+/// control that demonstrates responsiveness under an expensive hash has to be
+/// able to state what "expensive" is; with the real function it would have to
+/// spend 48.9 ms per hash to find out, and in a debug test binary 1,633 ms.
+/// `sd641_a_slow_hash_still_yields_within_its_round` injects the cost instead,
+/// so the property is checked deterministically and in milliseconds.
+fn grind_round_with<T, F>(max_hashes: u64, deadline: Instant, cap: u64, mut grind: F) -> Option<T>
+where
+    F: FnMut(u64, u64) -> Result<Option<T>, ()>,
+{
     let mut start = 0u64;
+    let mut cost: Option<Duration> = None;
+    let round_began = Instant::now();
     loop {
-        let n = slice.max(1).min(max_hashes.saturating_sub(start));
+        let left = deadline.saturating_duration_since(Instant::now());
+        let n = next_slice(cost, left, cap, max_hashes.saturating_sub(start));
         if n == 0 {
             return None;
         }
-        match mine_template(template, start, n, stop) {
-            Ok(m) => return Some(m),
-            Err(crate::block_template::MineError::Exhausted { .. }) => {
+        match grind(start, n) {
+            Ok(Some(found)) => return Some(found),
+            Ok(None) => {
                 start += n;
+                // THE AVERAGE OVER EVERY HASH OF THE ROUND, not over the last
+                // slice alone. The first slice is one hash, and one hash is a
+                // sample of one; a single unlucky probe would otherwise set the
+                // size of every slice after it. Dividing the whole round's
+                // elapsed time by the whole round's hashes lets the estimate
+                // settle as the round goes on.
+                let per = round_began.elapsed().as_nanos() / u128::from(start);
+                cost = Some(Duration::from_nanos(
+                    // Never zero: the next slice divides by it.
+                    u64::try_from(per).unwrap_or(u64::MAX).max(1),
+                ));
                 if Instant::now() >= deadline {
                     return None;
                 }
             }
-            Err(_) => return None,
+            Err(()) => return None,
         }
     }
 }

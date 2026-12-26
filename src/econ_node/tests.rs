@@ -1267,24 +1267,52 @@ fn a_peer_can_synchronize_from_a_continuously_mining_node() {
 
 // ================== operator surface (Phase 126 M2) ==================
 
-/// Read one HTTP response from the operator surface. Returns (status, body).
+/// A transport failure, reported in place of an HTTP status. Not a status the
+/// surface can ever return, so no caller can confuse the two.
+const NO_ANSWER: u16 = 0;
+
+/// Read one HTTP response from the operator surface. Returns (status, body),
+/// or [`NO_ANSWER`] and an empty body when the exchange never completed.
+///
+/// A TRANSPORT FAILURE IS A RESULT, NOT A PANIC. `taking_a_reading_does_not_
+/// hold_the_chain_lock` opens a new connection per request in a tight loop
+/// with no pause, so the listener's backlog can overflow and a connection that
+/// `connect` already accepted can be reset before the request is written. That
+/// is the surface shedding load from one client, which is what it is there to
+/// do -- it is not a reading that held the chain, and it is not what that test
+/// measures. The helper used to `unwrap()` the write, so the first reset
+/// panicked the scraper THREAD; the test then died on `scraper finished:
+/// Any { .. }` with the real cause in a separate panic line, which is how the
+/// Linux run at `d2f03f0` reported it (`BrokenPipe`, os error 32, at the
+/// write). The subject of that test had already passed by then: mining had
+/// completed, so nothing was holding the chain.
+///
+/// Callers that need an answer assert on the code, so [`NO_ANSWER`] fails them
+/// by their own assertion, with the code in the message.
 fn http_get(addr: std::net::SocketAddr, path: &str) -> (u16, String) {
     use std::io::{Read, Write};
-    let mut s = std::net::TcpStream::connect(addr).expect("connect to operator surface");
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    write!(
+    let Ok(mut s) = std::net::TcpStream::connect(addr) else {
+        return (NO_ANSWER, String::new());
+    };
+    if s.set_read_timeout(Some(Duration::from_secs(5))).is_err() {
+        return (NO_ANSWER, String::new());
+    }
+    if write!(
         s,
         "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     )
-    .unwrap();
-    s.flush().unwrap();
+    .is_err()
+        || s.flush().is_err()
+    {
+        return (NO_ANSWER, String::new());
+    }
     let mut raw = String::new();
     let _ = s.read_to_string(&mut raw);
     let code = raw
         .split_whitespace()
         .nth(1)
         .and_then(|c| c.parse::<u16>().ok())
-        .unwrap_or(0);
+        .unwrap_or(NO_ANSWER);
     let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
     (code, body)
 }
@@ -1360,8 +1388,26 @@ fn the_operator_surface_exposes_no_wallet_and_no_control() {
     let addr = node.observe_addr().expect("bound");
     mine(&mut node, 1);
 
-    let (_, status) = http_get(addr, "/status");
-    let (_, metrics) = http_get(addr, "/metrics");
+    // A SCAN OF NOTHING FINDS NOTHING. These two reads used to discard the
+    // status code, so an exchange that never completed left an empty body and
+    // every "did not leak" assertion below passed on it. A privacy control
+    // that passes when it read nothing is not a control, so the answer is
+    // established before it is searched.
+    let (status_code, status) = http_get(addr, "/status");
+    let (metrics_code, metrics) = http_get(addr, "/metrics");
+    for (what, code, body) in [
+        ("/status", status_code, &status),
+        ("/metrics", metrics_code, &metrics),
+    ] {
+        assert_eq!(
+            code, 200,
+            "{what} did not answer, so searching its body for leaked fields proves nothing (body: {body:?})"
+        );
+        assert!(
+            !body.is_empty(),
+            "{what} answered 200 with an empty body, so the search below is vacuous"
+        );
+    }
     for body in [&status, &metrics] {
         let lower = body.to_lowercase();
         for forbidden in [
@@ -25505,5 +25551,117 @@ fn sq937_markers_are_invisible_to_the_existing_listings() {
         names.iter().filter(|n| n.ends_with(".tseq")).count(),
         3,
         "PRECONDITION: three markers are on disk; got {names:?}"
+    );
+}
+
+// ===========================================================================
+// SD640 / SD641: the mining round yields on a clock, not on a hash count
+// ===========================================================================
+
+/// SD640: `next_slice` converts the time left into a hash count.
+///
+/// THE DEFECT THIS PINS IS A CONVERSION THAT HAPPENED ONCE, STATICALLY.
+/// `default_hashes_per_round` sizes the round from a model of 60 ns per unit,
+/// and that model is sound where it was calibrated -- it assumes 63 ms a hash
+/// at 16 MiB / 2^19 and the measured release cost here is 48.9 ms. The slice
+/// did no conversion at all: a fixed 512, with the deadline read only between
+/// slices. Where the model is wrong the round overruns, and it is wrong by 26x
+/// in a debug build at 1,633 ms a hash. Both figures measured on this target
+/// with `veltrishash --benchmark --scratchpad-size 16`.
+///
+/// The numbers below are those measurements, so if the hash ever gets
+/// dramatically cheaper this test says what it was written against rather than
+/// silently passing for a new reason.
+#[test]
+fn sd640_the_slice_is_sized_from_the_time_left_not_from_a_constant() {
+    use super::next_slice;
+    const CAP: u64 = 512;
+    let budget = Duration::from_secs(2);
+
+    // No measurement yet: one hash, which is itself the measurement. A probe
+    // cannot be larger than this or the first slice is the whole defect again.
+    assert_eq!(next_slice(None, budget, CAP, u64::MAX), 1);
+
+    // Release, mainnet parameters: 48.9 ms. Two seconds fits about 40. The
+    // round is capped at 31 on this network by `default_hashes_per_round`, so
+    // in release the cap binds first and nothing here changes what runs --
+    // which is the point: this is a floor under the budget, not a new policy.
+    let release = Duration::from_micros(48_914);
+    let n = next_slice(Some(release), budget, CAP, u64::MAX);
+    assert!(
+        (38..=42).contains(&n),
+        "2s / 48.9ms is about 40 hashes, got {n}"
+    );
+    assert!(n < CAP, "the whole point is that it is far below {CAP}");
+
+    // Debug, mainnet parameters: 1,633 ms. One hash already overruns a
+    // 2-second round, so the slice is one and the round returns after it.
+    let debug = Duration::from_micros(1_633_325);
+    assert_eq!(next_slice(Some(debug), budget, CAP, u64::MAX), 1);
+
+    // A cheap hash is still capped: this is a yield budget, not a target rate.
+    let cheap = Duration::from_nanos(100);
+    assert_eq!(next_slice(Some(cheap), budget, CAP, u64::MAX), CAP);
+
+    // Fewer hashes left than fit in the time: the remaining count wins.
+    assert_eq!(next_slice(Some(release), budget, CAP, 7), 7);
+
+    // ALREADY OVER BUDGET, AND STILL ONE. A zero-size slice would spin the
+    // round without ever hashing, which is a livelock wearing the costume of a
+    // deadline check.
+    assert_eq!(next_slice(Some(release), Duration::ZERO, CAP, u64::MAX), 1);
+
+    // A hash too fast to measure must not divide the budget.
+    assert_eq!(next_slice(Some(Duration::ZERO), budget, CAP, u64::MAX), CAP);
+}
+
+/// SD641: a deliberately slow hash still gives the run loop its round back.
+///
+/// THE CONDITION IS INJECTED, NOT WAITED FOR. To demonstrate this property
+/// against the real function the test would have to spend 48.9 ms a hash in
+/// release and 1,633 ms in a debug test binary, where a single old-style slice
+/// of 512 took 13.9 minutes -- which is why no existing test covered it. The
+/// cost here is a sleep, so the schedule is measured in milliseconds and the
+/// result does not depend on how fast this machine is.
+#[test]
+fn sd641_a_slow_hash_still_yields_within_its_round() {
+    use super::grind_round_with;
+
+    // 20 ms a hash, against a 100 ms round: about 5 hashes should fit, and the
+    // old fixed slice of 512 would have run for 10.2 seconds -- 102 rounds.
+    const PER_HASH: Duration = Duration::from_millis(20);
+    let budget = Duration::from_millis(100);
+    let attempted = AtomicU64::new(0);
+
+    let began = Instant::now();
+    let found: Option<()> = grind_round_with(u64::MAX, began + budget, 512, |_start, n| {
+        attempted.fetch_add(n, Ordering::Relaxed);
+        std::thread::sleep(PER_HASH * u32::try_from(n).unwrap());
+        Ok(None)
+    });
+    let took = began.elapsed();
+
+    assert!(
+        found.is_none(),
+        "nothing can be found: the grind never succeeds"
+    );
+
+    // THE PROPERTY: the round ends near its budget, not near its hash count.
+    // One slice may overshoot -- the clock is read between slices, so the last
+    // one is paid for in full -- so the bound allows the budget plus a slice,
+    // and nothing like the 10.2 seconds the fixed count would have cost.
+    assert!(
+        took < budget * 4,
+        "a {budget:?} round took {took:?}; the run loop waited that long for \
+         status, send, sync and shutdown"
+    );
+
+    // And it did roughly the work the time allowed, which is the other half:
+    // yielding early by doing nothing would also pass a timing bound alone.
+    let n = attempted.load(Ordering::Relaxed);
+    assert!(
+        (2..=12).contains(&n),
+        "100ms at 20ms a hash is about 5 hashes; got {n}, and the constant it \
+         replaced was 512"
     );
 }

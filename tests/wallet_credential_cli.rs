@@ -62,6 +62,94 @@ fn run(args: &[&str], input: Option<&[u8]>, creds: Option<&Path>) -> Output {
     }
 }
 
+/// A spare loopback port: bound, read, released.
+fn spare_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Run the node once so the chain stores exist, then stop it.
+///
+/// `init` CREATES A WALLET AND A CONFIGURATION, NOT A CHAIN. Creating the
+/// chain stores is initialisation, and `status` is read-only, so since
+/// `dd2d0d8` (2026-12-12) it refuses rather than create them. That refusal is
+/// correct and is kept; what was stale was this fixture, written on
+/// 2026-10-05 and never reconciled because the suite is `#[cfg(unix)]` and
+/// did not compile on Linux until 2026-12-23.
+///
+/// The ports are replaced first. `init` writes the public testnet's fixed
+/// 29444/29445/29446, and `cargo test` runs this binary's tests on threads of
+/// ONE process, so two directories started on those defaults would collide.
+fn create_chain(dir: &Path, passphrase: Option<&[u8]>) {
+    const KEYS: [&str; 3] = ["p2p_port", "relay_port", "observe_port"];
+    let path = dir.join("node.toml");
+    let toml = std::fs::read_to_string(&path).expect("read node.toml");
+    let mut patched = 0usize;
+    let out: Vec<String> = toml
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            match KEYS.iter().find(|k| {
+                trimmed
+                    .strip_prefix(**k)
+                    .is_some_and(|rest| rest.trim_start().starts_with('='))
+            }) {
+                Some(k) => {
+                    patched += 1;
+                    format!("{k} = {}", spare_port())
+                }
+                None => line.to_string(),
+            }
+        })
+        .collect();
+    assert_eq!(
+        patched,
+        KEYS.len(),
+        "node.toml named {patched} of {} listeners, so this node would keep a \
+         default port and collide with another test",
+        KEYS.len()
+    );
+    std::fs::write(&path, out.join("\n") + "\n").expect("write node.toml");
+
+    let mut args = vec!["start", "--dir", d(dir)];
+    if passphrase.is_some() {
+        args.extend(["--passphrase-fd", "0"]);
+    }
+    let mut c = Command::new(NODE);
+    c.args(&args)
+        .env_remove("CREDENTIALS_DIRECTORY")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    c.stdin(if passphrase.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    let mut child = c.spawn().expect("start veltris-node");
+    if let Some(bytes) = passphrase {
+        let _ = child.stdin.take().unwrap().write_all(bytes);
+    }
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        if run(&["status", "--dir", d(dir)], None, None)
+            .status
+            .success()
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the node never answered `status`, so the chain stores were never created"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// A new encrypted directory, created through `--passphrase-fd 0`.
 fn encrypted(tag: &str) -> (PathBuf, String) {
     let dir = scratch(tag).join("node");
@@ -106,6 +194,11 @@ fn plaintext(tag: &str) -> PathBuf {
 #[cfg(unix)] // a passphrase source: none on Windows yet (OPEN-6)
 fn init_passphrase_creates_an_encrypted_wallet_and_it_unlocks_once_per_command() {
     let (dir, address) = encrypted("roundtrip");
+    // The supported sequence: `init`, then one `start`, before a read-only
+    // command is asked about the chain. Before the wallet bytes are read, so
+    // the "unchanged" assertion at the end compares against a directory that
+    // has already been started once.
+    create_chain(&dir, Some(format!("{SECRET}\n").as_bytes()));
     let wallet = std::fs::read(dir.join("wallet.vwlt")).unwrap();
     assert!(!wallet.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()));
     let toml = std::fs::read_to_string(dir.join("node.toml")).unwrap();
@@ -177,6 +270,10 @@ fn an_encrypted_wallet_without_a_passphrase_is_refused_at_once() {
 #[cfg(unix)] // a passphrase source: none on Windows yet (OPEN-6)
 fn a_wrong_passphrase_is_refused_and_nothing_changes() {
     let (dir, _) = encrypted("wrong");
+    // Without this, `status` refuses for the chain's absence BEFORE the wallet
+    // is reached, so the test would be measuring the wrong refusal -- and the
+    // assertion below, that the message names the wallet, is the whole point.
+    create_chain(&dir, Some(format!("{SECRET}\n").as_bytes()));
     let wallet = std::fs::read(dir.join("wallet.vwlt")).unwrap();
     for cmd in ["address", "status"] {
         let o = run(
@@ -445,7 +542,19 @@ fn historical_without_a_passphrase_source_encryption_is_refused_and_nothing_chan
 /// the two protections refuses first is deliberately not asserted here --
 /// that is the next test's job -- because a test that pins the ORDER of two
 /// independent refusals fails whenever either is strengthened.
+///
+/// WINDOWS ONLY, AND THE REASON IS THE SUBJECT. "No usable passphrase source"
+/// here means `--passphrase-fd 0`, which Windows refuses because OPEN-6 is not
+/// implemented. ON LINUX THAT FLAG WORKS, so every command below succeeds and
+/// the test fails -- which is exactly what the 2026-12-25 run reported. The
+/// premise is a platform gap, not a cross-platform property, so the test is
+/// gated to the platform where the premise holds, and
+/// `encryption_with_no_passphrase_source_at_all_changes_nothing` asserts the
+/// same properties on Unix by supplying no source rather than an unsupported
+/// one. Gating it is not weakening it: on Linux it was asserting that a
+/// WORKING feature must fail.
 #[test]
+#[cfg(windows)]
 fn encryption_without_a_passphrase_source_changes_nothing() {
     // A fresh encrypted init must leave no directory at all.
     let fresh = scratch("nosource_init").join("node");
@@ -570,7 +679,19 @@ fn encryption_without_a_passphrase_source_changes_nothing() {
 /// changes which refusal fires -- so the acknowledgement gate is what was
 /// stopping the first call, and the passphrase gate is what stops the second.
 /// Neither is carrying the other.
+///
+/// WINDOWS ONLY, AND SAY WHY PLAINLY: THE SECOND "PROTECTION" IS AN
+/// UNIMPLEMENTED FEATURE. The doc above already names it -- OPEN-6's missing
+/// Windows passphrase source. On Linux that source exists, so once the
+/// acknowledgement is supplied the encryption SUCCEEDS, and the 2026-12-25 run
+/// reported exactly that: `wallet encrypted and verified` where the test
+/// demanded a refusal. Anyone reading this test on Windows could reasonably
+/// conclude the shipping product has two layers here. It has one layer and one
+/// gap, and the gap closes the day OPEN-6 is implemented.
+/// `the_backup_acknowledgement_is_load_bearing_on_its_own` asserts the layer
+/// that is real, on the platform where the other is absent.
 #[test]
+#[cfg(windows)]
 fn both_protections_are_independently_load_bearing() {
     let dir = plaintext("layers");
 
@@ -618,6 +739,179 @@ fn both_protections_are_independently_load_bearing() {
         unacknowledged, acknowledged,
         "satisfying the acknowledgement changed nothing, so one of the two \
          protections is not real"
+    );
+}
+
+/// The Unix counterpart of `encryption_without_a_passphrase_source_changes_
+/// nothing`: the same properties, with the source actually absent.
+///
+/// On Unix `--passphrase-fd` works, so the way to have no passphrase source is
+/// to supply none and leave stdin closed. The assertions are the ones the
+/// Windows test makes -- the command fails, every byte of the wallet and the
+/// config is identical afterwards, nothing new is in the directory, and the
+/// passphrase never appears in the output.
+#[test]
+#[cfg(unix)]
+fn encryption_with_no_passphrase_source_at_all_changes_nothing() {
+    // A fresh encrypted init with no source must leave no directory at all.
+    let fresh = scratch("nosource_unix_init").join("node");
+    let o = run(
+        &[
+            "init",
+            "--dir",
+            d(&fresh),
+            "--wallet-encryption",
+            "passphrase",
+        ],
+        None,
+        None,
+    );
+    let t = text(&o);
+    assert!(!o.status.success(), "an encrypted init with no source: {t}");
+    assert!(!fresh.join("node.toml").exists(), "no node.toml: {t}");
+    assert!(!fresh.join("wallet.vwlt").exists(), "no wallet: {t}");
+
+    // And on an existing plaintext directory, nothing moves -- with the
+    // acknowledgement supplied as well, so the refusal below is the missing
+    // source and not the backup gate.
+    let dir = plaintext("nosource_unix");
+    let wallet = std::fs::read(dir.join("wallet.vwlt")).unwrap();
+    let toml = std::fs::read(dir.join("node.toml")).unwrap();
+    let before = listing(&dir);
+    for args in [
+        vec!["wallet", "encrypt", "--dir", d(&dir)],
+        vec![
+            "wallet",
+            "encrypt",
+            "--dir",
+            d(&dir),
+            "--acknowledge-plaintext-backup",
+        ],
+    ] {
+        let o = run(&args, None, None);
+        let t = text(&o);
+        assert!(!o.status.success(), "{args:?} succeeded: {t}");
+        assert!(!t.contains(SECRET), "{args:?} echoed a passphrase");
+        assert_eq!(
+            std::fs::read(dir.join("wallet.vwlt")).unwrap(),
+            wallet,
+            "{args:?} changed the wallet"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("node.toml")).unwrap(),
+            toml,
+            "{args:?} changed node.toml"
+        );
+        assert_eq!(
+            listing(&dir),
+            before,
+            "{args:?} left a file behind -- a refused encryption writes nothing"
+        );
+    }
+}
+
+/// THE UNIX NEGATIVE CONTROL, and the one that was missing.
+///
+/// `both_protections_are_independently_load_bearing` separates the
+/// acknowledgement gate from OPEN-6's absent Windows passphrase source. On
+/// Unix there is no second gap to separate it from, so the question becomes
+/// the one that actually matters for the shipping product: IS THE
+/// ACKNOWLEDGEMENT LOAD-BEARING BY ITSELF? Without it the command must refuse
+/// and name it; with it, and with a real passphrase source, the encryption
+/// must go through and produce the backup it warned about. If the gate were
+/// decorative the first arm would pass anyway, so both arms are here.
+#[test]
+#[cfg(unix)]
+fn the_backup_acknowledgement_is_load_bearing_on_its_own() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = plaintext("ack_unix");
+    let wallet = std::fs::read(dir.join("wallet.vwlt")).unwrap();
+    let before = listing(&dir);
+
+    // 1. No acknowledgement: refused, naming what is needed, changing nothing.
+    let o = run(
+        &[
+            "wallet",
+            "encrypt",
+            "--dir",
+            d(&dir),
+            "--passphrase-fd",
+            "0",
+        ],
+        Some(SECRET.as_bytes()),
+        None,
+    );
+    let refused = text(&o);
+    assert!(
+        !o.status.success(),
+        "the backup gate let it through: {refused}"
+    );
+    assert!(
+        refused.contains("--acknowledge-plaintext-backup"),
+        "the refusal must name the acknowledgement: {refused}"
+    );
+    assert!(!refused.contains(SECRET), "the passphrase was echoed");
+    assert_eq!(
+        std::fs::read(dir.join("wallet.vwlt")).unwrap(),
+        wallet,
+        "a refused encryption changed the wallet"
+    );
+    assert_eq!(listing(&dir), before, "a refused encryption left a file");
+
+    // 2. Acknowledged, with a real source: it proceeds.
+    let o = run(
+        &[
+            "wallet",
+            "encrypt",
+            "--dir",
+            d(&dir),
+            "--acknowledge-plaintext-backup",
+            "--passphrase-fd",
+            "0",
+        ],
+        Some(SECRET.as_bytes()),
+        None,
+    );
+    let done = text(&o);
+    assert!(o.status.success(), "{done}");
+    assert!(!done.contains(SECRET), "the passphrase was echoed: {done}");
+    assert_ne!(
+        std::fs::read(dir.join("wallet.vwlt")).unwrap(),
+        wallet,
+        "the wallet is byte-identical, so nothing was encrypted"
+    );
+    assert!(
+        std::fs::read_to_string(dir.join("node.toml"))
+            .unwrap()
+            .contains("encryption = \"passphrase\""),
+        "node.toml does not record the encryption: {done}"
+    );
+
+    // 3. And the backup it warned about exists, private, holding the old bytes.
+    let new_entries: Vec<String> = listing(&dir)
+        .into_iter()
+        .filter(|n| !before.contains(n))
+        .collect();
+    let backup: Vec<&String> = new_entries
+        .iter()
+        .filter(|n| n.contains("plaintext-backup"))
+        .collect();
+    assert_eq!(
+        backup.len(),
+        1,
+        "expected exactly one plaintext backup, found {new_entries:?}"
+    );
+    let path = dir.join(backup[0]);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        wallet,
+        "the backup does not hold the wallet as it was"
+    );
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        mode, 0o600,
+        "the plaintext backup holds every private key and is mode {mode:o}"
     );
 }
 

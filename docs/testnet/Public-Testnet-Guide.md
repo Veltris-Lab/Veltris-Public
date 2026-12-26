@@ -13,7 +13,7 @@ To start mining, follow [Mine VLTR](Mine-VLTR.md). This page is the background.
 
 | network | what it is | state |
 |---|---|---|
-| `veltris-public-testnet-1` | the **public test network** for community CPU mining | **not launched.** Its genesis is fixed by a public genesis ceremony and its seed list by independent operators; until both exist, the node refuses it |
+| `veltris-public-testnet-1` | the **public test network** for community CPU mining | **the node's default network, and its genesis is fixed.** `init` writes it unless you name another. What is still missing is the part no software can supply: a published, authenticated seed list and independent operators to run it (M-22, M-23). Until those exist a node started on it has nobody to talk to — see §3 |
 | `veltris-private-testnet-1` | a closed test fixture used to develop and validate the software | runs today; not for the public (§10) |
 | `veltris-mainnet` | mainnet | **not launched**; its genesis is unset and the mainnet criteria are not met |
 
@@ -56,8 +56,22 @@ veltris-node check --dir ~/veltris
 veltris-node start --dir ~/veltris --mine
 ```
 
-The release carries the network's seed list, and `init` writes it into
-`node.toml`: a new node knows whom to ask without anyone handing it an address.
+**The release carries no seed list, and this page said it did.**
+`public_testnet::DEFAULT_SEEDS` is `Some(&[])` — deliberately empty, because a
+seed list is published only once there are independent operators to list
+(M-23). So `init` writes an empty `seeds`, and a node started with the commands
+above prints, on stderr:
+
+```
+warning   no peers and no seeds are configured, so this node will not
+          synchronize with anyone. Add at least one under `peers`.
+```
+
+That warning is correct and the node is working. Until a seed list exists,
+**somebody has to hand you a peer address** and you add it under `peers` in
+`node.toml`. There is no automatic peer discovery yet
+([Peer-Discovery-Design](Peer-Discovery-Design.md)).
+
 How seeds are chosen, listed and replaced:
 [Static-Bootstrap-Policy](Static-Bootstrap-Policy.md). There is no automatic
 peer discovery yet ([Peer-Discovery-Design](Peer-Discovery-Design.md)); you may

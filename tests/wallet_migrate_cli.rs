@@ -56,6 +56,77 @@ fn run(args: &[&str], input: Option<&[u8]>, creds: Option<&Path>) -> Output {
     }
 }
 
+/// A spare loopback port: bound, read, released.
+fn spare_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Run the node once so the chain stores exist, then stop it.
+///
+/// `init` creates a wallet and a configuration, not a chain. Creating chain
+/// stores is initialisation, and `status` is read-only, so since `dd2d0d8`
+/// (2026-12-12) it refuses rather than create them. The refusal is correct and
+/// is kept: the fixture is what needed correcting, and it needed it from
+/// 2026-10-05, unseen because this suite is `#![cfg(unix)]` and did not
+/// compile on Linux until 2026-12-23.
+///
+/// The ports are replaced first: `init` writes the public testnet's fixed
+/// 29444/29445/29446 and this binary's tests run on threads of one process.
+fn create_chain(dir: &Path) {
+    const KEYS: [&str; 3] = ["p2p_port", "relay_port", "observe_port"];
+    let path = dir.join("node.toml");
+    let toml = std::fs::read_to_string(&path).expect("read node.toml");
+    let mut patched = 0usize;
+    let out: Vec<String> = toml
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            match KEYS.iter().find(|k| {
+                trimmed
+                    .strip_prefix(**k)
+                    .is_some_and(|rest| rest.trim_start().starts_with('='))
+            }) {
+                Some(k) => {
+                    patched += 1;
+                    format!("{k} = {}", spare_port())
+                }
+                None => line.to_string(),
+            }
+        })
+        .collect();
+    assert_eq!(patched, KEYS.len(), "node.toml named {patched} listeners");
+    std::fs::write(&path, out.join("\n") + "\n").expect("write node.toml");
+
+    let mut child = Command::new(NODE)
+        .args(["start", "--dir", d(dir)])
+        .env_remove("CREDENTIALS_DIRECTORY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start veltris-node");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    loop {
+        if run(&["status", "--dir", d(dir)], None, None)
+            .status
+            .success()
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the node never answered `status`, so the chain was never created"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// A plaintext (`none`) directory and its address.
 fn plaintext(tag: &str) -> (PathBuf, String) {
     let dir = scratch(tag).join("node");
@@ -236,6 +307,9 @@ fn a_chosen_backup_path_must_be_new() {
 #[test]
 fn no_other_command_migrates_and_the_options_belong_to_wallet_encrypt() {
     let (dir, _) = plaintext("others");
+    // `status` is in the list below, so the chain has to exist: the supported
+    // sequence is `init`, then one `start`, and only then a read-only command.
+    create_chain(&dir);
     let wallet = std::fs::read(dir.join("wallet.vwlt")).unwrap();
     for cmd in [&["address"][..], &["status"], &["check"], &["init"]] {
         let mut args = cmd.to_vec();

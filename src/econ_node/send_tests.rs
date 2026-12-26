@@ -322,9 +322,13 @@ fn sd625_a_replacing_rename_is_refused_only_after_a_hard_link_was_deleted() {
     for i in 0..N {
         let path = dir.join(format!("linked{i}.signed"));
         write_atomic(&path, b"first", true).unwrap();
-        let mut staged = path.as_os_str().to_os_string();
-        staged.push(".tmp");
-        let staged = PathBuf::from(staged);
+        // SD610 MOVED THE STAGING NAME, SO THIS ASKS THE DIRECTORY INSTEAD OF
+        // GUESSING. This arm used to construct `<destination>.tmp` and assert
+        // it was absent; once the staging name became per-producer that
+        // assertion was about a name nothing had ever written, so it would
+        // have passed whatever the code did. `staged_in` lists every staging
+        // shape this build and its predecessor write, which is the question
+        // that was meant all along.
         match write_atomic(&path, b"third", false) {
             Ok(()) => assert_eq!(fs::read(&path).unwrap(), b"third"),
             Err(e) => {
@@ -340,9 +344,10 @@ fn sd625_a_replacing_rename_is_refused_only_after_a_hard_link_was_deleted() {
                     "A REFUSED REPLACEMENT MUST NOT COST THE DESTINATION ITS BYTES."
                 );
                 assert!(
-                    !staged.exists(),
-                    "a refused placement leaves no temporary behind, and one is at {}",
-                    staged.display()
+                    staged_in(&dir).is_empty(),
+                    "a refused placement leaves no temporary behind, and these are in {}: {:?}",
+                    dir.display(),
+                    staged_in(&dir)
                 );
             }
         }
@@ -1125,6 +1130,289 @@ fn sd610_competing_producers_on_one_id_produce_exactly_one_publication() {
     let _ = fs::remove_dir_all(data);
 }
 
+/// The name SD610's defect gave every producer of one id.
+#[cfg(not(windows))]
+fn shared_staging_name(dir: &Path, leaf: &std::ffi::OsStr) -> PathBuf {
+    let mut name = leaf.to_os_string();
+    name.push(".tmp");
+    dir.join(name)
+}
+
+/// SD630: NO PRODUCER REMOVES ANOTHER PRODUCER'S ACTIVE STAGED FILE.
+///
+/// The mechanism of SD610, measured directly and without a race. Another
+/// producer of the same id is standing at the staging window -- it has created
+/// its file and has not yet placed it -- and a second producer publishes.
+///
+/// BOTH ARMS, SAME CHOREOGRAPHY, ONE DIFFERENCE. The defective arm restores
+/// the shared staging name and the unconditional remove that went with it; the
+/// corrected arm is the shipping code. The defective arm is what makes the
+/// corrected arm's assertion mean something: without it, "the other producer's
+/// file survived" could be satisfied by a fixture in which no publication
+/// happened at all.
+///
+/// WHY `cfg(not(windows))`: `write_atomic` is the non-Windows publication.
+/// Windows publishes through `place_reporting`, which has staged under
+/// [`staging_leaf`] since cycle 17 and never had this defect -- `SD615`
+/// measures that no `hard_link` and no pathname placement reaches a shipped
+/// Windows binary at all.
+#[cfg(not(windows))]
+#[test]
+fn sd630_a_producer_never_removes_another_producers_staged_file() {
+    // THE DEFECT, RESTORED.
+    let (data, dir, queue) = open_queue("sd630_defect");
+    let leaf = leaf_for(&new_request_id(), "request");
+    let theirs = shared_staging_name(&dir, &leaf);
+    fs::write(&theirs, b"another producer's staged bytes").unwrap();
+
+    super::staging_defect::arm_shared_name(&dir);
+    let defective = queue.publish(&leaf, b"this producer's bytes");
+    super::staging_defect::disarm(&dir);
+
+    assert!(
+        defective.is_ok(),
+        "PRECONDITION: the defective publication is supposed to SUCCEED here -- \
+         the damage it does is to the other producer, not to itself: {defective:?}"
+    );
+    assert!(
+        !theirs.exists(),
+        "PRECONDITION: the defect is not reproduced, so the corrected arm below \
+         would be measured against nothing. The other producer's staged file was \
+         expected to be gone, and {} is still there",
+        theirs.display()
+    );
+    let _ = fs::remove_dir_all(data);
+
+    // THE CORRECTION.
+    let (data, dir, queue) = open_queue("sd630_fixed");
+    let leaf = leaf_for(&new_request_id(), "request");
+    let theirs = shared_staging_name(&dir, &leaf);
+    fs::write(&theirs, b"another producer's staged bytes").unwrap();
+
+    queue
+        .publish(&leaf, b"this producer's bytes")
+        .expect("the corrected publication must still publish");
+
+    assert_eq!(
+        fs::read(&theirs).unwrap(),
+        b"another producer's staged bytes",
+        "A PRODUCER MUST NOT TOUCH ANOTHER PRODUCER'S STAGED FILE. It is still \
+         at {}, and this publication had no business opening it, let alone \
+         removing it",
+        theirs.display()
+    );
+    assert_eq!(
+        queue.read(&leaf, 4096).unwrap(),
+        b"this producer's bytes",
+        "and the publication's own bytes are the ones at the destination"
+    );
+    let _ = fs::remove_dir_all(data);
+}
+
+/// SD631: THE NEGATIVE CONTROL -- RESTORING THE DEFECT FAILS SD610's OWN
+/// ASSERTION.
+///
+/// SD610 requires that a producer which does not win "must lose by collision
+/// and by nothing else". This is the choreography that broke that, run against
+/// both mechanisms.
+///
+/// IT IS DETERMINISTIC, AND THAT IS THE POINT. A producer is stopped at the
+/// staging window by [`staging_defect::arm_pause`]; a second producer of the
+/// same id then does what the defect's first step did -- remove
+/// `<destination>.tmp` -- and the first producer is released. No thread
+/// scheduling decides the outcome, so the defective arm fails the same way
+/// every time instead of presenting as the rare flake SD610 presented as
+/// before the window had a name.
+///
+/// WHAT EACH ARM MEASURES. Defective: the staged file IS `<destination>.tmp`,
+/// the second producer's cleanup takes it, and the publication fails with
+/// `NotFound` and publishes nothing -- not `AlreadyExists`, and not a loss to
+/// a collision. Corrected: the staged file is somewhere no other producer can
+/// name, the identical cleanup misses it, and the publication succeeds.
+#[cfg(not(windows))]
+#[test]
+fn sd631_the_shared_staging_name_makes_a_producer_lose_to_something_other_than_a_collision() {
+    // THE DEFECT, RESTORED.
+    let (data, dir, queue) = open_queue("sd631_defect");
+    let leaf = leaf_for(&new_request_id(), "request");
+    super::staging_defect::arm_shared_name(&dir);
+    super::staging_defect::arm_pause(&dir);
+
+    let outcome = std::thread::scope(|s| {
+        let h = {
+            let (q, l) = (&queue, leaf.clone());
+            s.spawn(move || q.publish(&l, b"the first producer's bytes"))
+        };
+        let staged = super::staging_defect::wait_until_stopped(&dir);
+        assert_eq!(
+            staged,
+            shared_staging_name(&dir, &leaf),
+            "PRECONDITION: the defective arm must stage at the shared name, or the \
+             removal below is not the one SD610 is about"
+        );
+        // THE SECOND PRODUCER'S FIRST STEP, AND NOTHING ELSE OF IT.
+        fs::remove_file(shared_staging_name(&dir, &leaf))
+            .expect("the second producer's cleanup must find the shared name");
+        super::staging_defect::release(&dir);
+        h.join().unwrap()
+    });
+    super::staging_defect::disarm(&dir);
+
+    let err = outcome.expect_err(
+        "THE NEGATIVE CONTROL DID NOT REPRODUCE. With the shared staging name restored, \
+         a producer whose staged file another producer removed is supposed to FAIL. If \
+         this now succeeds, the defect is no longer being restored and SD626 and the \
+         corrected arm below are measuring themselves.",
+    );
+    assert_eq!(
+        err.kind(),
+        io::ErrorKind::NotFound,
+        "and it fails because its SOURCE went, which is exactly the failure SD610 \
+         forbids -- SD610 requires a loser to lose by collision and by nothing else, \
+         and `NotFound` is not a collision: {err}"
+    );
+    assert!(
+        !queue.holds_established(&leaf).unwrap(),
+        "and nothing was published, so twelve producers doing this to each other \
+         publish nothing at all -- which is what the first hosted Linux run measured"
+    );
+    let _ = fs::remove_dir_all(data);
+
+    // THE CORRECTION, UNDER THE IDENTICAL CHOREOGRAPHY.
+    let (data, dir, queue) = open_queue("sd631_fixed");
+    let leaf = leaf_for(&new_request_id(), "request");
+    super::staging_defect::arm_pause(&dir);
+
+    let outcome = std::thread::scope(|s| {
+        let h = {
+            let (q, l) = (&queue, leaf.clone());
+            s.spawn(move || q.publish(&l, b"the first producer's bytes"))
+        };
+        let staged = super::staging_defect::wait_until_stopped(&dir);
+        assert_ne!(
+            staged,
+            shared_staging_name(&dir, &leaf),
+            "the corrected publication must not stage at a name another producer of \
+             this id can compute"
+        );
+        // THE SAME REMOVAL, which now has nothing to find.
+        assert_eq!(
+            fs::remove_file(shared_staging_name(&dir, &leaf))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound,
+            "there is no shared staging name left for a second producer to remove"
+        );
+        super::staging_defect::release(&dir);
+        h.join().unwrap()
+    });
+    super::staging_defect::disarm(&dir);
+
+    outcome.expect("the corrected publication survives the cleanup that broke the other arm");
+    assert_eq!(
+        queue.read(&leaf, 4096).unwrap(),
+        b"the first producer's bytes",
+        "with its own bytes at the destination"
+    );
+    assert!(
+        staged_in(&dir).is_empty(),
+        "and nothing staged left behind: {:?}",
+        staged_in(&dir)
+    );
+    let _ = fs::remove_dir_all(data);
+}
+
+/// SD632: AN INTERRUPTED PUBLICATION EXPOSES NOTHING AND IS NOT SWEPT WHILE IT
+/// IS STILL LIVE.
+///
+/// `SD613` is this test on Windows, where a publication can be stopped by
+/// staging through `create_private_in` by hand. There was no equivalent here,
+/// because the non-Windows publication stages and places inside one function
+/// and nothing could get between them. The staging window now has a name, so
+/// the same four properties can be measured on the platform the bootstrap node
+/// actually runs on.
+#[cfg(not(windows))]
+#[test]
+fn sd632_an_interrupted_publication_exposes_nothing_and_survives_the_sweep() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (data, dir, queue) = open_queue("sd632");
+    let leaf = leaf_for(&new_request_id(), "request");
+    // AN UNRELATED FILE, so the sweep's restraint is measured against something
+    // it could have taken and must not.
+    let unrelated = dir.join("not-ours.txt");
+    fs::write(&unrelated, b"somebody else's file").unwrap();
+    super::staging_defect::arm_pause(&dir);
+
+    std::thread::scope(|s| {
+        let h = {
+            let (q, l) = (&queue, leaf.clone());
+            s.spawn(move || q.publish(&l, b"a request being published"))
+        };
+        let staged = super::staging_defect::wait_until_stopped(&dir);
+
+        // IT IS OWNER-ONLY BEFORE IT HOLDS ANYTHING A CONSUMER WOULD READ. The
+        // file is created, restricted, and only then written, so the interval
+        // in which its mode is the umask's is an interval on an EMPTY file.
+        assert_eq!(
+            fs::symlink_metadata(&staged).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "a staged request must be owner-only while it waits: {}",
+            staged.display()
+        );
+        // AND NO CONSUMER CAN SEE IT AS WORK.
+        assert!(
+            !queue.holds_established(&leaf).unwrap(),
+            "an interrupted publication must leave nothing at the destination"
+        );
+        assert_eq!(
+            queue.ids_of_kind("request").unwrap(),
+            Vec::<String>::new(),
+            "and the consumer must not read the staged object as a pending request"
+        );
+        assert!(
+            Queue::is_our_temporary(staged.file_name().unwrap().to_str().unwrap()),
+            "the sweep must recognise this build's own staging name, or a crash here \
+             would leave the file for ever: {}",
+            staged.display()
+        );
+
+        // THE SWEEP DOES NOT TAKE A LIVE ONE. The real retention is what is
+        // asked for, not `Duration::ZERO`: a staging file this young is not
+        // stale, and a sweep that collected it would be deleting the bytes a
+        // publication is about to commit.
+        queue.drop_aged(|name| {
+            Queue::is_our_temporary(name).then(|| Duration::from_secs(STALE_TMP_SECS))
+        });
+        assert!(
+            staged.exists(),
+            "the sweep removed a staging file whose publication is still in flight: {}",
+            staged.display()
+        );
+        assert!(
+            unrelated.exists(),
+            "and it must never have been reaching for somebody else's file either"
+        );
+
+        super::staging_defect::release(&dir);
+        h.join().unwrap().expect("the publication completes once released");
+    });
+    super::staging_defect::disarm(&dir);
+
+    assert_eq!(
+        queue.read(&leaf, 4096).unwrap(),
+        b"a request being published",
+        "the released publication commits the bytes it staged"
+    );
+    assert!(
+        staged_in(&dir).is_empty(),
+        "and keeps no staging file afterwards: {:?}",
+        staged_in(&dir)
+    );
+    assert!(unrelated.exists(), "CONTROL: nothing took the unrelated file");
+    let _ = fs::remove_dir_all(data);
+}
+
 /// SD611: CONCURRENT LEGITIMATE SENDERS LOSE NOTHING.
 ///
 /// Codex: "Demonstrate that concurrent legitimate enqueues complete." This is
@@ -1396,11 +1684,24 @@ fn sd615_no_hard_link_placement_reaches_a_shipped_binary() {
     // one this cycle builds with (`BI506`: cycle 16 froze a 3.5 GB build
     // directory into a review package because the build output was inside the
     // tree).
+    // BOTH NAMES, BECAUSE THE SEARCH RAN ON ONE PLATFORM FOR A YEAR. Until
+    // 2026-12-23 this file had never compiled on Linux, so `veltris-node.exe`
+    // was the only name it needed. On Linux the executable has no extension,
+    // and a candidate list that names only the Windows one reads no file at
+    // all: every `fs::read` misses, the loop body never runs, and the test
+    // passes having searched nothing. The control arm above still fires, so
+    // the needles are proved present in THIS binary either way -- but a search
+    // of zero binaries establishes nothing about a shipped one.
+    let names = ["veltris-node.exe", "veltris-node"];
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(target) = me.parent().and_then(|d| d.parent()).and_then(|d| d.parent()) {
-        candidates.push(target.join("release").join("veltris-node.exe"));
+        for name in names {
+            candidates.push(target.join("release").join(name));
+        }
     }
-    candidates.push(PathBuf::from("target/release/veltris-node.exe"));
+    for name in names {
+        candidates.push(PathBuf::from("target/release").join(name));
+    }
 
     let mut checked: Vec<String> = Vec::new();
     for p in &candidates {
@@ -2071,6 +2372,12 @@ fn sd623_no_commit_fault_seam_reaches_a_shipped_binary() {
         b"INJECTED-CRASH-POINT",
         b"INJECTED-TOMB-SUBSTITUTION",
         b"WALLET-SAVE-AT-TEST-ONLY",
+        // SD610 ADDS THE SIXTH NEEDLE. `staging_defect` is a new test-only
+        // seam in `send.rs`, and the only one of these that can restore a
+        // DEFECT rather than inject a fault: armed, a publication stages at
+        // the shared name again and deletes what is there. That makes it the
+        // one whose absence from a shipped binary matters most.
+        super::staging_defect::NEEDLE.as_bytes(),
     ];
 
     let me = std::env::current_exe().expect("the test executable must be locatable");
@@ -2088,11 +2395,24 @@ fn sd623_no_commit_fault_seam_reaches_a_shipped_binary() {
         );
     }
 
+    // BOTH NAMES, BECAUSE THE SEARCH RAN ON ONE PLATFORM FOR A YEAR. Until
+    // 2026-12-23 this file had never compiled on Linux, so `veltris-node.exe`
+    // was the only name it needed. On Linux the executable has no extension,
+    // and a candidate list that names only the Windows one reads no file at
+    // all: every `fs::read` misses, the loop body never runs, and the test
+    // passes having searched nothing. The control arm above still fires, so
+    // the needles are proved present in THIS binary either way -- but a search
+    // of zero binaries establishes nothing about a shipped one.
+    let names = ["veltris-node.exe", "veltris-node"];
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(target) = me.parent().and_then(|d| d.parent()).and_then(|d| d.parent()) {
-        candidates.push(target.join("release").join("veltris-node.exe"));
+        for name in names {
+            candidates.push(target.join("release").join(name));
+        }
     }
-    candidates.push(PathBuf::from("target/release/veltris-node.exe"));
+    for name in names {
+        candidates.push(PathBuf::from("target/release").join(name));
+    }
 
     let mut checked: Vec<String> = Vec::new();
     for p in &candidates {
@@ -2286,7 +2606,7 @@ fn sd627_concurrent_writers_of_one_operation_id_produce_exactly_one_winner() {
 #[test]
 #[cfg(windows)]
 fn sd628_replacing_the_directory_at_its_path_does_not_redirect_writes() {
-    let (_data, dir, queue) = open_queue("sd628");
+    let (_data, dir, queue) = open_queue("sd632");
     let id = new_request_id();
     let leaf = leaf_for(&id, "signed");
 
