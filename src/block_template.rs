@@ -911,6 +911,16 @@ pub mod mining_progress {
     /// per-block nonce count to within 2% across a 44x spread (14 nonces /
     /// 380 ms up to 613 nonces / 13,877 ms). See `evidence/198`.
     ///
+    /// WHICH PARAMETERS THAT 22.7 ms WAS TAKEN AT, because the figure has since
+    /// been quoted as though it described the network. It is the **reduced CI
+    /// tier**, 1,024 iterations; `veltrishash --benchmark --scratchpad-size 16`
+    /// measures 18.8 ms for that tier on this target, which agrees. The public
+    /// testnet and mainnet run **524,288** iterations at 16 MiB, measured at
+    /// **48.9 ms in release** and 1,633 ms in debug. The conclusion `sq793`
+    /// drew is unaffected -- an atomic is negligible beside any of these -- but
+    /// the number is not the network's, and SD640 is what happens when a
+    /// cost figure is reused at parameters it was not taken at.
+    ///
     /// THE CONSTANT IS DATED. Re-measured at 18:25Z the same day on the same
     /// machine: 34.7 ms a nonce (29.3-49.1 across seven blocks), about 1.5x
     /// more, with nothing changed but the hour -- `evidence/202`. A larger

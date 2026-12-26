@@ -1,7 +1,14 @@
 //! veltrishash: standalone tool for the VeltrisHash v1 reference
-//! implementation (NON-CONSENSUS). It benchmarks the function, prints and
-//! verifies the mandatory test vectors, and does not touch mining, consensus,
-//! the chain, RPC, or P2P.
+//! implementation. It benchmarks the function, prints and verifies the
+//! mandatory test vectors, and does not itself touch mining, consensus, the
+//! chain, RPC, or P2P.
+//!
+//! THE TOOL IS NON-CONSENSUS; THE FUNCTION IS NOT. This header used to label
+//! the implementation "(NON-CONSENSUS)", which is a claim about the algorithm
+//! rather than about this binary, and it is false: `header_pow_hash` runs
+//! VeltrisHash over `blake3(magic || header)` and that is what `veltris-node`
+//! grinds. What is true is that nothing *here* participates — it measures and
+//! verifies, and starts no node. See `print_which_network_runs_what`.
 //!
 //!   veltrishash --benchmark  [--scratchpad-size <MiB>] [--threads <n>]
 //!   veltrishash --test-vectors     (print per-stage vectors + frozen block)
@@ -107,7 +114,7 @@ fn print_help() {
     println!("  --scratchpad-size <MiB>  benchmark one size (default: sweep 8/16/32 MiB)");
     println!("  --threads <n>            run n independent scratchpads concurrently (default 1)");
     println!();
-    println!("VeltrisHash is NOT wired into consensus; live mining still uses SHA-256.");
+    print_which_network_runs_what();
     println!("Build with --release for realistic benchmark numbers.");
 }
 
@@ -127,7 +134,7 @@ fn run_benchmark(scratchpad_override_mib: Option<usize>, threads: u32) {
         None => SWEEP_SIZES_MIB.to_vec(),
     };
 
-    println!("VeltrisHash v1 detailed benchmark (non-consensus)");
+    println!("VeltrisHash v1 detailed benchmark");
     println!(
         "  threads: {}   build: {}",
         threads,
@@ -144,7 +151,32 @@ fn run_benchmark(scratchpad_override_mib: Option<usize>, threads: u32) {
 
     println!();
     println!("Note: each mining thread needs its OWN scratchpad; RAM scales linearly.");
-    println!("VeltrisHash is NOT wired into consensus; live mining still uses SHA-256.");
+    print_which_network_runs_what();
+}
+
+/// WHICH OF THE NUMBERS ABOVE DESCRIBES THE READER'S NODE.
+///
+/// This used to print "VeltrisHash is NOT wired into consensus; live mining
+/// still uses SHA-256." That was true of the retired prototype binaries (`node`,
+/// `miner`), which is what the tool was written beside. It is false of
+/// `veltris-node`: `header_pow_hash` hashes `blake3(magic || header)` into a
+/// seed and runs VeltrisHash over it, and `MiningTemplate::pow_hash` is what the
+/// grind calls. So the line told anyone benchmarking the proof of work that
+/// their measurement did not describe live mining, when for the shipping node it
+/// is the only thing that does.
+///
+/// It also matters WHICH tier: the two networks are two orders of magnitude
+/// apart in cost, and a reader who takes the reduced tier for their own is out
+/// by that much.
+fn print_which_network_runs_what() {
+    println!("VeltrisHash IS the proof of work of `veltris-node` (`header_pow_hash`).");
+    println!("The retired prototype binaries (`node`, `miner`) mined SHA-256; this tool");
+    println!("used to say that of everything, and it is not true of the shipping node.");
+    println!();
+    println!("Which tier is yours:");
+    println!("  veltris-public-testnet-1 and mainnet   16 MiB / 524,288 iterations");
+    println!("  veltris-private-testnet-1 (dev)        256 KiB / 4,096 iterations");
+    println!("The reduced CI tier above (1,024) is neither: it exists to keep tests fast.");
 }
 
 /// Benchmark a single scratchpad size across both iteration tiers.
