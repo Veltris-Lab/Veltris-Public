@@ -1,4 +1,4 @@
-//! The public mining release, Batch A, through the real `veltris-node` binary
+﻿//! The public mining release, Batch A, through the real `veltris-node` binary
 //! with synthetic passphrases only: `status` and `address` while the node
 //! runs (answered by the node, no passphrase read), the same commands on a
 //! stopped node, and the public testnet refused until its genesis ceremony.
@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 const NODE: &str = env!("CARGO_BIN_EXE_veltris-node");
 const SECRET: &str = "synthetic-public-release-passphrase";
 const PUBLIC: &str = "veltris-public-testnet-1";
+/// The development network: 256 KiB / 4,096 iterations, "laptop-friendly in
+/// cost" by its own documentation, and the one the mining fixtures need.
+const PRIVATE: &str = "veltris-private-testnet-1";
 
 fn scratch(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -112,8 +115,34 @@ fn with_spare_ports(path: &Path) {
     std::fs::write(path, out.join("\n") + "\n").expect("write node.toml");
 }
 
-/// A new encrypted directory on spare ports, and its address. The network is
-/// whatever `init` defaults to, which since Decision 1 is the public testnet.
+/// A new encrypted directory on spare ports, and its address.
+///
+/// THE NETWORK IS NAMED, AND IT IS THE ONE WHOSE PROOF-OF-WORK COST THESE TESTS
+/// DEPEND ON. It used to be whatever `init` defaulted to, which was the private
+/// testnet when these tests were written and became the public testnet at
+/// Decision 1. That is not a free substitution, because the two networks do not
+/// cost the same to mine:
+///
+/// | network | scratchpad | iterations | ms/hash (debug, measured) |
+/// |---|---|---|---|
+/// | `veltris-private-testnet-1` | 256 KiB | 4,096 | ~13 |
+/// | `veltris-public-testnet-1` | 16 MiB | 524,288 | **1,633** |
+///
+/// `testnet.rs` states the intent in its own table â€” "memory-hard in shape,
+/// laptop-friendly in cost" â€” while the public testnet runs mainnet's
+/// parameters by the owner's decision of 2026-10-14. Both share
+/// `GENESIS_TARGET` of 2^248, so a block needs about 256 hashes on either: a
+/// few seconds on one, and roughly seven minutes on the other in a debug test
+/// binary. `status_and_address_are_answered_by_the_running_node_without_a_
+/// passphrase` waits for height 2 within 90 seconds, so on the public testnet
+/// its premise cannot hold however fast the scheduler yields.
+///
+/// So this names the private testnet rather than relying on a default that
+/// moved under it. Nothing is weakened by that: the default-network property
+/// belongs to `the_public_testnet_is_available_and_is_now_the_default`, which
+/// asserts it directly, and SD640's own controls cover the scheduler. A fixture
+/// that silently changes its own cost model when a default changes is testing
+/// something other than its name.
 fn encrypted(tag: &str) -> (PathBuf, String) {
     let dir = scratch(tag).join("node");
     let o = run(
@@ -121,6 +150,8 @@ fn encrypted(tag: &str) -> (PathBuf, String) {
             "init",
             "--dir",
             d(&dir),
+            "--network",
+            PRIVATE,
             "--wallet-encryption",
             "passphrase",
             "--passphrase-fd",
@@ -297,16 +328,17 @@ fn status_and_address_are_answered_by_the_running_node_without_a_passphrase() {
     let wallet = field(&answer, "wallet").expect("a wallet line");
     let confirmed: u64 = wallet.split_whitespace().next().unwrap().parse().unwrap();
     assert!(confirmed >= 2 * 100 * 100_000_000, "{answer}");
-    // THE NETWORK `init` CHOOSES, NOT THE ONE IT USED TO. This asserted the
-    // private testnet until now. Decision 1 restored the public testnet as the
-    // default -- the same change this file's `historical_...` test is kept to
-    // record -- and `init` has written `veltris-public-testnet-1` since. The
-    // assertion was never corrected because it is `#[cfg(unix)]` and this
-    // suite did not compile on Linux until 2026-12-23, so it had never run.
+    // THE NETWORK THIS FIXTURE ASKED FOR, which `encrypted` now names rather
+    // than inherits. I had changed this to `PUBLIC` to match what `init` writes
+    // by default since Decision 1; that made the assertion agree with the
+    // binary and the test still failed, because the mismatch was never about
+    // the name. It was about the cost of the network behind it -- see
+    // `encrypted` for the measured difference and why height 2 in 90 seconds
+    // cannot be reached on the public testnet in a debug binary.
     assert_eq!(
         field(&answer, "network").as_deref(),
-        Some(PUBLIC),
-        "the default network changed under this assertion: {answer}"
+        Some(PRIVATE),
+        "this fixture names its network; nothing should be overriding it: {answer}"
     );
 
     let o = run(&["address", "--dir", d(&dir)], None);
