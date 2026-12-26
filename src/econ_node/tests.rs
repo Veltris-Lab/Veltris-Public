@@ -4017,6 +4017,112 @@ fn process(node: &mut Node) -> send_req::SendRound {
     node.process_send_requests(unix_now()).unwrap()
 }
 
+/// Plant one terminal answer in the send directory and return its id.
+///
+/// Padding for the tests that need the result directory over
+/// [`send_req::MAX_RESULTS_KEPT`]. The body is deliberately the cheapest
+/// terminal answer there is: these exist to be counted, not read.
+///
+/// Windows-gated only because its one caller, `sq817`, is. Ungate both when the
+/// first cross-platform caller converts; nothing in either is Windows-specific.
+#[cfg(windows)]
+fn plant_result_filler(sdir: &std::path::Path) -> String {
+    let filler = send_req::new_request_id();
+    let body = SendResultFile {
+        version: send_req::SEND_VERSION,
+        id: filler.clone(),
+        status: SendStatus::Failed,
+        txid: None,
+        to: None,
+        amount_stardust: None,
+        fee_stardust: None,
+        change_stardust: None,
+        error: None,
+        height: 0,
+        processed_unix: unix_now(),
+    };
+    std::fs::write(
+        sdir.join(format!("{filler}.result")),
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .unwrap();
+    filler
+}
+
+/// Make `id` the oldest answer AND get the directory genuinely over the cap,
+/// then assert both halves. Returns the order the prune will actually use.
+///
+/// WHY THIS IS A FUNCTION AND NOT A COMMENT. Twenty-four tests in this file
+/// plant `0..=MAX_RESULTS_KEPT` fillers and then expect the cap to evict the
+/// answer under test. That expectation has TWO preconditions and neither is
+/// implied by the loop:
+///
+///   1. THE PREFIX MUST BE NON-EMPTY. The cap evicts only what lies BEYOND
+///      `MAX_RESULTS_KEPT`. 257 fillers plus the answer is 258, but a prune pass
+///      has usually already run and collected expired answers of its own -- two
+///      of them, on Windows -- which leaves exactly 256 and an EMPTY prefix.
+///      Nothing is then considered, and a test asserting a retirement fails
+///      while the product is behaving exactly as a cap of 256 is defined to.
+///      So the count is MEASURED here and topped up, never derived from an
+///      assumption about how many the earlier pass took.
+///   2. THE ANSWER UNDER TEST MUST BE OLDEST. The listing orders by
+///      `(last_write, id)`, request ids are 128 random bits, and file
+///      timestamps tie readily -- 258 rapid writes on this host produced 65
+///      distinct stamps, in groups of up to 7. Back-dating REMOVES the tie
+///      rather than making it less likely.
+///
+/// Both are asserted before the caller's control runs, so a failure names the
+/// half that broke instead of looking like a broken prune. This establishes a
+/// precondition; it relaxes nothing, and no caller's assertions change.
+#[cfg(windows)]
+fn establish_result_cap_prefix(sdir: &std::path::Path, id: &str) -> Vec<String> {
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(sdir.join(format!("{id}.result")))
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(an_hour_ago))
+        .expect("the answer under test must be made the oldest entry");
+
+    let order_now = || -> Vec<String> {
+        send_req::Queue::open(sdir)
+            .expect("the send queue must be openable")
+            .ids_of_kind("result")
+            .expect("the send queue must be listable")
+    };
+    let mut topped_up = 0usize;
+    while order_now().len() <= send_req::MAX_RESULTS_KEPT {
+        topped_up += 1;
+        assert!(
+            topped_up < 64,
+            "could not get the result directory over the cap of {} after {} \
+             extra answers; the prune is removing them as fast as they are \
+             written, which is a different defect from the one under test",
+            send_req::MAX_RESULTS_KEPT,
+            topped_up
+        );
+        plant_result_filler(sdir);
+    }
+
+    let order = order_now();
+    assert!(
+        order.len() > send_req::MAX_RESULTS_KEPT,
+        "PRECONDITION: the prune needs something BEYOND the cap before it \
+         evicts anything. It sees {} results against a cap of {}, so the \
+         evicted prefix is empty and the control would be testing nothing",
+        order.len(),
+        send_req::MAX_RESULTS_KEPT
+    );
+    assert_eq!(
+        order.first().map(String::as_str),
+        Some(id),
+        "PRECONDITION: the answer under test must be the OLDEST entry, or the \
+         prefix the cap evicts does not reach it. The order begins {:?}",
+        &order[..order.len().min(3)]
+    );
+    order
+}
+
 /// ===== CYCLE 24, PRIORITY 6: A CONTROL STEP THAT DID NOT COMPLETE SAYS SO
 /// IN THOSE WORDS, AND A PASS SAYS WHAT IT ASSERTED =====
 ///
@@ -20157,26 +20263,40 @@ fn sq817_mutation_control_a_failed_answer_becomes_a_measurement_again() {
     std::fs::remove_file(sdir.join(format!("{id}.op"))).expect("the legacy shape");
 
     for _ in 0..=send_req::MAX_RESULTS_KEPT {
-        let filler = send_req::new_request_id();
-        let body = SendResultFile {
-            version: send_req::SEND_VERSION,
-            id: filler.clone(),
-            status: SendStatus::Failed,
-            txid: None,
-            to: None,
-            amount_stardust: None,
-            fee_stardust: None,
-            change_stardust: None,
-            error: None,
-            height: 0,
-            processed_unix: unix_now(),
-        };
-        std::fs::write(
-            sdir.join(format!("{filler}.result")),
-            serde_json::to_vec(&body).unwrap(),
-        )
-        .unwrap();
+        plant_result_filler(&sdir);
     }
+    // ===== THE PREFIX AND THE ORDER ARE ESTABLISHED, NOT ASSUMED =====
+    //
+    // HOSTED CI, run 52002883975 on windows-latest: this test failed here with
+    // `a tombstone: Os { code: 2, kind: NotFound }` -- the eviction branch never
+    // ran for the answer under test. It had passed in every earlier hosted run
+    // and passes 60 of 60 locally, so the greens were luck, not evidence.
+    //
+    // THIS IS THE DEFECT `sq723` HIT ON 2026-12-20, and its note is the
+    // authority for what follows -- including the part that refutes the
+    // attractive wrong answer. The suspicion both times was that the Windows
+    // enumeration's `(last_write, id)` ordering ties, so a random 128-bit
+    // request id decides whether the answer under test lands in the evicted
+    // prefix. `sq723`'s runner diagnostic DISPROVED that: the back-dating lands
+    // to the second, it IS visible to the enumeration, and the answer under test
+    // came back FIRST in the very order the prune uses.
+    //
+    // THE CAUSE IS ARITHMETIC. `MAX_RESULTS_KEPT` is 256 and the cap evicts only
+    // what lies BEYOND it. The loop above plants 257 fillers, so with the answer
+    // under test there are 258 results -- but a prune pass has already run
+    // inside `process` and collects expired answers of its own. On Windows it
+    // collected TWO, leaving exactly 256; `results.len() > MAX_RESULTS_KEPT` is
+    // then FALSE, the evicted prefix is EMPTY, and nothing is considered at all.
+    // Keeping 256 of 256 is precisely what a cap of 256 means, so the product
+    // behaved correctly and the fixture was measuring nothing.
+    //
+    // NOTHING IS RELAXED: the tombstone assertions below are unchanged and still
+    // demand the retirement. What changed is that their precondition is
+    // established instead of assumed, and asserted before the control runs, so a
+    // future failure says which half broke instead of looking like a broken
+    // prune.
+    establish_result_cap_prefix(&sdir, &id);
+
     let late = unix_now() + send_req::REQUEST_TTL_SECS + 1;
     a.process_send_requests(late).unwrap();
 
