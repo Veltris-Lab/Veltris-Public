@@ -217,6 +217,20 @@ impl Paths {
     fn initialised(&self) -> bool {
         self.node_dir.join("node.toml").exists()
     }
+
+    /// Whether a wallet already exists here, WHATEVER `node.toml` says.
+    ///
+    /// [`Self::initialised`] asks about the configuration, and the two can
+    /// disagree: a `node.toml` that was moved, deleted or never written leaves a
+    /// directory that looks fresh while still holding the only copy of a key.
+    /// `init` handles that case correctly -- measured, it adopts the existing
+    /// wallet and reports the SAME payout address -- but setup used to announce
+    /// "created config and wallet" either way, which is a false statement about
+    /// key material in the one situation where a person is already wondering
+    /// whether they have lost theirs.
+    fn wallet_exists(&self) -> bool {
+        self.node_dir.join("wallet.vwlt").exists()
+    }
 }
 
 fn default_home() -> PathBuf {
@@ -600,12 +614,37 @@ fn node_say(args: &[&str]) -> Result<Said, String> {
 /// what the launcher exists to spare them from composing. Two sets of
 /// instructions, the first one contradicting the second, in the first thing
 /// anybody runs. Measured from the built bundle, not imagined.
-fn node_interactive(args: &[&str]) -> Result<bool, String> {
+/// `show_stdout` DECIDES PER CALL, AND IT HAS TO.
+///
+/// This was a constant `Stdio::null()`, suppressing the node's stdout for every
+/// interactive step, because `init` ends with
+///
+///     Next: veltris-node start --dir C:\Users\...\very\long\path\node
+///
+/// and setup prints its own next steps three lines later. That is still true and
+/// `init` still passes `false`.
+///
+/// BUT `address` PRINTS THE ADDRESS ON STDOUT, so the same constant made
+/// `veltris address` emit a heading, two blank lines and the testnet notice --
+/// no address, exit 0. A command that succeeded and said nothing, which is the
+/// quietest kind of wrong, and the exact failure the comment in `cmd_setup`
+/// warns about a few hundred lines down. Found by running the built bundle; no
+/// test covered it, because both call sites type-checked perfectly.
+///
+/// Stdin and stderr stay inherited either way: `econ_node::credential` writes the
+/// passphrase prompt to STDERR and reads it with its own no-echo reader from the
+/// inherited stdin, so the passphrase still never passes through this process or
+/// a command line, and refusals reach the user verbatim.
+fn node_interactive(args: &[&str], show_stdout: bool) -> Result<bool, String> {
     let bin = find_node_bin().ok_or_else(|| "veltris-node was not found".to_string())?;
     let status = Command::new(&bin)
         .args(args)
         .stdin(Stdio::inherit())
-        .stdout(Stdio::null())
+        .stdout(if show_stdout {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
         .stderr(Stdio::inherit())
         .status()
         .map_err(|e| format!("could not run {}: {e}", bin.display()))?;
@@ -1436,6 +1475,9 @@ fn cmd_setup(ui: &Ui, o: &Options) -> Result<(), String> {
             ui.green("✓")
         );
     } else {
+        // READ BEFORE `init` RUNS, because afterwards a wallet is there either
+        // way and the two cases are indistinguishable.
+        let had_wallet = paths.wallet_exists();
         if o.encryption == "passphrase" {
             println!();
             println!("  {}", ui.bold("The node will now ask for a passphrase."));
@@ -1453,20 +1495,40 @@ fn cmd_setup(ui: &Ui, o: &Options) -> Result<(), String> {
             println!();
         }
         let dir = paths.node_dir.to_string_lossy().into_owned();
-        let ok = node_interactive(&[
-            "init",
-            "--dir",
-            &dir,
-            "--network",
-            o.network.id(),
-            "--wallet-encryption",
-            &o.encryption,
-        ])?;
+        // false: setup prints its own next steps, so the node's raw
+        // `Next: veltris-node start --dir <long path>` stays off the screen.
+        let ok = node_interactive(
+            &[
+                "init",
+                "--dir",
+                &dir,
+                "--network",
+                o.network.id(),
+                "--wallet-encryption",
+                &o.encryption,
+            ],
+            false,
+        )?;
         if !ok {
             return Err("`veltris-node init` refused. Nothing was set up.".into());
         }
         println!();
-        println!("  {} config and wallet", ui.green("✓ created"));
+        if had_wallet {
+            println!("  {} the configuration", ui.green("✓ created"));
+            println!(
+                "  {} a wallet was already here, and it was kept, not replaced",
+                ui.green("✓")
+            );
+            println!(
+                "    {}",
+                ui.dim(
+                    "the address below is that same wallet's, so an existing backup still \
+                     matches it"
+                )
+            );
+        } else {
+            println!("  {} config and wallet", ui.green("✓ created"));
+        }
     }
 
     // `address` PRINTS THE BARE ADDRESS, WITH NO KEY. This first asked for a
@@ -1607,7 +1669,11 @@ fn cmd_address(ui: &Ui, o: &Options) -> Result<(), String> {
     println!("{}", ui.bold("Your receive address\n"));
     // Interactive: an encrypted wallet asks for its passphrase, and the node
     // must do the asking.
-    let ok = node_interactive(&["address", "--dir", &paths.node_dir.to_string_lossy()])?;
+    // true: the address IS the output of this command.
+    let ok = node_interactive(
+        &["address", "--dir", &paths.node_dir.to_string_lossy()],
+        true,
+    )?;
     if !ok {
         return Err("the node would not print an address.".into());
     }
@@ -1933,6 +1999,45 @@ mod tests {
         assert!(e.contains("not launched"), "{e}");
         assert!(refuse_mainnet(Network::PublicTestnet).is_ok());
         assert!(refuse_mainnet(Network::Development).is_ok());
+    }
+
+    /// A LOST `node.toml` MUST NOT READ AS "NO WALLET HERE".
+    ///
+    /// Setup decides what to say about key material from these two predicates,
+    /// and the message it used to print -- "created config and wallet" -- was
+    /// wrong precisely when they disagree. Measured against the built bundle:
+    /// with `node.toml` removed and `wallet.vwlt` left in place, `init` kept the
+    /// wallet and reported the SAME payout address, so the key was never at
+    /// risk; only the sentence was. This pins the disagreement the sentence now
+    /// depends on, so a future change to either predicate cannot quietly put the
+    /// false claim back.
+    #[test]
+    fn a_wallet_without_a_config_is_still_a_wallet() {
+        let home =
+            std::env::temp_dir().join(format!("veltris-launcher-wallet-{}", std::process::id()));
+        let node = home.join("node");
+        std::fs::create_dir_all(&node).unwrap();
+        let paths = Paths::new(&home);
+
+        assert!(!paths.initialised(), "a bare directory is not initialised");
+        assert!(!paths.wallet_exists(), "and carries no wallet");
+
+        std::fs::write(node.join("wallet.vwlt"), b"not a real wallet").unwrap();
+        assert!(
+            paths.wallet_exists(),
+            "the wallet must be seen without a node.toml beside it"
+        );
+        assert!(
+            !paths.initialised(),
+            "and that must NOT make the directory look initialised, or setup \
+             would skip init and never create the configuration"
+        );
+
+        std::fs::write(node.join("node.toml"), b"# placeholder").unwrap();
+        assert!(paths.initialised());
+        assert!(paths.wallet_exists());
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
