@@ -70,7 +70,50 @@ fn spare_port() -> u16 {
         .port()
 }
 
-/// A new encrypted private-testnet directory on spare ports, and its address.
+/// Give every listener in `path` a spare port.
+///
+/// BY KEY, NOT BY VALUE. This used to be three `replace` calls naming the
+/// private testnet's ports -- `p2p_port = 28444` and its two neighbours. Since
+/// Decision 1 restored the public testnet as the default network, `init`
+/// writes 29444/29445/29446, so all three replacements matched nothing and
+/// every directory built here kept the FIXED default ports. Nothing failed
+/// because of it only for as long as no two tests in this binary ran a node at
+/// once; `cargo test` runs them on threads of one process, so the first test
+/// to start a second node would have collided. A `replace` that silently
+/// matches nothing is the worst kind of fixture: it reads as a precaution and
+/// is an omission.
+fn with_spare_ports(path: &Path) {
+    const KEYS: [&str; 3] = ["p2p_port", "relay_port", "observe_port"];
+    let toml = std::fs::read_to_string(path).expect("read node.toml");
+    let mut patched = 0usize;
+    let mut out: Vec<String> = Vec::new();
+    for line in toml.lines() {
+        let trimmed = line.trim_start();
+        let key = KEYS.iter().find(|k| {
+            trimmed
+                .strip_prefix(**k)
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+        });
+        match key {
+            Some(k) => {
+                patched += 1;
+                out.push(format!("{k} = {}", spare_port()));
+            }
+            None => out.push(line.to_string()),
+        }
+    }
+    assert_eq!(
+        patched,
+        KEYS.len(),
+        "node.toml named {patched} of {} listeners, so this directory would \
+         keep a default port and collide with another test: {path:?}",
+        KEYS.len()
+    );
+    std::fs::write(path, out.join("\n") + "\n").expect("write node.toml");
+}
+
+/// A new encrypted directory on spare ports, and its address. The network is
+/// whatever `init` defaults to, which since Decision 1 is the public testnet.
 fn encrypted(tag: &str) -> (PathBuf, String) {
     let dir = scratch(tag).join("node");
     let o = run(
@@ -91,19 +134,7 @@ fn encrypted(tag: &str) -> (PathBuf, String) {
         .find_map(|l| l.strip_prefix("payout address "))
         .map(|a| a.trim().to_string())
         .expect("init prints the address");
-    let path = dir.join("node.toml");
-    let toml = std::fs::read_to_string(&path).unwrap();
-    let toml = toml
-        .replace("p2p_port = 28444", &format!("p2p_port = {}", spare_port()))
-        .replace(
-            "relay_port = 28445",
-            &format!("relay_port = {}", spare_port()),
-        )
-        .replace(
-            "observe_port = 28446",
-            &format!("observe_port = {}", spare_port()),
-        );
-    std::fs::write(&path, toml).unwrap();
+    with_spare_ports(&dir.join("node.toml"));
     (dir, address)
 }
 
@@ -121,6 +152,50 @@ fn start_mining(dir: &Path) -> Child {
     child
 }
 
+/// Run the node once so the chain stores exist, then stop it.
+///
+/// `init` CREATES A WALLET AND A CONFIGURATION, NOT A CHAIN. Creating the
+/// chain stores is itself initialisation, and `status` is read-only, so since
+/// `dd2d0d8` (2026-12-12) it refuses rather than create them -- naming the
+/// directory and saying to run `start`. That refusal is correct and is kept:
+/// a read-only command that silently initialised a data directory would be
+/// the defect. What was wrong was this fixture, written on 2026-10-05 against
+/// the earlier behaviour and never reconciled, because it is `#[cfg(unix)]`
+/// and the suite did not compile on Linux until 2026-12-23.
+///
+/// So the fixture performs the supported sequence -- `init`, then one `start`
+/// -- instead of expecting a read-only command to do what it must not.
+/// `status` succeeding is the condition waited for, rather than a path
+/// appearing, because answering is the contract the test goes on to use.
+/// Stopping by `kill` is this suite's established way to end a node
+/// (`econ_node_send`, `multihost_*`, `process_lock_lifetime`, and this file
+/// at the end of the test below all do it).
+#[cfg(unix)]
+fn create_chain(dir: &Path) {
+    let mut child = Command::new(NODE)
+        .args(["start", "--dir", d(dir), "--passphrase-fd", "0"])
+        .env_remove("CREDENTIALS_DIRECTORY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start veltris-node");
+    let _ = child.stdin.take().unwrap().write_all(&secret());
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        if run(&["status", "--dir", d(dir)], None).status.success() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the node never answered `status`, so the chain stores were never created"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn field(output: &str, name: &str) -> Option<String> {
     output
         .lines()
@@ -132,6 +207,7 @@ fn field(output: &str, name: &str) -> Option<String> {
 #[cfg(unix)] // a passphrase source: none on Windows yet (OPEN-6)
 fn status_and_address_are_answered_by_the_running_node_without_a_passphrase() {
     let (dir, address) = encrypted("running");
+    create_chain(&dir);
 
     // Stopped: the passphrase opens it, as before.
     let o = run(
@@ -167,9 +243,16 @@ fn status_and_address_are_answered_by_the_running_node_without_a_passphrase() {
     let wallet = field(&answer, "wallet").expect("a wallet line");
     let confirmed: u64 = wallet.split_whitespace().next().unwrap().parse().unwrap();
     assert!(confirmed >= 2 * 100 * 100_000_000, "{answer}");
+    // THE NETWORK `init` CHOOSES, NOT THE ONE IT USED TO. This asserted the
+    // private testnet until now. Decision 1 restored the public testnet as the
+    // default -- the same change this file's `historical_...` test is kept to
+    // record -- and `init` has written `veltris-public-testnet-1` since. The
+    // assertion was never corrected because it is `#[cfg(unix)]` and this
+    // suite did not compile on Linux until 2026-12-23, so it had never run.
     assert_eq!(
         field(&answer, "network").as_deref(),
-        Some("veltris-private-testnet-1")
+        Some(PUBLIC),
+        "the default network changed under this assertion: {answer}"
     );
 
     let o = run(&["address", "--dir", d(&dir)], None);
@@ -205,6 +288,76 @@ fn status_and_address_are_answered_by_the_running_node_without_a_passphrase() {
     );
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), address);
+}
+
+/// THE NEGATIVE CONTROL FOR `create_chain`, AND FOR THE REFUSAL ITSELF.
+///
+/// The fixture above was corrected by starting the node. A correction made by
+/// adding a step is only safe if the step was the missing one, so this pins
+/// the behaviour the step exists for: on an initialised directory with no
+/// chain, a READ-ONLY COMMAND REFUSES AND CREATES NOTHING.
+///
+/// Both arms matter. Without the second, a build in which `status` had quietly
+/// started creating chain stores again would pass the test above and nothing
+/// would notice; without the first, a build in which `status` refused for some
+/// unrelated reason would look the same.
+#[test]
+#[cfg(unix)] // a passphrase source: none on Windows yet (OPEN-6)
+fn a_read_only_command_refuses_an_absent_chain_and_creates_nothing() {
+    let (dir, _address) = encrypted("readonly_chain");
+    let chain = dir.join("chain");
+    assert!(
+        !chain.exists(),
+        "PRECONDITION: `init` must not have created chain stores, or this \
+         control measures nothing"
+    );
+    let before = listing(&dir);
+
+    // 1. Refused, with the passphrase supplied -- so the refusal is about the
+    //    chain and not about credentials.
+    let o = run(
+        &["status", "--dir", d(&dir), "--passphrase-fd", "0"],
+        Some(&secret()),
+    );
+    let t = text(&o);
+    assert!(!o.status.success(), "a read-only command answered: {t}");
+    assert!(
+        t.contains("does not change anything") && t.contains("initialisation"),
+        "the refusal must say why it refused: {t}"
+    );
+    assert!(
+        t.contains("veltris-node start"),
+        "the refusal must name the supported way forward: {t}"
+    );
+
+    // 2. AND IT CREATED NOTHING. Not the chain, and not anything else.
+    assert!(!chain.exists(), "`status` created {}", chain.display());
+    assert_eq!(
+        listing(&dir),
+        before,
+        "a refused read-only command wrote into the data directory"
+    );
+
+    // 3. The same command answers once the supported sequence has been run,
+    //    so the refusal was the chain's absence and nothing else.
+    create_chain(&dir);
+    let o = run(
+        &["status", "--dir", d(&dir), "--passphrase-fd", "0"],
+        Some(&secret()),
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(field(&text(&o), "height").as_deref(), Some("0"));
+}
+
+/// Every entry in a directory, sorted.
+#[cfg(unix)]
+fn listing(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("read the node directory")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }
 
 /// PRESERVED AS THE HISTORICAL RECORD OF THE PRE-RESTORATION STATE.

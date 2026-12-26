@@ -1684,11 +1684,24 @@ fn sd615_no_hard_link_placement_reaches_a_shipped_binary() {
     // one this cycle builds with (`BI506`: cycle 16 froze a 3.5 GB build
     // directory into a review package because the build output was inside the
     // tree).
+    // BOTH NAMES, BECAUSE THE SEARCH RAN ON ONE PLATFORM FOR A YEAR. Until
+    // 2026-12-23 this file had never compiled on Linux, so `veltris-node.exe`
+    // was the only name it needed. On Linux the executable has no extension,
+    // and a candidate list that names only the Windows one reads no file at
+    // all: every `fs::read` misses, the loop body never runs, and the test
+    // passes having searched nothing. The control arm above still fires, so
+    // the needles are proved present in THIS binary either way -- but a search
+    // of zero binaries establishes nothing about a shipped one.
+    let names = ["veltris-node.exe", "veltris-node"];
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(target) = me.parent().and_then(|d| d.parent()).and_then(|d| d.parent()) {
-        candidates.push(target.join("release").join("veltris-node.exe"));
+        for name in names {
+            candidates.push(target.join("release").join(name));
+        }
     }
-    candidates.push(PathBuf::from("target/release/veltris-node.exe"));
+    for name in names {
+        candidates.push(PathBuf::from("target/release").join(name));
+    }
 
     let mut checked: Vec<String> = Vec::new();
     for p in &candidates {
@@ -2359,6 +2372,12 @@ fn sd623_no_commit_fault_seam_reaches_a_shipped_binary() {
         b"INJECTED-CRASH-POINT",
         b"INJECTED-TOMB-SUBSTITUTION",
         b"WALLET-SAVE-AT-TEST-ONLY",
+        // SD610 ADDS THE SIXTH NEEDLE. `staging_defect` is a new test-only
+        // seam in `send.rs`, and the only one of these that can restore a
+        // DEFECT rather than inject a fault: armed, a publication stages at
+        // the shared name again and deletes what is there. That makes it the
+        // one whose absence from a shipped binary matters most.
+        super::staging_defect::NEEDLE.as_bytes(),
     ];
 
     let me = std::env::current_exe().expect("the test executable must be locatable");
@@ -2376,11 +2395,24 @@ fn sd623_no_commit_fault_seam_reaches_a_shipped_binary() {
         );
     }
 
+    // BOTH NAMES, BECAUSE THE SEARCH RAN ON ONE PLATFORM FOR A YEAR. Until
+    // 2026-12-23 this file had never compiled on Linux, so `veltris-node.exe`
+    // was the only name it needed. On Linux the executable has no extension,
+    // and a candidate list that names only the Windows one reads no file at
+    // all: every `fs::read` misses, the loop body never runs, and the test
+    // passes having searched nothing. The control arm above still fires, so
+    // the needles are proved present in THIS binary either way -- but a search
+    // of zero binaries establishes nothing about a shipped one.
+    let names = ["veltris-node.exe", "veltris-node"];
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(target) = me.parent().and_then(|d| d.parent()).and_then(|d| d.parent()) {
-        candidates.push(target.join("release").join("veltris-node.exe"));
+        for name in names {
+            candidates.push(target.join("release").join(name));
+        }
     }
-    candidates.push(PathBuf::from("target/release/veltris-node.exe"));
+    for name in names {
+        candidates.push(PathBuf::from("target/release").join(name));
+    }
 
     let mut checked: Vec<String> = Vec::new();
     for p in &candidates {

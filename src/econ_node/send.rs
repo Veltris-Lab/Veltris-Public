@@ -10667,8 +10667,20 @@ pub(super) mod staging_defect {
     });
     static CV: Condvar = Condvar::new();
 
+    /// THE NEEDLE SD623 LOOKS FOR. This module is `#[cfg(test)]`, and a
+    /// promise this file makes about itself is a promise on trust until
+    /// something measures it. `sd623` searches a shipped binary for each
+    /// needle after first proving the needle is in the TEST binary, so the
+    /// constant has to be reachable from code the test binary keeps, and
+    /// through `black_box` so no optimiser can decide the bytes are unused.
+    /// Nothing reads its value: being in the bytes IS its purpose.
+    /// If it ever IS optimised away, sd623's own control arm says so rather
+    /// than the search quietly proving nothing.
+    pub(crate) static NEEDLE: &str = "STAGING-DEFECT-AT-TEST-ONLY";
+
     /// Stage at `<destination>.tmp` in `dir` again, as the defect did.
     pub(crate) fn arm_shared_name(dir: &Path) {
+        let _ = std::hint::black_box(NEEDLE);
         STATE.lock().unwrap().shared.push(dir.to_path_buf());
     }
 

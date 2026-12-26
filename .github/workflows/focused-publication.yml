@@ -1,4 +1,4 @@
-name: focused (publication path)
+name: focused (correction branches)
 
 # WHY THIS EXISTS, AND WHY IT IS NOT `ci.yml`.
 #
@@ -16,9 +16,14 @@ name: focused (publication path)
 # real pass of those tests and nothing is relaxed to obtain it.
 #
 # IT IS NOT AN ACCEPTANCE GATE AND MUST NOT BE READ AS ONE. It does not run the
-# Windows job, the integration binaries, the simulations, the packaging checks
-# or the privacy controls. A correction is accepted by a complete `ci.yml` run
-# on `main`, after this has said the change is worth spending one on.
+# Windows job, the simulations, the packaging checks or the privacy controls,
+# and it runs only the handful of binaries a correction touched. A correction
+# is accepted by a complete `ci.yml` run on `main`, after this has said the
+# change is worth spending one on.
+#
+# The jobs are independent and run at the same time on purpose: the lib filters
+# take the better part of half an hour between them, the CLI binaries take
+# minutes, and nothing is learned by making the short one wait.
 
 on:
   push:
@@ -94,3 +99,61 @@ jobs:
             exit 1
           fi
           exit $code
+
+  surface:
+    name: operator surface + CLI fixtures (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      # THE OPERATOR SURFACE, whose `http_get` used to panic a scraper thread
+      # on a connection the surface had shed under the scraper's own flood.
+      # Each filter is counted and the failures are accumulated, so one bad
+      # filter cannot hide behind a good one and no step ends early.
+      - name: the operator surface
+        if: always()
+        run: |
+          set +e
+          rc=0
+          for f in \
+            econ_node::tests::the_operator_surface \
+            econ_node::tests::taking_a_reading_does_not_hold_the_chain_lock \
+            econ_node::tests::health_status_and_metrics_answer_from_the_live_node \
+            econ_node::tests::shutdown_still_releases_the_chain_with_the_surface_running
+          do
+            out=$(cargo test --locked --lib --no-fail-fast "$f" 2>&1)
+            code=$?
+            echo "$out"
+            ran=$(echo "$out" | sed -nE 's/^test result: [a-zA-Z]+\. ([0-9]+) passed; ([0-9]+) failed.*/\1 \2/p' | awk '{s+=$1+$2} END {print s+0}')
+            echo "::notice::$f executed $ran tests"
+            if [ "$ran" -eq 0 ]; then
+              echo "FAIL: $f matched no tests, so this proves nothing about the code it names."
+              rc=1
+            fi
+            [ $code -ne 0 ] && rc=$code
+          done
+          exit $rc
+
+      # THE CLI BINARIES WHOSE FIXTURES HAD NEVER RUN. All three are
+      # `#[cfg(unix)]` or `#![cfg(unix)]`, so a Windows host could not have
+      # executed one of them; the whole-binary count is what proves they did.
+      - name: the wallet and release CLI binaries
+        if: always()
+        run: |
+          set +e
+          rc=0
+          for t in public_release_cli wallet_credential_cli wallet_migrate_cli; do
+            out=$(cargo test --locked --no-fail-fast --test "$t" 2>&1)
+            code=$?
+            echo "$out"
+            ran=$(echo "$out" | sed -nE 's/^test result: [a-zA-Z]+\. ([0-9]+) passed; ([0-9]+) failed.*/\1 \2/p' | awk '{s+=$1+$2} END {print s+0}')
+            echo "::notice::--test $t executed $ran tests"
+            if [ "$ran" -eq 0 ]; then
+              echo "FAIL: --test $t executed no tests, so this binary proves nothing."
+              rc=1
+            fi
+            [ $code -ne 0 ] && rc=$code
+          done
+          exit $rc

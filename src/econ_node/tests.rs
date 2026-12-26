@@ -1267,24 +1267,52 @@ fn a_peer_can_synchronize_from_a_continuously_mining_node() {
 
 // ================== operator surface (Phase 126 M2) ==================
 
-/// Read one HTTP response from the operator surface. Returns (status, body).
+/// A transport failure, reported in place of an HTTP status. Not a status the
+/// surface can ever return, so no caller can confuse the two.
+const NO_ANSWER: u16 = 0;
+
+/// Read one HTTP response from the operator surface. Returns (status, body),
+/// or [`NO_ANSWER`] and an empty body when the exchange never completed.
+///
+/// A TRANSPORT FAILURE IS A RESULT, NOT A PANIC. `taking_a_reading_does_not_
+/// hold_the_chain_lock` opens a new connection per request in a tight loop
+/// with no pause, so the listener's backlog can overflow and a connection that
+/// `connect` already accepted can be reset before the request is written. That
+/// is the surface shedding load from one client, which is what it is there to
+/// do -- it is not a reading that held the chain, and it is not what that test
+/// measures. The helper used to `unwrap()` the write, so the first reset
+/// panicked the scraper THREAD; the test then died on `scraper finished:
+/// Any { .. }` with the real cause in a separate panic line, which is how the
+/// Linux run at `d2f03f0` reported it (`BrokenPipe`, os error 32, at the
+/// write). The subject of that test had already passed by then: mining had
+/// completed, so nothing was holding the chain.
+///
+/// Callers that need an answer assert on the code, so [`NO_ANSWER`] fails them
+/// by their own assertion, with the code in the message.
 fn http_get(addr: std::net::SocketAddr, path: &str) -> (u16, String) {
     use std::io::{Read, Write};
-    let mut s = std::net::TcpStream::connect(addr).expect("connect to operator surface");
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    write!(
+    let Ok(mut s) = std::net::TcpStream::connect(addr) else {
+        return (NO_ANSWER, String::new());
+    };
+    if s.set_read_timeout(Some(Duration::from_secs(5))).is_err() {
+        return (NO_ANSWER, String::new());
+    }
+    if write!(
         s,
         "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     )
-    .unwrap();
-    s.flush().unwrap();
+    .is_err()
+        || s.flush().is_err()
+    {
+        return (NO_ANSWER, String::new());
+    }
     let mut raw = String::new();
     let _ = s.read_to_string(&mut raw);
     let code = raw
         .split_whitespace()
         .nth(1)
         .and_then(|c| c.parse::<u16>().ok())
-        .unwrap_or(0);
+        .unwrap_or(NO_ANSWER);
     let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
     (code, body)
 }
@@ -1360,8 +1388,26 @@ fn the_operator_surface_exposes_no_wallet_and_no_control() {
     let addr = node.observe_addr().expect("bound");
     mine(&mut node, 1);
 
-    let (_, status) = http_get(addr, "/status");
-    let (_, metrics) = http_get(addr, "/metrics");
+    // A SCAN OF NOTHING FINDS NOTHING. These two reads used to discard the
+    // status code, so an exchange that never completed left an empty body and
+    // every "did not leak" assertion below passed on it. A privacy control
+    // that passes when it read nothing is not a control, so the answer is
+    // established before it is searched.
+    let (status_code, status) = http_get(addr, "/status");
+    let (metrics_code, metrics) = http_get(addr, "/metrics");
+    for (what, code, body) in [
+        ("/status", status_code, &status),
+        ("/metrics", metrics_code, &metrics),
+    ] {
+        assert_eq!(
+            code, 200,
+            "{what} did not answer, so searching its body for leaked fields proves nothing (body: {body:?})"
+        );
+        assert!(
+            !body.is_empty(),
+            "{what} answered 200 with an empty body, so the search below is vacuous"
+        );
+    }
     for body in [&status, &metrics] {
         let lower = body.to_lowercase();
         for forbidden in [
