@@ -220,6 +220,41 @@ signing means trusting the download host.
 The signing identity is not generated on the owner's behalf. A signing key
 someone else created is not a signing key.
 
+### What is waiting on the owner, and what is ready for them
+
+The procedure was prepared and, until 2026-12-26, **unrunnable by the one person
+entitled to run it**: `scripts/sign-release.sh` was the only signing step, and
+no `bash` is present on the Windows machine the releases are built on. There is
+now `scripts/sign-release.ps1`, step for step the same, with the same five
+refusals.
+
+Ready, needing no key:
+
+- the method, frozen in §3
+- `scripts/sign-release.ps1` and `scripts/sign-release.sh`, which refuse a key
+  inside the release directory or the checkout, refuse a secret key passed as a
+  public one, refuse a manifest that does not match its files, verify a new
+  signature before accepting it, and withdraw it if key material is found beside
+  the release
+- both packagers write `SHA256SUMS.txt.UNSIGNED` when there is no signature, and
+  list that notice in the manifest, so an unsigned release cannot be made to
+  look signed by deleting a file
+- `-SignKey`/`-SignPubKey` on `scripts/package-testnet.ps1` and
+  `--sign-key`/`--sign-pubkey` on `scripts/package-testnet.sh`, both all-or-nothing
+
+Waiting on the owner, in order:
+
+1. install minisign on the signing machine
+2. `minisign -G -s <path on the signing media>` — **the owner runs this; nothing
+   in this repository generates a key, and the secret key and its password are
+   never read by, passed to, or stored by any script here**
+3. put the public key where it will be published, and the secret key under
+   [Custody.md](Custody.md) §2
+4. run the signing step on a built bundle, which verifies before accepting
+5. F4: verify on a machine holding no project artifacts
+
+Only step 2 cannot be prepared or rehearsed on the owner's behalf.
+
 ---
 
 ## 8. Related

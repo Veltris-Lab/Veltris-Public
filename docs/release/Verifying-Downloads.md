@@ -58,10 +58,24 @@ hash. These must match the release notes.
 ## What this does not prove
 
 - **Who published it.** A checksum published next to the file only shows the
-  file was not damaged or swapped *after* publication. Releases are not yet
+  file was not damaged or swapped *after* publication. Whoever can replace the
+  download can replace the checksum file next to it. Releases are not yet
   cryptographically signed; until they are, trust rests on the repository itself.
   Signing is tracked in `docs/release/Release-Authentication.md` in the
   repository.
+
+  **How to tell which you have.** An unsigned bundle carries
+  `SHA256SUMS.txt.UNSIGNED` beside the manifest, saying so in as many words. An
+  authenticated one carries `SHA256SUMS.txt.minisig` and no `UNSIGNED` file, and
+  is verified with the published key given inline:
+
+  ```
+  minisign -V -P <the published public key> -m SHA256SUMS.txt
+  ```
+
+  If a bundle has neither file, treat it as unsigned: the notice is listed in
+  `SHA256SUMS.txt` itself, so removing it leaves the manifest failing its own
+  check.
 - **That the binary matches the source.** For that, build it yourself: the
   builds are reproducible, so `scripts/build-release.ps1` or
   `scripts/build-release.sh` on the same commit and toolchain produces the same

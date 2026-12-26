@@ -17,17 +17,43 @@
 .PARAMETER Force
     Overwrite an existing bundle directory.
 
+.PARAMETER SignKey
+    Path to the minisign secret key, on the signing media. Passed straight to
+    scripts/sign-release.ps1, which hands it to minisign as a path; neither
+    script reads the key or its password. Goes with -SignPubKey.
+
+.PARAMETER SignPubKey
+    Path to the matching minisign public key. Goes with -SignKey.
+
 .EXAMPLE
     ./scripts/build-release.ps1
     ./scripts/package-testnet.ps1
+
+.EXAMPLE
+    ./scripts/package-testnet.ps1 -SignKey E:\keys\veltris.key -SignPubKey .\veltris.pub
 #>
 [CmdletBinding()]
 param(
     [string]$OutDir,
-    [switch]$Force
+    [switch]$Force,
+    [string]$SignKey,
+    [string]$SignPubKey
 )
 
 $ErrorActionPreference = 'Stop'
+
+# SIGNING IS ALL OR NOTHING, as in scripts/package-testnet.sh. One key without
+# the other is a request to sign that cannot be honoured, and the worst outcome
+# would be to quietly produce an unsigned bundle from a command that asked for a
+# signed one. Checked before anything is built or written.
+if ($SignKey -or $SignPubKey) {
+    if (-not ($SignKey -and $SignPubKey)) {
+        throw '-SignKey and -SignPubKey go together; nothing was packaged.'
+    }
+    if (-not (Get-Command minisign -ErrorAction SilentlyContinue)) {
+        throw 'signing was requested but minisign is not on PATH; nothing was packaged.'
+    }
+}
 
 # PowerShell 5.1's `Out-File -Encoding utf8` writes a byte-order mark. A BOM in
 # SHA256SUMS.txt breaks `sha256sum -c`, and a BOM in manifest.json breaks strict
@@ -365,6 +391,47 @@ $sums = foreach ($f in (Get-ChildItem -Path $OutDir -Recurse -File | Sort-Object
     "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLower(), $rel
 }
 Write-Utf8 (Join-Path $OutDir 'SHA256SUMS.txt') (($sums -join "`n") + "`n")
+
+# A CHECKSUM FILE IS NOT A SIGNATURE, AND THE BUNDLE HAS TO SAY SO ITSELF.
+# scripts/package-testnet.sh has always written SHA256SUMS.txt.UNSIGNED beside
+# an unsigned manifest; this script wrote none, so the Windows bundle -- the one
+# a Windows newcomer unpacks -- shipped a bare SHA256SUMS.txt that looks exactly
+# like the authenticated article, while the Linux bundle of the same release
+# carried the caveat. Whoever can replace the download can replace the checksum
+# file next to it (Release-Authentication.md section 1), so the file alone establishes
+# only that the archive arrived intact.
+$sumsPath = Join-Path $OutDir 'SHA256SUMS.txt'
+$unsignedPath = "$sumsPath.UNSIGNED"
+if ($SignKey) {
+    Write-Host ''
+    & (Join-Path $root 'scripts/sign-release.ps1') -Dir $OutDir -SecretKey $SignKey `
+        -PublicKey $SignPubKey -TrustedComment "veltris-testnet $version"
+    if ($LASTEXITCODE -ne 0) {
+        throw 'signing failed: the release is UNSIGNED and not authenticated (SHA256SUMS.txt.UNSIGNED).'
+    }
+}
+if (Test-Path -LiteralPath "$sumsPath.minisig") {
+    if (Test-Path -LiteralPath $unsignedPath) { Remove-Item -LiteralPath $unsignedPath -Force }
+}
+else {
+    Write-Utf8 $unsignedPath @"
+SHA256SUMS.txt has no signature yet. Checking it proves only that the archive
+arrived intact from wherever it came, not who published it.
+
+An authenticated release has SHA256SUMS.txt.minisig, made with the project's
+published key (docs/release/Release-Authentication.md), and no UNSIGNED file.
+
+To sign this one: scripts/sign-release.ps1 on Windows, scripts/sign-release.sh
+on Linux (Release-Checklist.md F3). The signing key is the project owner's;
+nothing in this repository generates one.
+"@
+    Write-Host "UNSIGNED   SHA256SUMS.txt: integrity only, not authenticated. Sign it with"
+    Write-Host "           scripts/sign-release.ps1 before publishing (Release-Checklist.md F3)."
+    # The UNSIGNED notice is itself part of the bundle, so the manifest has to
+    # cover it -- otherwise removing the notice leaves the manifest still valid.
+    $un = (Get-FileHash -Algorithm SHA256 -Path $unsignedPath).Hash.ToLower()
+    Add-Content -LiteralPath $sumsPath -Value ("{0}  SHA256SUMS.txt.UNSIGNED" -f $un) -NoNewline:$false -Encoding ascii
+}
 
 # ---- manifest -------------------------------------------------------------
 $commit = (& git -C $root rev-parse HEAD 2>$null)
