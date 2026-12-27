@@ -1205,10 +1205,22 @@ fn a_peer_can_synchronize_from_a_continuously_mining_node() {
 
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = std::sync::Arc::clone(&stop);
+    // How many blocks the miner has actually committed. Without this the test
+    // cannot tell its own two failure modes apart, and on 2026-12-27 it did not:
+    // run 52024427030 failed on windows-latest with "advanced 1 time(s),
+    // reaching height 1", which is consistent BOTH with a listener that served
+    // one block and then starved AND with a miner that only ever produced one
+    // block to serve. The message named the first and the evidence could not
+    // support it. A follower cannot receive a block that was never mined, so
+    // what the listener owes is every block that exists, not a fixed number.
+    let committed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let counter = std::sync::Arc::clone(&committed);
     let mining = std::thread::spawn(move || {
         while !flag.load(Ordering::SeqCst) {
             let now = next_time(&miner);
-            let _ = miner.mine_block(now);
+            if matches!(miner.mine_block(now), Ok(Some(_))) {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
             // `veltris-node start --mine` calls sync and relay on every pass of
             // its loop, so it never occupies a core with nothing but mining.
             // Spinning here with no yield models something harsher than the
@@ -1223,10 +1235,17 @@ fn a_peer_can_synchronize_from_a_continuously_mining_node() {
 
     // What separates the fixed node from the broken one is that the follower
     // *keeps being served*: before the fix it sat at 0 for 32 seconds. So count
-    // how many times it advances, not what height it reaches by a wall clock --
-    // a height-by-deadline assertion is a throughput measurement wearing a
+    // the blocks it receives, not what height it reaches by a wall clock -- a
+    // height-by-deadline assertion is a throughput measurement wearing a
     // correctness costume, and in a debug build it failed four runs in five
     // while the follower was plainly making progress the whole time.
+    //
+    // Blocks received, not polls that saw a change: one `sync_once` can carry
+    // several blocks, and crediting that as a single advance under-counts a
+    // follower that is being served perfectly well. That error has one
+    // direction -- it can only ever fail a healthy node, never pass a starved
+    // one -- so it was a standing false-failure source, independent of the
+    // 2026-12-27 failure above.
     //
     // The deadline is a hang guard, not a budget: the loop stops the moment it
     // has its three advances, which on this machine takes 6-18 seconds in a
@@ -1237,22 +1256,42 @@ fn a_peer_can_synchronize_from_a_continuously_mining_node() {
     let deadline = Instant::now() + Duration::from_secs(90);
     let mut reached = 0u64;
     let mut advances = 0usize;
+    // Blocks the miner had already committed when the follower last asked. Read
+    // BEFORE the sync, so every block it counts was servable at that moment --
+    // a block committed while the final sync is in flight is not one the
+    // follower was given a chance to fetch.
+    let mut available = 0u64;
     while Instant::now() < deadline && advances < ADVANCES_REQUIRED {
+        available = committed.load(Ordering::SeqCst);
         let _ = follower.sync_once();
         let height = follower.status().unwrap().height;
         if height > reached {
-            advances += 1;
+            advances += (height - reached) as usize;
             reached = height;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     stop.store(true, Ordering::SeqCst);
     let miner = mining.join().expect("the miner thread finished");
+    let total_committed = committed.load(Ordering::SeqCst);
 
+    // The miner has to have mined, or there is nothing to serve and this test
+    // would pass without measuring anything.
     assert!(
-        advances >= ADVANCES_REQUIRED,
-        "the follower advanced {advances} time(s), reaching height {reached}, \
-         while its peer mined without pause — a starved listener leaves it at 0"
+        total_committed >= 1,
+        "the miner committed no blocks at all in 90 seconds, so nothing here \
+         measures whether its listener answers"
+    );
+    // Every block that existed, up to the target. A starved listener fails this
+    // exactly as before: the miner goes on committing blocks, `available`
+    // climbs, and the follower's count does not follow it. What it no longer
+    // does is fail a node whose listener served everything there was.
+    let owed = ADVANCES_REQUIRED.min(available as usize);
+    assert!(
+        advances >= owed,
+        "the follower received {advances} of the {available} block(s) its peer \
+         had committed when it last asked, reaching height {reached}; the miner \
+         committed {total_committed} in all — a starved listener leaves it at 0"
     );
     // And the miner really was mining throughout, not idle.
     let mined_to = miner.status().unwrap().height;
