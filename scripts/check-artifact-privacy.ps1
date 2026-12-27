@@ -10,8 +10,10 @@
       checkout     this repository's absolute path
       cargo-home   CARGO_HOME (default %USERPROFILE%\.cargo)
       rustup-home  RUSTUP_HOME (default %USERPROFILE%\.rustup)
-      username     the account name, in path and name@ forms (bare as well when
-                   it is 5 characters or longer)
+      username     the account name IN CONTEXT: as a path component, as name@,
+                   as ~name, and in labelled positions (user:, username=,
+                   owner:, author:, login:, account:, logname:, "by name").
+                   Never bare -- see the note at the needles themselves.
       hostname     the computer name (same length rule; never "localhost")
       identity     full names ("First Last") and e-mail addresses of this
                    repository's commit authors, plus every line of
@@ -105,11 +107,25 @@ $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path "$prof
 Add-Needle 'cargo-home' (Resolve-Or $cargoHome)
 Add-Needle 'rustup-home' (Resolve-Or $rustupHome)
 
+# THE ACCOUNT NAME IS MATCHED IN CONTEXT, NEVER BARE. The shell counterpart
+# carries the full account of why; in short, a bare case-folded needle for the
+# account name is the ordinary English word "runner" on a GitHub runner, and on
+# 2026-12-27 it refused a correct release bundle over a sentence of this
+# screen's own documentation. Path coverage is untouched: a name in a home path
+# is still carried by /home/<name>/, \Users\<name>\, the home and checkout
+# categories, and the any-home pattern.
 foreach ($u in @($env:USERNAME, $env:USER) | Where-Object { $_ } | Select-Object -Unique) {
     Add-Needle 'username' "\Users\$u\"
     Add-Needle 'username' "/home/$u/"
+    Add-Needle 'username' "/Users/$u/"
+    Add-Needle 'username' "/$u/"
     Add-Needle 'username' "$u@"
-    if ($u.Length -ge 5) { Add-Needle 'username' $u }
+    Add-Needle 'username' "~$u"
+    foreach ($lbl in @('user', 'username', 'owner', 'author', 'login', 'account', 'logname')) {
+        Add-Needle 'username' "${lbl}: $u"
+        Add-Needle 'username' "$lbl=$u"
+    }
+    Add-Needle 'username' "by $u"
 }
 foreach ($h in @($env:COMPUTERNAME, [System.Net.Dns]::GetHostName()) | Where-Object { $_ } | Select-Object -Unique) {
     if ($h -eq 'localhost') { continue }

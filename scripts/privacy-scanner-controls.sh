@@ -275,12 +275,45 @@ else
     # it to be silent when every named file is scanned together.
     pf="$(LC_ALL=C awk -F'\t' '!/^#/ && NF >= 5 && $2 == "privacy" { print $1 }' "$E" | sort -u)"
     kf="$(LC_ALL=C awk -F'\t' '!/^#/ && NF >= 5 && $2 == "private-keys" { print $1 }' "$E" | sort -u)"
+    # UNDER A DETERMINISTIC SYNTHETIC IDENTITY, not this machine's.
+    #
+    # Some needles are built from the running account, so whether a reviewed
+    # exception matches anything depends on who is running. The committed entry
+    # for src/anonymous_admission/transport.rs is one: it exempts a line
+    # containing `user@`, which the username needle `<account>@` matches only
+    # when the account is called "user" -- true on the machine the list was
+    # curated on and false on a GitHub runner, where this control reported the
+    # entry STALE and failed on both platforms on 2026-12-27. The entry was
+    # correct; the control was asserting something about the environment.
+    #
+    # So the exception list is assessed against a fixed identity that
+    # reproduces the needles it was written against. This changes the CONTROLS
+    # only: scripts/check-artifact-privacy.sh still derives its needles from the
+    # real environment everywhere a real artifact is screened, which is the
+    # point of deriving them at all. The account name is not recorded here --
+    # only the identity the fixtures need.
+    # Assembled, never written out: a literal `USER=<name>` in this file is
+    # itself one of the labelled forms the username screen looks for, so
+    # spelling it here would make this script fail the screen it is testing on
+    # any machine whose account carries that name. Same reason the fixtures
+    # below are built from pieces.
+    fx=user
+    syn_env() { USER="$fx" LOGNAME="$fx" USERNAME="$fx" "$@"; }
     if [ -n "$pf" ]; then
         # shellcheck disable=SC2086
-        o="$(bash scripts/check-artifact-privacy.sh --exceptions "$E" $pf 2>&1)"
+        o="$(syn_env bash scripts/check-artifact-privacy.sh --exceptions "$E" $pf 2>&1)"
         case "$o" in
             *STALE*) bad "x8 privacy" "an entry matched nothing: $(printf '%s' "$o" | grep -A9 STALE | tail -n +2 | head -3 | tr '\n' ' ')" ;;
-            *) ok "x8 privacy" "no entry matched nothing" ;;
+            *) ok "x8 privacy" "no entry matched nothing, under the fixture identity" ;;
+        esac
+        # AND the same list must still be assessed on the real account, where a
+        # stale entry is information rather than a failure: an entry that
+        # matches nothing here may simply not apply to this environment.
+        # shellcheck disable=SC2086
+        o2="$(bash scripts/check-artifact-privacy.sh --exceptions "$E" $pf 2>&1)"
+        case "$o2" in
+            *STALE*) ok "x8 privacy env" "on this account some entries do not apply (reported, not fatal)" ;;
+            *) ok "x8 privacy env" "every entry applies on this account too" ;;
         esac
     fi
     if [ -n "$kf" ]; then
@@ -291,6 +324,73 @@ else
             *) ok "x8 private-keys" "no entry matched nothing" ;;
         esac
     fi
+fi
+
+# ---- 9 the account name is matched in context, never bare -------------------
+#
+# Every case below runs under a DETERMINISTIC SYNTHETIC ACCOUNT NAME, so what
+# they assert does not depend on who is running them -- and the name chosen is
+# one that is also an ordinary English word, because that is the case that
+# broke. On 2026-12-27 a bare case-folded needle for the account name made the
+# Linux packaging job refuse its own correct bundle over a sentence of this
+# screen's own documentation, while the real disclosures below are the ones it
+# exists to catch. Both must hold at once: prose clean, disclosure refused.
+syn() { USER="$1" LOGNAME="$1" USERNAME="$1" "${@:2}"; }
+
+# THE SYNTHETIC ACCOUNT NAME, and every fixture below, is ASSEMBLED rather than
+# written out. A literal "/home/<name>/" or "C:\Users\<name>\" in this file is
+# exactly what the any-home pattern matches, and a literal "user:<name>" is one
+# of the labelled username forms, so spelling any of them here would make this
+# script fail the screens it exists to test -- on a runner for the first, on the
+# curating machine for the second. The existing controls assemble their paths
+# from $BS and $FS for the same reason; this follows them.
+who=runner
+H="${FS}home${FS}${who}${FS}"
+U="C:${BS}Users${BS}${who}${BS}"
+UU="C:${BS}${BS}Users${BS}${BS}${who}${BS}${BS}"
+
+ctx_case() { # id expected text
+    local id="$1" want="$2" text="$3" f="$dir/ctx-$1.txt" got p w
+    printf '%s\n' "$text" >"$f"
+    got="$(syn "$who" bash scripts/check-artifact-privacy.sh "$f" 2>&1)"
+    case "$got" in LEAKS*) got=LEAKS ;; clean*) got=clean ;; *) got=ERROR ;; esac
+    if [ "$got" = "$want" ]; then ok "x9 $id" "$want, as required"
+    else bad "x9 $id" "expected $want, got $got"; fi
+    if [ "$have_ps" = 1 ]; then
+        w="$(cygpath -w -- "$root/$f")"
+        p="$(syn "$who" powershell -NoProfile -ExecutionPolicy Bypass \
+             -File scripts/check-artifact-privacy.ps1 "$w" 2>&1)"
+        p="${p%%$'\n'*}"
+        case "$p" in LEAKS*) p=LEAKS ;; clean*) p=clean ;; *) p=ERROR ;; esac
+        if [ "$p" = "$got" ]; then ok "x9 $id agree" "both say $got"
+        else bad "x9 $id agree" "shell $got, PowerShell $p"; fi
+    fi
+    rm -f "$f"
+}
+
+# NEGATIVE: the same name as an ordinary word, which is not a disclosure.
+ctx_case prose       clean "a CI ${who} path is not personal, whoever it belongs to"
+ctx_case prose-twice clean "the ${who} account is not a person; a ${who} is a machine"
+# POSITIVE: every form that really does name an account.
+ctx_case path-home  LEAKS "${H}work${FS}veltris"
+ctx_case path-part  LEAKS "the binary lives in ${FS}opt${FS}${who}${FS}bin"
+ctx_case tilde      LEAKS "cache at ~${who}${FS}.cargo"
+ctx_case labelled   LEAKS "owner: ${who}"
+ctx_case label-eq   LEAKS "USERNAME=${who}"
+ctx_case at-form    LEAKS "built by ${who}@fv-az123-456"
+ctx_case windows    LEAKS "${U}AppData${BS}Local"
+ctx_case json-esc   LEAKS "{\"cargo\":\"${UU}.cargo\"}"
+
+# THE EXACT FILE THAT FAILED, as the account that failed it. Not a fixture:
+# the committed document whose own explanation of the any-home category
+# contains the word, scanned under the account name that made it a needle.
+rb=docs/release/Reproducible-Builds.md
+if [ -f "$rb" ]; then
+    got="$(syn "$who" bash scripts/check-artifact-privacy.sh "$rb" 2>&1)"
+    case "$got" in
+        clean*) ok "x9 own docs" "this screen no longer refuses its own documentation" ;;
+        *) bad "x9 own docs" "$rb is still refused under an account named 'runner'" ;;
+    esac
 fi
 
 echo

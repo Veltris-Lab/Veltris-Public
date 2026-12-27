@@ -15,9 +15,12 @@
 #   checkout     this repository's absolute path
 #   cargo-home   CARGO_HOME (default ~/.cargo)
 #   rustup-home  RUSTUP_HOME (default ~/.rustup)
-#   username     the account name, in path and name@ forms (bare as well when
-#                it is 5 characters or longer, which keeps short names such as
-#                "dev" from matching ordinary text)
+#   username     the account name IN CONTEXT: as a path component in every
+#                separator spelling, as name@, as ~name, and in the labelled
+#                positions machine-readable output uses (user:, username=,
+#                owner:, author:, login:, account:, logname:, "by name").
+#                NEVER BARE -- a bare needle is the ordinary English word
+#                "runner" on a GitHub runner; see the note at the needles.
 #   hostname     the machine name (same length rule; never "localhost")
 #   identity     full names ("First Last") and e-mail addresses of this
 #                repository's commit authors, plus every line of --identity-file
@@ -169,13 +172,44 @@ add_path rustup-home "$rustup_home" exact
 add_path rustup-home "$(real "$rustup_home")" exact
 add_path rustup-home "$(win "$rustup_home")"
 
+# THE ACCOUNT NAME IS MATCHED IN CONTEXT, NEVER BARE.
+#
+# This used to end with
+#
+#     [ "${#u}" -ge 5 ] && add username "$u" fold
+#
+# a bare, case-folded needle for the account name. On a GitHub runner the
+# account is "runner", so the needle was the ordinary English word, and on
+# 2026-12-27 the Linux packaging job refused its own bundle over
+# docs/release/Reproducible-Builds.md line 103 -- the sentence that explains
+# this screen's any-home category, which says "a CI runner's path is not
+# personal". A true positive for the rule as written and a false one for its
+# purpose, and a screen that refuses correct releases is a screen that gets
+# turned off.
+#
+# What replaces it keeps every real disclosure and drops only the prose match:
+# the name as a PATH COMPONENT in every separator spelling, as ~name, and in
+# the labelled positions machine-readable output puts an identity in. A name in
+# a home path is unaffected -- /home/<name>/ below, the home and checkout
+# categories above, and the any-home pattern all still carry it, which is why
+# dropping the bare form loses no path coverage at all.
+#
+# A quoted form ("$u") was considered and rejected: on an account named "user"
+# it would match the JSON key "user" in any artifact, which is the same class of
+# false positive one layer down.
 for u in "$(id -un 2>/dev/null || true)" "${USER:-}" "${LOGNAME:-}" "${SUDO_USER:-}" "${USERNAME:-}"; do
     [ -n "$u" ] || continue
     add_path username "/home/$u/"
     add_path username "/Users/$u/"
     add_path username "\\Users\\$u\\"
+    add_path username "/$u/"
     add username "$u@" fold
-    [ "${#u}" -ge 5 ] && add username "$u" fold
+    add username "~$u" fold
+    for lbl in 'user' 'username' 'owner' 'author' 'login' 'account' 'logname'; do
+        add username "$lbl: $u" fold
+        add username "$lbl=$u" fold
+    done
+    add username "by $u" fold
 done
 
 for h in "$(hostname 2>/dev/null || true)" "$(uname -n 2>/dev/null || true)" "${COMPUTERNAME:-}"; do
