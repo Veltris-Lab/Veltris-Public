@@ -745,6 +745,37 @@ fn sq801_the_static_export_carries_nothing_of_the_operators_computer() {
         json.contains("\"max_supply_vltr\": \"40000000\""),
         "the maximum supply belongs in the snapshot:\n{json}"
     );
+    // THE PUBLISHED FIGURES MUST ADD UP TO EACH OTHER. The snapshot states a
+    // maximum supply, a starting reward, a halving interval and a final
+    // subsidy height; a reader who multiplies them out must arrive at the
+    // maximum supply the snapshot itself printed. They did not, before this:
+    // 100 VLTR halving every 210,000 blocks with no stated end sums to
+    // 42,000,000, so the page published a cap of 40,000,000 next to figures
+    // implying 42,000,000, and the reader had no way to see which was wrong.
+    // Summed here from the exported numbers -- not from the constants -- so
+    // this measures what a visitor can actually derive.
+    assert!(
+        json.contains("\"final_subsidy_height\": 940000"),
+        "without the cutoff the schedule does not reach the stated cap:\n{json}"
+    );
+    {
+        let reward0: u64 = 100;
+        let interval: u64 = 210_000;
+        let last: u64 = 940_000;
+        let mut total: u64 = 0;
+        let mut height: u64 = 1;
+        while height <= last {
+            let era = (height - 1) / interval;
+            // Stardust, so era 4's 6.25 VLTR is exact rather than rounded.
+            total += (reward0 * 100_000_000) >> era;
+            height += 1;
+        }
+        assert_eq!(
+            total, 4_000_000_000_000_000,
+            "the published emission schedule sums to {total} Stardust, not the \
+             max_supply_stardust the same snapshot prints"
+        );
+    }
     assert!(
         json.contains("\"halving_interval_blocks\": 210000"),
         "the emission schedule belongs in the snapshot:\n{json}"

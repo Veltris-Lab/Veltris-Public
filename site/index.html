@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Veltris — a proof-of-work test network</title>
+<meta name="description" content="Veltris is a proof-of-work cryptocurrency in development. A public test network is running. Mainnet does not exist and the coins have no value.">
+<!-- No JavaScript, no web fonts, no analytics, no third-party request of any
+     kind. Every byte this page needs is in this folder. A stylesheet served
+     from somewhere else would mean somebody else watching whoever reads it,
+     and a page about a privacy-respecting node has no business doing that. -->
+<style>
+body{font:16px/1.6 system-ui,sans-serif;margin:0;padding:2rem 1rem;background:#0f1115;color:#e6e6e6}
+main{max-width:52rem;margin:0 auto}
+h1{font-size:1.8rem;margin:0 0 .25rem;letter-spacing:-.01em}
+h2{font-size:1.15rem;margin:2.5rem 0 .75rem;color:#fff}
+h3{font-size:1rem;margin:1.5rem 0 .4rem;color:#cfd6e0}
+p{margin:.75rem 0}
+a{color:#7fb2ff}
+a:hover{color:#a8ccff}
+.lede{color:#9aa4b2;font-size:1.05rem;margin:0 0 1.5rem}
+.notice{background:#2a1f05;border:1px solid #6b5208;border-radius:6px;padding:.9rem 1.1rem;margin:1.5rem 0}
+.notice strong{color:#ffd470}
+.cannot{background:#2a0f0f;border:1px solid #6b1f1f;border-radius:6px;padding:.9rem 1.1rem;margin:1.5rem 0}
+.cannot strong{color:#ff9a9a}
+code{font-family:ui-monospace,monospace;font-size:.9em;background:#171b22;padding:.15rem .35rem;border-radius:3px}
+pre{background:#171b22;border:1px solid #222733;border-radius:6px;padding:.8rem 1rem;overflow-x:auto}
+pre code{background:none;padding:0}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:.35rem 1.25rem;margin:1rem 0}
+dt{color:#9aa4b2}
+dd{margin:0;word-break:break-all;font-family:ui-monospace,monospace;font-size:.9rem}
+ul{padding-left:1.2rem}
+li{margin:.4rem 0}
+hr{border:0;border-top:1px solid #222733;margin:2.5rem 0}
+footer{color:#9aa4b2;font-size:.85rem;margin-top:3rem}
+@media(max-width:40rem){dl{grid-template-columns:1fr;gap:0}dt{margin-top:.75rem}}
+</style>
+</head>
+<body>
+<main>
+
+<h1>Veltris</h1>
+<p class="lede">A proof-of-work cryptocurrency, in development, with a public
+test network running.</p>
+
+<div class="notice">
+<p><strong>There is no Veltris mainnet.</strong> No coin exists that can be
+bought, sold, or held for value. The network described on this page is a
+<em>test</em> network: its coins are test data, they cannot be exchanged for
+anything, and they will not carry over to a main network if one is ever
+launched.</p>
+<p>Nobody is offering you a return, an allocation, an airdrop, or a reward for
+taking part. If you see such an offer attached to the Veltris name, it did not
+come from this project.</p>
+</div>
+
+<h2>What it is</h2>
+
+<p>Veltris is a from-scratch proof-of-work chain: its own block format, its own
+memory-hard hash (16 MiB of scratchpad, 524,288 iterations per attempt), its
+own difficulty response, and a node that stores and validates the chain and
+serves it to peers. It is written in Rust and the source is public.</p>
+
+<p>It is being built by one developer on one computer, in the open, with the
+engineering record published as it goes. That record is unusually blunt on
+purpose: the repository documents what does not work and what has not been
+checked alongside what has, because a cryptocurrency that only publishes its
+successes is asking to be trusted rather than inspected.</p>
+
+<h3>Where it actually stands</h3>
+<dl>
+  <dt>public test network</dt><dd>running — <code>veltris-public-testnet-1</code></dd>
+  <dt>mainnet</dt><dd>does not exist; no genesis has been published</dd>
+  <dt>independent audit</dt><dd>not done</dd>
+  <dt>sending coins</dt><dd>not available to participants (see below)</dd>
+  <dt>release signatures</dt><dd>not yet published; downloads carry checksums only</dd>
+</dl>
+
+<div class="cannot">
+<p><strong>You cannot send transactions on the public testnet.</strong> A node
+will build, store, verify and serve blocks, and it can receive coins — but it
+will not sign a payment out of your wallet.</p>
+<p>That is a deliberate refusal, not a missing feature or a setting you can
+turn on. Authorizing a spend means being certain the request came from you and
+not from something else running on the same computer, and the mechanism this
+build has for that does not hold up: on Windows, any process running as your
+own account can read the node's memory and write into its request queue, so
+there is nothing to tell the two apart. The replacement — a signer running as a
+separate account — is written and tested but has not been independently
+reviewed, and until it has, signing stays closed. The reasoning in full is in
+<code>docs/SIGNING-TRUST.md</code> in the repository.</p>
+</div>
+
+<h2>The blockchain viewer</h2>
+
+<p><a href="chain/index.html">Open the chain snapshot →</a></p>
+
+<p>It shows the network identity and genesis hash, the current height, recent
+blocks with their hashes and timestamps, the transactions in each block, what
+has been issued so far, and how that relates to the emission schedule.</p>
+
+<p>It is a <strong>snapshot, not a live view</strong>, and it says so on its
+face along with the time it was taken. It is a set of plain files: no script
+runs, nothing is fetched, and no server answers a query. It also carries
+nothing about the computer that produced it — no wallet, no address, no peer
+list, no port, no file path.</p>
+
+<p>Two distinctions on that page are worth knowing before you read it:</p>
+<ul>
+<li><strong>A block whose body this node does not store</strong> is shown as
+"body not stored here", which is <em>not</em> the same as a block with no
+transactions. Reporting an unknown as a zero would be stating as fact
+something the snapshot cannot see.</li>
+<li><strong>What has been issued on this test network</strong> and <strong>the
+emission schedule a main network would follow</strong> are different numbers
+and are labelled as such. The schedule's figures are read from the code that
+mints, not from a document about it.</li>
+</ul>
+
+<h2>Running a node</h2>
+
+<p>You do not need Rust, Git, a compiler, Linux, or a virtual machine. Download
+one archive for your platform, extract it, and open the launcher.</p>
+
+<ol>
+<li>Get the release from the repository's Releases page (linked below).</li>
+<li>Check the download against <code>SHA256SUMS.txt</code>.</li>
+<li>Extract it and read <code>START-HERE.md</code>, which is written for
+somebody who has never used a terminal.</li>
+<li>Run <code>veltris</code> (<code>veltris.exe</code> on Windows). It opens a
+numbered menu: first-time setup, start the node, status, your address, mining,
+diagnostics.</li>
+</ol>
+
+<div class="notice">
+<p><strong>The checksums are not a signature.</strong> They prove a download
+was not corrupted in transit. They do not prove who built it. Release signing
+is prepared but no production signature has been published yet, so every build
+carries a file named <code>SHA256SUMS.txt.UNSIGNED</code> saying exactly that.
+Until a signature exists, treat these builds as unauthenticated and take them
+only from the official repository.</p>
+</div>
+
+<h3>What a node can do today</h3>
+<ul>
+<li>Follow the chain, validate it, and serve blocks and transactions to peers.</li>
+<li>Mine on the CPU — one core per thread, 16 MiB of memory each. There is no
+GPU support; on this proof-of-work a GPU is no faster.</li>
+<li>Create a wallet, show your receiving address, and read balances.</li>
+<li>Receive coins. Receiving needs no signature from you.</li>
+<li>Export a snapshot like the one linked above.</li>
+</ul>
+
+<p>One thing to expect on a first run: <strong>this release ships no peer
+list</strong>, so a node you start finds nobody by itself. Somebody already on
+the network has to give you an address. That is deliberate — shipping a
+hardcoded list of someone's machines is a decision about other people's
+infrastructure — but it does mean joining is a conversation, not a download.</p>
+
+<h2>Source</h2>
+
+<p><a href="https://github.com/Veltris-Lab/Veltris-Public">github.com/Veltris-Lab/Veltris-Public</a></p>
+
+<p>The node, the launcher, the packaging scripts, the tests, and the
+engineering documentation. Build instructions for Windows and Linux are in
+<code>docs/</code>. <code>KNOWN-LIMITATIONS.md</code> is the honest list of
+what this build does not do; it is worth reading before you decide whether to
+take part.</p>
+
+<h2>Taking part</h2>
+
+<p>What is useful, in rough order of how much it would help:</p>
+
+<h3>Review the code</h3>
+<p>Consensus rules, storage, cryptography and networking all need eyes that are
+not this project's own. An independent audit is a stated requirement before any
+main network, and it is currently blocked for want of reviewers rather than for
+want of a plan — the scope, the disclosure terms, and the retesting expectation
+are written down in the repository and open to anyone who wants the job.</p>
+
+<h3>Run a node and say what broke</h3>
+<p>Especially on hardware or an operating system that is not Windows 11. The
+test network's value right now is in being run badly, in conditions nobody
+anticipated.</p>
+
+<h3>Report a problem</h3>
+<p>Anything that is not a security issue: a public issue on the repository.
+<strong>Security issues go privately</strong> to the contact in
+<code>SECURITY.md</code>, not to a public issue. Never include your wallet
+file, your passphrase, or any private key in a report — nothing needed to
+diagnose a defect requires them.</p>
+
+<div class="notice">
+<p><strong>Nothing is offered in exchange.</strong> No payment, no coins, no
+allocation, no future consideration. There is no treasury, no premine on the
+public test network, no token sale, and no fundraising of any kind. If
+contributing is worth your time, it is because you want this examined — that is
+the whole of the offer.</p>
+</div>
+
+<hr>
+
+<footer>
+<p>Veltris is unfinished software on a test network. It is not a product, not
+an investment, and makes no claim to be unbreakable or quantum-proof. Nothing
+here is financial advice.</p>
+<p>This page is static: no script, no tracking, no third-party request.</p>
+</footer>
+
+</main>
+</body>
+</html>

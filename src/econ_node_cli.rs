@@ -897,16 +897,36 @@ fn export_static(opts: &Options) -> Result<(), String> {
         "  \"pow\": {{\"scratchpad_bytes\": {}, \"iterations\": {}}},\n",
         pow.scratchpad_bytes, pow.iterations
     ));
+    // `final_subsidy_height` IS NOT OPTIONAL DETAIL. Without it these figures
+    // do not add up to each other: 100 VLTR halving every 210,000 blocks for
+    // ever sums to 42,000,000, not the 40,000,000 printed beside it. The
+    // schedule reaches 40,000,000 exactly because the reward stops at 940,000,
+    // inside era 4 --
+    //
+    //   era 0  1..210,000      x 100     = 21,000,000
+    //   era 1  210,001..420,000 x 50     = 10,500,000
+    //   era 2  420,001..630,000 x 25     =  5,250,000
+    //   era 3  630,001..840,000 x 12.5   =  2,625,000
+    //   era 4  840,001..940,000 x 6.25   =    625,000
+    //                                      ----------
+    //                                      40,000,000
+    //
+    // -- and a snapshot that published the first two numbers and withheld the
+    // third would let a reader derive a maximum supply this chain will never
+    // reach, from figures it had stated itself. Arithmetic checked against
+    // `econ_block::block_subsidy`, which is the implementation that mints.
     json.push_str(&format!(
         "  \"supply\": {{\"issued_stardust\": {}, \"issued_vltr\": \"{}\", \
          \"max_supply_stardust\": {}, \"max_supply_vltr\": \"{}\", \
-         \"initial_block_reward_vltr\": {}, \"halving_interval_blocks\": {}}},\n",
+         \"initial_block_reward_vltr\": {}, \"halving_interval_blocks\": {}, \
+         \"final_subsidy_height\": {}}},\n",
         issued,
         veltris::types::format_vltr(issued),
         max_supply,
         veltris::types::format_vltr(max_supply),
         veltris::types::INITIAL_BLOCK_REWARD_VLTR,
-        veltris::types::HALVING_INTERVAL_BLOCKS
+        veltris::types::HALVING_INTERVAL_BLOCKS,
+        veltris::types::FINAL_SUBSIDY_HEIGHT
     ));
     // Both networks, on every snapshot, so "which chain is this and is mainnet
     // live" never needs a second source. `mainnet_genesis` is null until there
@@ -1119,10 +1139,15 @@ fn static_page(
         veltris::types::format_vltr(max_supply),
         max_supply
     ));
+    // The cutoff is stated here for the reason the JSON states it: these
+    // numbers must add up to the maximum supply printed above them, and
+    // without "and stops at" they add up to 42,000,000 instead of 40,000,000.
     h.push_str(&format!(
-        "<dt>emission</dt><dd>{} VLTR per block, halving every {} blocks</dd>\n",
+        "<dt>emission</dt><dd>{} VLTR per block, halving every {} blocks, and \
+         no reward after block {}</dd>\n",
         veltris::types::INITIAL_BLOCK_REWARD_VLTR,
-        veltris::types::HALVING_INTERVAL_BLOCKS
+        veltris::types::HALVING_INTERVAL_BLOCKS,
+        veltris::types::FINAL_SUBSIDY_HEIGHT
     ));
     // Integer arithmetic in ten-thousandths: a float here would print something
     // like 0.00000025000000001 and invite the reader to wonder which digit is real.
