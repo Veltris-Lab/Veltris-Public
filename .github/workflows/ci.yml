@@ -659,9 +659,64 @@ jobs:
           & minisign -G -W -E -p "$keys\other.pub" -s "$keys\other.key"
           if ($LASTEXITCODE -ne 0) { Write-Error 'keygen failed'; exit 1 }
 
-          ./scripts/sign-release.ps1 -Dir $dir -SecretKey "$keys\ci.key" `
-            -PublicKey "$keys\ci.pub" -TrustedComment 'ci disposable key, not a release'
-          if ($LASTEXITCODE -ne 0) { Write-Error 'signing failed'; exit 1 }
+          # EVERY REFUSAL MUST BE REFUSED FOR ITS OWN REASON. Asserting only a
+          # non-zero exit is what hid the defect these controls now cover:
+          # control 3 below was refused by minisign's own base64 check while the
+          # key screen it exists to test returned "clean" for an actual secret
+          # key, and this step still printed PASS. Write-Host is the information
+          # stream, so *>&1 is required to see any of it.
+          function Invoke-Signing {
+            param([string]$PublicKeyPath, [string]$Comment = 'ci disposable key, not a release')
+            $o = ./scripts/sign-release.ps1 -Dir $dir -SecretKey "$keys\ci.key" `
+                   -PublicKey $PublicKeyPath -TrustedComment $Comment -Force *>&1 |
+                 Out-String -Width 500
+            $c = $LASTEXITCODE
+            Write-Host $o
+            return [pscustomobject]@{ Code = $c; Out = $o }
+          }
+          function Assert-Refused {
+            param($Result, [string]$Reason, [string]$What)
+            if ($Result.Code -eq 0) { Write-Error "$What was ACCEPTED"; exit 1 }
+            if ($Result.Out -notmatch [regex]::Escape($Reason)) {
+              Write-Error "$What was refused, but not for the reason under test ('$Reason')"
+              exit 1
+            }
+          }
+          # Only for a refusal that happens AFTER signing. A refusal before
+          # signing -- control 3 -- never writes a signature or a notice, and
+          # leaves the previous run's signature where it was.
+          function Assert-Withdrawn {
+            param([string]$What)
+            if (Test-Path $script:sig) { Write-Error "$What : the signature was not withdrawn"; exit 1 }
+            $n = Join-Path $dir 'SHA256SUMS.txt.UNSIGNED'
+            if (-not (Test-Path $n)) { Write-Error "$What : no UNSIGNED notice"; exit 1 }
+            if ((Get-Content -Raw $n) -notmatch 'private-key material') {
+              Write-Error "$What : the UNSIGNED notice does not say why"; exit 1
+            }
+          }
+          # Back to a signed, screened release, so the next negative control
+          # starts from one and its withdrawal means something.
+          function Reset-Signed {
+            Remove-Item (Join-Path $dir 'SHA256SUMS.txt.UNSIGNED') -Force -ErrorAction SilentlyContinue
+            $r = Invoke-Signing "$keys\ci.pub"
+            if ($r.Code -ne 0) { Write-Error 'could not return the bundle to a signed state'; exit 1 }
+          }
+
+          $first = Invoke-Signing "$keys\ci.pub"
+          if ($first.Code -ne 0) { Write-Error 'signing failed'; exit 1 }
+          # THE SCREEN MUST BE SEEN TO RUN. A screen that reports nothing cannot
+          # be told from one that never executed.
+          if ($first.Out -notmatch 'screening\s+\d+ file') {
+            Write-Error 'the release was signed without the key screen reporting that it ran'
+            exit 1
+          }
+          # Keyed on the manifest, which is in $dir by definition -- naming a
+          # particular binary here would assert the packaging layout as a side
+          # effect, and this step is not what should fail if that changes.
+          if ($first.Out -notmatch 'SHA256SUMS\.txt\s+\d+ b\s+no key material') {
+            Write-Error 'the key screen reported no per-file verdict for the manifest'
+            exit 1
+          }
 
           $sig = Join-Path $dir 'SHA256SUMS.txt.minisig'
           # A LEGITIMATE SIGNATURE IS NOT PRIVATE-KEY MATERIAL. This is the
@@ -722,35 +777,87 @@ jobs:
           if ($wrong -eq 0) { Write-Error 'a signature verified against the wrong key'; exit 1 }
           Write-Host 'PASS: wrong signer refused'
 
-          # 3. A SECRET KEY HANDED IN AS THE PUBLIC KEY. The screen must catch
-          #    it before anything is signed.
-          ./scripts/sign-release.ps1 -Dir $dir -SecretKey "$keys\ci.key" `
-            -PublicKey "$keys\ci.key" -Force
-          if ($LASTEXITCODE -eq 0) {
-            Write-Error 'a secret key was accepted as the public key'; exit 1
-          }
-          Write-Host 'PASS: secret key refused as a public key'
+          # 3. A SECRET KEY HANDED IN AS THE PUBLIC KEY. The CONTENT SCREEN must
+          #    catch it before anything is signed. Asserted by reason: minisign
+          #    refuses it too, a few steps later, and accepting that refusal is
+          #    how the screen's failure stayed hidden through a whole run.
+          Assert-Refused (Invoke-Signing "$keys\ci.key") `
+            'carries private-key material' 'a secret key as the public key'
+          Write-Host 'PASS: secret key refused as a public key, by the key screen'
 
-          # 4. KEY MATERIAL BESIDE THE RELEASE. The signature must be withdrawn
-          #    and the UNSIGNED notice must come back saying why.
+          # 4. KEY MATERIAL BESIDE THE RELEASE.
           Copy-Item "$keys\ci.key" (Join-Path $dir 'leaked.key')
-          ./scripts/sign-release.ps1 -Dir $dir -SecretKey "$keys\ci.key" `
-            -PublicKey "$keys\ci.pub" -Force
-          if ($LASTEXITCODE -eq 0) {
-            Write-Error 'signed a release with key material sitting in it'; exit 1
-          }
-          if (Test-Path $sig) {
-            Write-Error 'the signature was not withdrawn'; exit 1
-          }
-          $notice = Join-Path $dir 'SHA256SUMS.txt.UNSIGNED'
-          if (-not (Test-Path $notice)) {
-            Write-Error 'no UNSIGNED notice after a withdrawn signature'; exit 1
-          }
-          if ((Get-Content -Raw $notice) -notmatch 'private-key material') {
-            Write-Error 'the UNSIGNED notice does not say why'; exit 1
-          }
+          Assert-Refused (Invoke-Signing "$keys\ci.pub") `
+            'a minisign secret key' 'a secret key beside the release'
+          Assert-Withdrawn 'a secret key beside the release'
           Remove-Item (Join-Path $dir 'leaked.key') -Force
           Write-Host 'PASS: key material beside the release refused, signature withdrawn'
+
+          # 5. THE SAME KEY UNDER A HARMLESS NAME. The filename screen is
+          #    defence in depth and must not be what carries this: renaming a
+          #    private key cannot be allowed to defeat the protection.
+          Reset-Signed
+          Copy-Item "$keys\ci.key" (Join-Path $dir 'release-notes.txt')
+          Assert-Refused (Invoke-Signing "$keys\ci.pub") `
+            'a minisign secret key' 'a secret key renamed to .txt'
+          Assert-Withdrawn 'a secret key renamed to .txt'
+          Remove-Item (Join-Path $dir 'release-notes.txt') -Force
+          Write-Host 'PASS: renaming a secret key does not get it past the screen'
+
+          # 6. A NESTED DIRECTORY IS PART OF THE PACKAGE. The screen enumerated
+          #    only the top level, so anything one directory down was published
+          #    unscreened.
+          Reset-Signed
+          New-Item -ItemType Directory -Force (Join-Path $dir 'lib') | Out-Null
+          Copy-Item "$keys\ci.key" (Join-Path $dir 'lib\signing.key')
+          Assert-Refused (Invoke-Signing "$keys\ci.pub") `
+            'a minisign secret key' 'a secret key in a nested directory'
+          Assert-Withdrawn 'a secret key in a nested directory'
+          Remove-Item (Join-Path $dir 'lib') -Recurse -Force
+          Write-Host 'PASS: key material in a nested directory refused'
+
+          # 7. A HIDDEN KEY. Copy-Item preserves the Hidden attribute and
+          #    Get-ChildItem omits hidden files without -Force, so this was
+          #    invisible to the screen while sitting in the bundle.
+          Reset-Signed
+          $hidden = Join-Path $dir 'cache.key'
+          Copy-Item "$keys\ci.key" $hidden
+          (Get-Item -LiteralPath $hidden -Force).Attributes = 'Hidden'
+          Assert-Refused (Invoke-Signing "$keys\ci.pub") `
+            'a minisign secret key' 'a hidden secret key'
+          Assert-Withdrawn 'a hidden secret key'
+          Remove-Item -LiteralPath $hidden -Force
+          Write-Host 'PASS: a hidden key is still found'
+
+          # 8. A FILE THAT CANNOT BE READ MUST NOT READ AS CLEAN. An I/O fault
+          #    used to be swallowed and reported as "no key material", which is
+          #    the same verdict a screened-and-clean file gets.
+          Reset-Signed
+          $locked = Join-Path $dir 'locked.dat'
+          Set-Content -LiteralPath $locked -Value 'x'
+          $fh = [IO.File]::Open($locked, 'Open', 'Read', 'None')
+          try {
+            Assert-Refused (Invoke-Signing "$keys\ci.pub") `
+              'never screened' 'a file that could not be read'
+            Assert-Withdrawn 'a file that could not be read'
+          }
+          finally { $fh.Close() }
+          Remove-Item -LiteralPath $locked -Force
+          Write-Host 'PASS: an unreadable file is refused, not passed'
+
+          # BACK TO A GOOD RELEASE, verified the way a downloader does, so the
+          # step ends having proved the screens refuse AND that a legitimate
+          # release still signs and still verifies by the published command.
+          Reset-Signed
+          Push-Location $dir
+          & minisign -V -P $pub -m SHA256SUMS.txt
+          $again = $LASTEXITCODE
+          Pop-Location
+          if ($again -ne 0) {
+            Write-Error 'after all the controls, a legitimate release no longer verifies'
+            exit 1
+          }
+          Write-Host 'PASS: a legitimate release still signs and still verifies as published'
 
           # EXIT 0 EXPLICITLY. `shell: pwsh` appends `exit $LASTEXITCODE`, and
           # the control above ends with a DELIBERATE non-zero exit from

@@ -139,16 +139,33 @@ mv -f -- "$tmp" "$sig"
     refuse "the signature verifies only when named explicitly, not by the published command (minisign -V -P <key> -m $(basename -- "$sums")). An SLH-DSA key does this: generate the release key with \`minisign -G -E\`. Nothing was signed" 1
 }
 
-rm -f -- "$unsigned"
-
 # ---- 5 no key material beside the release ------------------------------------------------
+#
+# THE UNSIGNED NOTICE IS STILL IN PLACE. It was removed above, before this
+# screen ran, so a screen that failed part-way left a signature on disk with no
+# notice beside it: an apparently authenticated release produced by a screening
+# attempt that never finished. It is removed only once this passes.
+#
+# RECURSIVE. -maxdepth 1 screened only the top level, and the bundle is
+# distributed whole, so anything one directory down was published unscreened.
+# The PowerShell counterpart had the same gap and, on 2026-12-27, signed a
+# release with a secret key beside it.
 files=()
-while IFS= read -r -d '' f; do files+=("$f"); done < <(find "$dir" -maxdepth 1 -type f -print0 | sort -z)
+while IFS= read -r -d '' f; do files+=("$f"); done < <(find "$dir" -type f -print0 | sort -z)
+if [ "${#files[@]}" -eq 0 ]; then
+    rm -f -- "$sig"
+    printf '%s\n' "This release is NOT authenticated: nothing beside it could be screened." >"$unsigned"
+    refuse "the release directory holds no files at all, so nothing was screened" 1
+fi
+echo "screening  ${#files[@]} file(s) in $dir"
 if ! "$root/scripts/check-private-keys.sh" "${files[@]}" >&2; then
     rm -f -- "$sig"
     printf '%s\n' "This release is NOT authenticated: private-key material was found beside it." >"$unsigned"
     refuse "the release directory carries private-key material; the signature was withdrawn" 1
 fi
+
+# Authenticated only now.
+rm -f -- "$unsigned"
 
 pubkey="$(sed -n '2p' "$public")"
 echo "signed     $sig"

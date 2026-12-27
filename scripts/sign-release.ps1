@@ -162,46 +162,97 @@ function Find-PrivateKeyMaterial([string]$path) {
     # this wrong either blocks every release or lets a secret key through.
     $secret = '^untrusted comment:.*[s]ecret key\s*$'
 
-    # Text categories first. A file that is not valid text is handled below.
+    # ONE read. A file that cannot be read is NOT clean: it is reported as
+    # unscreened and refused by every caller, because a verdict nobody could
+    # reach must never read as a pass.
     try {
-        $text = [IO.File]::ReadAllText($path, (New-Object System.Text.UTF8Encoding($false, $true)))
-        $lines = $text -split "`n"
-        $isSignature = ($lines | Where-Object { $_ -match '^trusted comment:' }).Count -gt 0
-        foreach ($line in $lines) {
-            if ($line -match $pem) { return 'a PEM private-key block' }
-            if ((-not $isSignature) -and ($line -notmatch 'signature from') -and
-                ($line -match $secret)) {
-                return 'a minisign secret key'
-            }
-        }
+        $b = [IO.File]::ReadAllBytes($path)
     }
     catch {
-        # Not decodable as UTF-8: fall through to the binary check. The shell
-        # scanner's note applies -- a binary file skipped by a text scan is how
-        # 18 wallet stores passed this screen in the cycle-26 archive.
+        # The inner exception names the real fault (IOException,
+        # UnauthorizedAccessException); PowerShell's own wrapper does not.
+        $e = $_.Exception
+        if ($e.InnerException) { $e = $e.InnerException }
+        return "could not be read, so it was never screened ($($e.GetType().Name))"
     }
 
     # A Veltris wallet store with plaintext secret keys. Reads the magic, the
-    # version, the flag and each record's one-byte kind -- never a secret byte.
-    try {
-        $b = [IO.File]::ReadAllBytes($path)
-        if ($b.Length -ge 8) {
-            $magic = [Text.Encoding]::ASCII.GetString($b, 0, 4)
-            if ($magic -eq 'VWLT') {
-                $encrypted = ($b[6] -band 1) -ne 0
-                if (-not $encrypted) {
-                    return 'a Veltris wallet store that is not encrypted'
-                }
+    # version and the flag -- never a secret byte.
+    if ($b.Length -ge 8) {
+        if ([Text.Encoding]::ASCII.GetString($b, 0, 4) -eq 'VWLT') {
+            if (($b[6] -band 1) -eq 0) {
+                return 'a Veltris wallet store that is not encrypted'
             }
         }
     }
-    catch { }
 
+    # Text categories. A file that is not valid UTF-8 is not text at all, which
+    # is ordinary for the executables in a release and is NOT a screening
+    # failure. Any OTHER fault here is one, and is reported as such.
+    try {
+        $text = (New-Object System.Text.UTF8Encoding($false, $true)).GetString($b)
+    }
+    catch [System.Text.DecoderFallbackException] {
+        return $null
+    }
+    catch {
+        return "could not be decoded, so the text screens never ran ($($_.Exception.GetType().Name))"
+    }
+    $lines = $text -split "`n"
+
+    # NO PROPERTY ACCESS ON A PIPELINE RESULT. This was
+    #
+    #     $isSignature = ($lines | Where-Object { $_ -match '^trusted comment:' }).Count -gt 0
+    #
+    # which THROWS under the Set-StrictMode -Version 2.0 this script sets at the
+    # top -- `.Count` is not found on the pipeline's result -- and the catch that
+    # used to wrap the whole text block swallowed the exception and returned
+    # "clean". EVERY text screen was inert: a minisign secret key, and a PEM
+    # private-key block, both passed. Established 2026-12-27 from hosted run
+    # 52046570964, where this script signed a release with a secret key sitting
+    # in the directory, and reproduced locally in both PowerShell hosts. It was
+    # introduced by the fix for the opposite defect (a signature mistaken for a
+    # key, which withdrew a good signature), so a repair silently disabled the
+    # screen it was repairing. A plain loop has no property to be missing.
+    $isSignature = $false
+    foreach ($line in $lines) {
+        if ($line -match '^trusted comment:') { $isSignature = $true; break }
+    }
+
+    foreach ($line in $lines) {
+        if ($line -match $pem) { return 'a PEM private-key block' }
+        if ((-not $isSignature) -and ($line -notmatch 'signature from') -and
+            ($line -match $secret)) {
+            return 'a minisign secret key'
+        }
+    }
+
+    return $null
+}
+
+# DEFENCE IN DEPTH, NOT A REPLACEMENT for the content screen above. Renaming a
+# private key to an arbitrary extension defeats this and must not defeat the
+# release: the content screen catches it whatever it is called. This catches the
+# converse -- a file whose name says key material, whose content this screen
+# cannot classify. Nothing in a release bundle legitimately bears these names.
+function Test-KeyFileName([string]$name) {
+    foreach ($pat in @(
+            '*.key', '*.pem', '*.p12', '*.pfx', '*.jks', '*.keystore',
+            '*.vwlt', '*.wallet', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*')) {
+        if ($name -like $pat) { return $pat }
+    }
     return $null
 }
 
 $found = Find-PrivateKeyMaterial $PublicKey
 if ($found) { Deny "$PublicKey carries private-key material ($found); pass the PUBLIC key file" }
+# And by name, independently. Release-Authentication.md section 3 names the
+# public key `<name>.pub`; a secret key handed in here is the mistake this
+# refuses before minisign is ever invoked.
+$namedLikeKey = Test-KeyFileName (Split-Path $PublicKey -Leaf)
+if ($namedLikeKey) {
+    Deny "$PublicKey is named like private-key material ($namedLikeKey); pass the PUBLIC key file (<name>.pub)"
+}
 
 if (-not $TrustedComment) {
     $cargo = [IO.File]::ReadAllText((Join-Path $root 'Cargo.toml'))
@@ -292,24 +343,67 @@ if ($asDownloaded -ne 0) {
         'generate the release key with `minisign -G -E`. Nothing was signed') 1
 }
 
-if (Test-Path -LiteralPath $unsigned) { Remove-Item -LiteralPath $unsigned -Force }
-
 # ---- 5 no key material beside the release -----------------------------------
+#
+# THE UNSIGNED NOTICE IS STILL IN PLACE. It used to be removed above, before
+# this screen ran, so a screen that failed part-way left a signature on disk
+# with no notice beside it -- an apparently authenticated release produced by a
+# screening attempt that never finished. It is removed only once this passes.
+#
+# RECURSIVE AND -Force. The bundle is distributed whole, so a nested directory
+# is published with it; and Copy-Item preserves the Hidden attribute, which
+# Get-ChildItem omits without -Force -- a hidden key was invisible here. Both
+# measured 2026-12-27.
+#
+# The ledger is printed for every file, always. A screen that says nothing
+# cannot be told from a screen that did not run, which is exactly how this one
+# went unnoticed while reporting success.
 
+# A FAULT IN THE SCREEN IS A REFUSAL, NOT A PASS. $ErrorActionPreference is
+# 'Stop', so without this an unexpected error would abort the script here --
+# after the signature was written -- and leave it in place. Written inline
+# rather than as a function so that no return-value convention stands between
+# a leak and the refusal.
 $leaks = @()
-foreach ($f in (Get-ChildItem -LiteralPath $Dir -File | Sort-Object Name)) {
-    $what = Find-PrivateKeyMaterial $f.FullName
-    if ($what) { $leaks += "$($f.Name): $what" }
+try {
+    $files = @(Get-ChildItem -LiteralPath $Dir -File -Recurse -Force | Sort-Object FullName)
+    Write-Host "screening  $($files.Count) file(s) in $Dir"
+    if ($files.Count -eq 0) { $leaks += 'the release directory holds no files at all' }
+    foreach ($f in $files) {
+        $rel = $f.FullName.Substring($Dir.Length).TrimStart('\')
+        $verdicts = @()
+        $byName = Test-KeyFileName $f.Name
+        if ($byName) { $verdicts += "named like private-key material ($byName)" }
+        $byContent = Find-PrivateKeyMaterial $f.FullName
+        if ($byContent) { $verdicts += $byContent }
+        if ($verdicts.Count -gt 0) {
+            foreach ($v in $verdicts) { $leaks += "${rel}: $v" }
+            Write-Host ("  {0,-34} {1,10} b  REFUSED: {2}" -f $rel, $f.Length, ($verdicts -join '; ')) -ForegroundColor Red
+        }
+        else {
+            Write-Host ("  {0,-34} {1,10} b  no key material" -f $rel, $f.Length)
+        }
+    }
 }
+catch {
+    $leaks += "the screen itself failed: $($_.Exception.Message)"
+}
+
 if ($leaks.Count -gt 0) {
     $leaks | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
-    Remove-Item -LiteralPath $sig -Force
+    if (Test-Path -LiteralPath $sig) { Remove-Item -LiteralPath $sig -Force -ErrorAction SilentlyContinue }
     [IO.File]::WriteAllText(
         $unsigned,
         "This release is NOT authenticated: private-key material was found beside it.`n",
         $utf8)
+    if (Test-Path -LiteralPath $sig) {
+        Write-Host "error: the signature could not be withdrawn; DELETE $sig BY HAND" -ForegroundColor Red
+    }
     Deny 'the release directory carries private-key material; the signature was withdrawn' 1
 }
+
+# Authenticated only now.
+if (Test-Path -LiteralPath $unsigned) { Remove-Item -LiteralPath $unsigned -Force }
 
 $pubkey = ([IO.File]::ReadAllLines($PublicKey))[1]
 Write-Host "signed     $sig"
