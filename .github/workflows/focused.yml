@@ -473,11 +473,31 @@ jobs:
           keys="$work/keys"
           mkdir -p "$keys"
           trap 'chmod -R u+rwX "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
-          # -E: Ed25519. Without it minisign 2.x makes an SLH-DSA key whose
-          # signature the published verify command cannot find at all.
+          # THE CORRECT KEYGEN FLAGS DIFFER BY VERSION, and getting it wrong
+          # fails outright rather than producing a weaker key:
+          #   2.x  -- `-G` makes an SLH-DSA key whose signature the published
+          #           verify command cannot find, so `-E` (Ed25519) is required
+          #   0.x  -- `-G` is already Ed25519 and there is NO `-E` option, so
+          #           passing it is a usage error that writes no key
+          # Run 52149274433 died here: apt on ubuntu-26.04 installs minisign
+          # 0.12, and this step had `-E` hardcoded from the pinned 2.0.1 build
+          # the Windows job uses. Both rows produce an Ed25519 key; this detects
+          # which flag spelling gets there. docs/release/Release-Authentication.md
+          # carries the same table, because an owner who installs minisign from
+          # their distribution hits the 0.x row.
           # -W: no password, so none is typed, prompted for or stored.
-          minisign -G -W -E -p "$keys/ci.pub"    -s "$keys/ci.key"
-          minisign -G -W -E -p "$keys/other.pub" -s "$keys/other.key"
+          # Read the version rather than probing with a real -G: a probe that
+          # succeeds has generated a key as its side effect.
+          ver="$(minisign -v 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)"
+          ed=()
+          if [ "${ver%%.*}" -ge 2 ] 2>/dev/null; then
+            ed=(-E)
+            echo "minisign $ver: -G defaults to SLH-DSA, so -E is required"
+          else
+            echo "minisign $ver: -G is already Ed25519 and -E does not exist"
+          fi
+          minisign -G -W "${ed[@]}" -p "$keys/ci.pub"    -s "$keys/ci.key"
+          minisign -G -W "${ed[@]}" -p "$keys/other.pub" -s "$keys/other.key"
           pub="$(tail -1 "$keys/ci.pub")"
 
           sign() {
@@ -602,41 +622,122 @@ jobs:
       - name: assemble the bundle -- THE PRIVACY SCREEN HAS NEVER RUN HERE
         shell: pwsh
         run: |
-          # Stop, not Continue: package-testnet.ps1 reports failure by `throw`,
-          # which sets no exit code, so under Continue a refused bundle would
-          # scroll past and the step would pass. Under Stop the throw aborts the
-          # step and pwsh exits non-zero.
           $ErrorActionPreference = 'Stop'
-          # build-release.ps1 screens what it builds; the bundle adds operator
-          # documents copied from the working tree, and until now nothing
-          # screened those on Windows. A document copied exactly that way is
-          # what failed the Linux packaging job on 2026-12-27, so this screen
-          # is new and has to be run before an acceptance depends on it.
-          # -Width 4096 because Out-String wraps at the console width otherwise,
-          # and a phrase split across lines fails a match that should pass.
-          # Tee, never capture into a variable alone: in run 52145838882 the
-          # packager threw, the assignment never completed, and the log held the
-          # exception with none of the output that came before it. A diagnostic
-          # step that loses the diagnosis is worse than no step.
-          $log = Join-Path ([System.IO.Path]::GetTempPath()) 'package-focused.log'
+
+          # WHY THIS RUNS AS SOMEONE ELSE:
+          # package-testnet.ps1 generates its node.toml by running
+          # `veltris-node init`, which creates a wallet. On a hosted runner the
+          # account is in Administrators, so a new file's default owner is the
+          # GROUP, and the wallet store refuses it -- run 52149274433 recorded
+          # the reason verbatim:
+          #   "wallet.vwlt.tmp" was created but could not be shown to be
+          #   readable only by you ... its owner is not the account that created it
+          # So the Windows packager CANNOT run from an elevated session at all,
+          # here or on an owner's own machine. The control is correct and init's
+          # semantics are not changing to suit a packaging script, so the job
+          # gives the packager an account that owns what it creates, exactly as
+          # ci.yml does for the tests.
+          $raw = New-Object byte[] 32
+          [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($raw)
+          $pw = [Convert]::ToBase64String($raw) + '!Aa9'
+          $sec = ConvertTo-SecureString $pw -AsPlainText -Force
+          $acct = 'vxpack'
+          Get-LocalUser -Name $acct -ErrorAction SilentlyContinue |
+            Remove-LocalUser -ErrorAction SilentlyContinue
+          New-LocalUser -Name $acct -Password $sec -AccountNeverExpires -PasswordNeverExpires `
+                        -UserMayNotChangePassword -Description 'Veltris focused packaging' | Out-Null
+          Add-LocalGroupMember -Group 'Users' -Member $acct -ErrorAction SilentlyContinue
+          if (Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -like "*\$acct" }) {
+            throw "$acct ended up in Administrators, which would defeat the purpose."
+          }
+          $sid = (Get-LocalUser -Name $acct).SID
+
           try {
-            ./scripts/package-testnet.ps1 -OutDir 'dist-focused' *>&1 |
-              Tee-Object -FilePath $log
-          } finally {
+            $ws = $env:GITHUB_WORKSPACE
+            $acl = Get-Acl -Path $ws
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+            Set-Acl -Path $ws -AclObject $acl
+
+            # The output directory is pre-created by the runner and granted to
+            # the account, so the account can write the bundle without being
+            # given write access to the whole workspace. Administrators keep
+            # their own access, so the signing step can still read it.
+            $outDir = Join-Path $ws 'dist-focused'
+            New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+            $oa = Get-Acl -Path $outDir
+            $oa.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+            Set-Acl -Path $outDir -AclObject $oa
+
+            # A TEMP it owns outright: this is the precondition the wallet
+            # control actually checks, and the template's wallet is created here.
+            $tmp = Join-Path $env:RUNNER_TEMP 'vxpack-temp'
+            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+            $t = Get-Acl -Path $tmp
+            $t.SetAccessRuleProtection($true, $false)
+            foreach ($r in @($t.Access)) { [void]$t.RemoveAccessRule($r) }
+            $t.SetOwner($sid)
+            $t.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+            $t.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              'BUILTIN\Administrators', 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+            Set-Acl -Path $tmp -AclObject $t
+            $t = Get-Acl -Path $tmp
+            if ($t.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
+              throw 'the account does not own its own TEMP, which is the precondition under test.'
+            }
+            Write-Host "--- $acct owns $tmp; bundle goes to $outDir"
+
+            $log  = Join-Path $env:RUNNER_TEMP 'package-focused.log'
+            $errf = Join-Path $env:RUNNER_TEMP 'package-focused.err'
+            $wrap = Join-Path $env:RUNNER_TEMP 'package-focused.cmd'
+            @(
+              '@echo off',
+              "set TEMP=$tmp",
+              "set TMP=$tmp",
+              "cd /d `"$ws`"",
+              'pwsh -NoProfile -ExecutionPolicy Bypass -File ' +
+                '"scripts\package-testnet.ps1" -OutDir "dist-focused"'
+            ) | Set-Content -Path $wrap -Encoding ascii
+            $wa = Get-Acl -Path $wrap
+            $wa.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'ReadAndExecute', 'Allow')))
+            Set-Acl -Path $wrap -AclObject $wa
+
+            $cred = New-Object System.Management.Automation.PSCredential($acct, $sec)
+            $p = Start-Process -FilePath $wrap -Credential $cred -Wait -PassThru `
+                               -RedirectStandardOutput $log -RedirectStandardError $errf `
+                               -WindowStyle Hidden
+
+            # PRINT IT WHATEVER HAPPENED. In run 52145838882 the output was
+            # captured into a variable a throw then discarded, and the log held
+            # the exception with none of the output that came before it.
+            Write-Host '--- packager output as recorded ---'
+            $out = ''
             if (Test-Path -LiteralPath $log) {
-              Write-Host '--- packager output as recorded ---'
-              Get-Content -LiteralPath $log | ForEach-Object { Write-Host $_ }
+              Get-Content -LiteralPath $log | ForEach-Object { Write-Host "    $_" }
+              $out = (Get-Content -LiteralPath $log | Out-String -Width 4096)
             }
-          }
-          $out = if (Test-Path -LiteralPath $log) {
-            (Get-Content -LiteralPath $log | Out-String -Width 4096)
-          } else { '' }
-          foreach ($want in 'privacy +screening \d+ file', 'privacy +\d+ file\(s\) clean') {
-            if ($out -notmatch $want) {
-              throw "the bundle privacy screen did not report running (wanted: $want)"
+            if ((Test-Path -LiteralPath $errf) -and (Get-Item $errf).Length -gt 0) {
+              Get-Content -LiteralPath $errf | ForEach-Object { Write-Host "    [stderr] $_" }
+              $out += (Get-Content -LiteralPath $errf | Out-String -Width 4096)
             }
+            if ($p.ExitCode -ne 0) { throw "the packager exited $($p.ExitCode)" }
+
+            # -Width 4096 above because Out-String wraps at the console width,
+            # and a phrase split across lines fails a match that should pass.
+            foreach ($want in 'privacy +screening \d+ file', 'privacy +\d+ file\(s\) clean') {
+              if ($out -notmatch $want) {
+                throw "the bundle privacy screen did not report running (wanted: $want)"
+              }
+            }
+            Write-Host 'PASS: the bundle was screened, and it says how many files'
+          } finally {
+            Remove-LocalUser -Name $acct -ErrorAction SilentlyContinue
+            Write-Host "--- removed $acct"
           }
-          Write-Host 'PASS: the bundle was screened, and it says how many files'
       - name: sign it with a disposable key and verify as a downloader
         shell: pwsh
         run: |

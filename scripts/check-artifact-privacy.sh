@@ -312,6 +312,12 @@ for artifact in "${artifacts[@]}"; do
         cat="${cats[$i]}"
         if [ "$textual" = 1 ]; then
             ex=0
+            # Directive in front of the whole `while`, not in front of `done`:
+            # a directive may only precede a complete compound command, and one
+            # placed before `done` makes shellcheck fail to parse the loop (it
+            # reported SC1073/SC1123/SC1072 and then checked nothing else in
+            # this file). It covers the redirection at the bottom of the loop.
+            # shellcheck disable=SC2046
             while IFS= read -r l; do
                 d="$(line_digest "$l")"
                 if [ -n "${exempt["$rel|$cat|$d"]:-}" ]; then
@@ -322,7 +328,6 @@ for artifact in "${artifacts[@]}"; do
                     ex=$(( ex + c ))
                     exempt_hit["$rel|$cat|$d"]=1
                 fi
-            # shellcheck disable=SC2046  # deliberate: see the note above
             done < <({ LC_ALL=C grep -a -F $( [ "${modes[$i]}" = fold ] && printf -- -i ) -- "${needles[$i]}" "$artifact" || true; })
             n=$(( n - ex ))
             [ "$n" -lt 0 ] && n=0
@@ -377,11 +382,11 @@ for artifact in "${artifacts[@]}"; do
             echo "          -- line digests, for writing a reviewed exception --"
             hits="$(mktemp)"
             for i in "${!needles[@]}"; do
+                # shellcheck disable=SC2046  # in front of the loop, see above
                 while IFS= read -r hit; do
                     [ -n "$hit" ] || continue
                     printf '%s\t%s\t%s\n' "${hit%%:*}" "${cats[$i]}" \
                         "$(line_digest "${hit#*:}")" >>"$hits"
-                # shellcheck disable=SC2046  # deliberate: see the note above
                 done < <({ LC_ALL=C grep -n -a -F $( [ "${modes[$i]}" = fold ] && printf -- -i ) -- "${needles[$i]}" "$artifact" 2>/dev/null || true; })
             done
             while IFS= read -r hit; do

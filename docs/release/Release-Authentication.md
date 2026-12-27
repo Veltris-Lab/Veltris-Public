@@ -245,14 +245,30 @@ Ready, needing no key:
 Waiting on the owner, in order:
 
 1. install minisign on the signing machine
-2. `minisign -G -E -p <public key file> -s <path on the signing media>` — **the
-   owner runs this; nothing in this repository generates a key, and the secret
-   key and its password are never read by, passed to, or stored by any script
-   here**
+2. **Check the version first — the correct command differs, and the wrong one
+   fails outright.** Run `minisign -v`, then:
 
-   **`-E` is not optional, and it is new.** minisign 2.0 changed the default key
-   type to SLH-DSA, a post-quantum scheme. Measured with minisign 2.0.1 on
-   2026-12-26:
+   | installed version | generate the key with |
+   | --- | --- |
+   | 2.0 or later | `minisign -G -E -p <public key file> -s <path on the signing media>` |
+   | 0.x or 1.x | `minisign -G -p <public key file> -s <path on the signing media>` |
+
+   On 0.x and 1.x there is **no `-E` option at all**: `minisign -G -E` is a
+   usage error and generates nothing. Measured on 2026-12-27 — Ubuntu 26.04's
+   packaged minisign is **0.12**, and `-G -E` there exits non-zero without
+   writing a key, which is how this was found. Debian and Ubuntu package 0.x, so
+   an owner who installs minisign from their distribution gets the second row,
+   while the pinned Windows build is 2.0.1 and gets the first.
+
+   Either row produces the same thing: an **Ed25519** key. That is the point of
+   the distinction, not a difference in the result.
+
+   **The owner runs this; nothing in this repository generates a key, and the
+   secret key and its password are never read by, passed to, or stored by any
+   script here.**
+
+   **Why `-E` is needed on 2.x.** minisign 2.0 changed the default key type to
+   SLH-DSA, a post-quantum scheme. Measured with minisign 2.0.1 on 2026-12-26:
 
    | key | `minisign -G` on 2.0.x | `minisign -G -E` |
    | --- | --- | --- |
