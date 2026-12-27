@@ -294,7 +294,18 @@ for artifact in "${artifacts[@]}"; do
 
     for i in "${!needles[@]}"; do
         # The larger of the two passes: ASCII text matches in both.
+        #
+        # SC2046 is reported for every `$( ... && printf -- -i )` below and is a
+        # false positive here: the word splitting is the point. The command
+        # substitution yields "-i" for a fold needle and NOTHING for an exact
+        # one, and an unsplit "" would be handed to grep as an extra argument --
+        # grep would read it as the pattern or as a file named "", and screen the
+        # wrong thing. Quoting it would therefore break the screen, not harden
+        # it. Acknowledged per call site rather than disabled for the file, so a
+        # genuinely unquoted expansion added later is still reported.
+        # shellcheck disable=SC2046
         raw=$(( $( { LC_ALL=C grep -a -F -o $( [ "${modes[$i]}" = fold ] && printf -- -i ) -- "${needles[$i]}" "$artifact" || true; } | wc -l ) ))
+        # shellcheck disable=SC2046
         wide=$(( $( { LC_ALL=C grep -a -F -o $( [ "${modes[$i]}" = fold ] && printf -- -i ) -- "${needles[$i]}" "$stripped" || true; } | wc -l ) ))
         n=$(( raw > wide ? raw : wide ))
         [ "$n" -gt 0 ] || continue
@@ -306,10 +317,12 @@ for artifact in "${artifacts[@]}"; do
                 if [ -n "${exempt["$rel|$cat|$d"]:-}" ]; then
                     # Count occurrences on the line, not lines, so the running
                     # total cannot be driven negative by a line with two.
+                    # shellcheck disable=SC2046  # deliberate: see the note above
                     c=$({ printf '%s' "$l" | LC_ALL=C grep -a -F -o $( [ "${modes[$i]}" = fold ] && printf -- -i ) -- "${needles[$i]}" || true; } | wc -l)
                     ex=$(( ex + c ))
                     exempt_hit["$rel|$cat|$d"]=1
                 fi
+            # shellcheck disable=SC2046  # deliberate: see the note above
             done < <({ LC_ALL=C grep -a -F $( [ "${modes[$i]}" = fold ] && printf -- -i ) -- "${needles[$i]}" "$artifact" || true; })
             n=$(( n - ex ))
             [ "$n" -lt 0 ] && n=0
@@ -368,6 +381,7 @@ for artifact in "${artifacts[@]}"; do
                     [ -n "$hit" ] || continue
                     printf '%s\t%s\t%s\n' "${hit%%:*}" "${cats[$i]}" \
                         "$(line_digest "${hit#*:}")" >>"$hits"
+                # shellcheck disable=SC2046  # deliberate: see the note above
                 done < <({ LC_ALL=C grep -n -a -F $( [ "${modes[$i]}" = fold ] && printf -- -i ) -- "${needles[$i]}" "$artifact" 2>/dev/null || true; })
             done
             while IFS= read -r hit; do

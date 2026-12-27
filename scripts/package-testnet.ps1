@@ -363,8 +363,24 @@ if ($fatalLinks.Count -gt 0) {
 # can never drift from what the binary actually accepts.
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("veltris-tmpl-" + [Guid]::NewGuid().ToString('N'))
 # The wallet policy is chosen explicitly, never defaulted (M-13 OPEN-2).
-& (Join-Path $OutDir 'veltris-node.exe') init --dir $tmp --wallet-encryption none | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'could not generate a configuration template' }
+# PRINT WHAT IT SAID. `| Out-Null` discarded the binary's own message, so a
+# failure here reported that something went wrong and nothing about what: in
+# hosted run 52145838882 this threw and the log contained no reason at all.
+# Redirected to a file rather than captured with 2>&1, because in PowerShell 5.1
+# redirecting a native command's stderr inline wraps each line in an ErrorRecord
+# and can throw before $LASTEXITCODE is ever read.
+$initLog = Join-Path ([System.IO.Path]::GetTempPath()) `
+    ("veltris-init-" + [Guid]::NewGuid().ToString('N') + ".log")
+& (Join-Path $OutDir 'veltris-node.exe') init --dir $tmp --wallet-encryption none *> $initLog
+$initCode = $LASTEXITCODE
+if ($initCode -ne 0) {
+    if (Test-Path -LiteralPath $initLog) {
+        Get-Content -LiteralPath $initLog | ForEach-Object { Write-Host "init: $_" }
+    }
+    Remove-Item -LiteralPath $initLog -Force -ErrorAction SilentlyContinue
+    throw "could not generate a configuration template (veltris-node init exited $initCode)"
+}
+Remove-Item -LiteralPath $initLog -Force -ErrorAction SilentlyContinue
 $template = Get-Content (Join-Path $tmp 'node.toml') -Raw
 # The generated file carries this machine's data_dir and this machine's freshly
 # generated payout address. Neither belongs in a template shipped to strangers.

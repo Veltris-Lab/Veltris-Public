@@ -254,6 +254,11 @@ E=scripts/privacy-exceptions.tsv
 if [ ! -r "$E" ]; then
     bad "x7 committed" "no $E"
 else
+    # SC2034: e_check and e_reason are read and not used, on purpose. They name
+    # the committed file's columns so the destructuring documents its format,
+    # and dropping them to `_` would leave the reader counting fields to see
+    # which column e_digest is. Acknowledged, not silenced file-wide.
+    # shellcheck disable=SC2034
     while IFS=$'\t' read -r e_path e_check e_cat e_digest e_reason; do
         case "${e_path:-}" in '' | '#'*) continue ;; esac
         if [ ! -f "$e_path" ]; then

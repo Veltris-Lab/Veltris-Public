@@ -71,7 +71,16 @@ jobs:
           # bare word "runner". Scanned here as the real runner account, which
           # is the environment a release is actually screened in.
           echo "account: $(id -un)   (needles are derived from it)"
-          ./scripts/check-artifact-privacy.sh docs/release/*.md README.md
+          # --exceptions, because this scans a SUPERSET of what the bundle
+          # ships, and docs/release holds reviewed, content-bound any-home
+          # exceptions for files the bundle does not carry (run 52145838882
+          # refused Onion-Identity-Recovery-2026-12-15.md for exactly that).
+          # package-testnet.sh passes none, and does not need to: the documents
+          # it actually copies are clean without any. Nothing here is masked --
+          # no exception names the username category in any document, so a
+          # reintroduced bare account needle still fails this step.
+          ./scripts/check-artifact-privacy.sh \
+            --exceptions scripts/privacy-exceptions.tsv docs/release/*.md README.md
       - name: and the same documents under a synthetic account that is a word
         shell: bash
         run: |
@@ -79,7 +88,8 @@ jobs:
           # Independent of who runs it: if a bare-word account name is ever
           # reintroduced, this fails on any machine, not only on a runner.
           USER=runner LOGNAME=runner USERNAME=runner \
-            ./scripts/check-artifact-privacy.sh docs/release/*.md README.md
+            ./scripts/check-artifact-privacy.sh \
+              --exceptions scripts/privacy-exceptions.tsv docs/release/*.md README.md
 
   # 1: the signing screen, on a SYNTHETIC bundle so no release build is needed.
   # ci.yml still rehearses signing on the real artifacts; this answers only
@@ -144,7 +154,14 @@ jobs:
           }
           $failed = 0
           function Expect-Refusal {
-            param($Result, [string]$Reason, [string]$What, [switch]$AfterSigning)
+            # $Notice is the reason the UNSIGNED notice must give, and it is a
+            # parameter because the two outcomes are not the same fault: a key
+            # found beside the release and a file nobody could open must not
+            # read alike. This control hardcoded the first and so failed the
+            # corrected second in run 52145838882 -- the control was stale, the
+            # screen was right.
+            param($Result, [string]$Reason, [string]$What, [switch]$AfterSigning,
+                  [string]$Notice = 'private-key material')
             if ($Result.Code -eq 0) { Write-Host "FAIL  $What was ACCEPTED" ; $script:failed++ ; return }
             if ($Result.Out -notmatch [regex]::Escape($Reason)) {
               Write-Host "FAIL  $What refused, but not for '$Reason'"; $script:failed++; return
@@ -152,8 +169,9 @@ jobs:
             if ($AfterSigning) {
               if (Test-Path $sig) { Write-Host "FAIL  $What left the signature in place"; $script:failed++; return }
               $n = Join-Path $dir 'SHA256SUMS.txt.UNSIGNED'
-              if (-not (Test-Path $n) -or ((Get-Content -Raw $n) -notmatch 'private-key material')) {
-                Write-Host "FAIL  $What left no UNSIGNED notice saying why"; $script:failed++; return
+              if (-not (Test-Path $n) -or ((Get-Content -Raw $n) -notmatch $Notice)) {
+                Write-Host "FAIL  $What left no UNSIGNED notice saying why (wanted: $Notice)"
+                $script:failed++; return
               }
             }
             Write-Host "PASS  $What refused: $Reason"
@@ -210,7 +228,8 @@ jobs:
           Set-Content -LiteralPath "$dir\locked.dat" -Value 'x'
           $fh = [IO.File]::Open("$dir\locked.dat", 'Open', 'Read', 'None')
           try {
-            Expect-Refusal (Invoke-Signing) 'never screened' 'a file that could not be read' -AfterSigning
+            Expect-Refusal (Invoke-Signing) 'never screened' 'a file that could not be read' `
+            -AfterSigning -Notice 'could not be screened in full'
           } finally { $fh.Close() }
           Remove-Item -LiteralPath "$dir\locked.dat" -Force
 
@@ -289,50 +308,151 @@ jobs:
           }
 
   node-deadlines:
-    name: the two node tests, measured alone
+    name: the two node tests, measured alone and unelevated
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: build
-        shell: pwsh
-        run: cargo test --locked --no-run --lib
-      - name: each test alone, nothing else running
+      - name: each test alone, under a non-elevated account
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Continue'
-          # Both failed on a DEADLINE, not on a property: cf151 reported its
-          # sync and relay stages finishing in 1514 ms against a 20000 ms
-          # allowance in the same run, and sq841 said in its own output that it
-          # was a blocked prerequisite. Neither deadline is changed here.
-          foreach ($t in @(
-              'econ_node::tests::combined_floods_on_both_ports_do_not_deadlock_mining_sync_or_relay',
-              'econ_node::tests::sq841_restoring_the_cycle_23_derivation_restores_the_cost')) {
-            $sw = [Diagnostics.Stopwatch]::StartNew()
-            cargo test --locked --lib $t -- --exact --nocapture --test-threads=1
-            $code = $LASTEXITCODE
-            $sw.Stop()
-            Write-Host ''
-            Write-Host ("=== {0}" -f $t)
-            Write-Host ("    alone: {0:N1}s, exit {1}" -f $sw.Elapsed.TotalSeconds, $code)
-            Write-Host ''
+          $ErrorActionPreference = 'Stop'
+
+          # WHY THIS IS NOT A PLAIN `cargo test`:
+          # run 52145838882 measured these two tests with a plain cargo test as
+          # the runner account, and BOTH died in 4 ms at
+          #   econ_node/tests.rs:51  Node::init(..).expect("first run")
+          # with
+          #   "wallet.vwlt.tmp" was created but could not be shown to be
+          #   readable only by you ... its owner is not the account that created it
+          # That is the Windows wallet ownership control working exactly as
+          # ci.yml documents at lines 227-253: the runner account is in
+          # Administrators, so the default owner of a new file is the GROUP, and
+          # the wallet store rightly refuses it. The tests never reached a
+          # deadline, so that run established NOTHING about the deadline
+          # failures it was dispatched to explain, and it is recorded as invalid
+          # rather than as evidence. This step reproduces ci.yml's isolated
+          # non-elevated account so the comparison is against the same
+          # conditions the full suite uses.
+          $tests = @(
+            'econ_node::tests::combined_floods_on_both_ports_do_not_deadlock_mining_sync_or_relay',
+            'econ_node::tests::sq841_restoring_the_cycle_23_derivation_restores_the_cost'
+          )
+
+          Write-Host '--- compiling as the runner account, which has the toolchain'
+          $json = cargo test --locked --no-run --lib --message-format=json 2>$null
+          if ($LASTEXITCODE -ne 0) { throw 'compilation failed; nothing was run.' }
+          $bin = $null
+          foreach ($line in $json) {
+            if (-not $line.StartsWith('{')) { continue }
+            try { $m = $line | ConvertFrom-Json } catch { continue }
+            if ($m.reason -eq 'compiler-artifact' -and $m.executable -and $m.profile.test -and
+                ($m.target.kind -contains 'lib')) { $bin = $m.executable }
           }
+          if (-not $bin) { throw 'cargo reported no lib test binary; refusing to call that a measurement.' }
+          Write-Host "--- $bin"
+
+          # The password is generated here, used here, and never printed or kept.
+          # It exists only so Windows has something to authenticate a local logon
+          # with. It is not anyone's password.
+          $raw = New-Object byte[] 32
+          [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($raw)
+          $pw = [Convert]::ToBase64String($raw) + '!Aa9'
+          $sec = ConvertTo-SecureString $pw -AsPlainText -Force
+          $acct = 'vxdiag'
+          Get-LocalUser -Name $acct -ErrorAction SilentlyContinue |
+            Remove-LocalUser -ErrorAction SilentlyContinue
+          New-LocalUser -Name $acct -Password $sec -AccountNeverExpires -PasswordNeverExpires `
+                        -UserMayNotChangePassword -Description 'Veltris focused diagnostics' | Out-Null
+          Add-LocalGroupMember -Group 'Users' -Member $acct -ErrorAction SilentlyContinue
+          if (Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -like "*\$acct" }) {
+            throw "$acct ended up in Administrators, which would defeat the purpose."
+          }
+          $sid = (Get-LocalUser -Name $acct).SID
+          Write-Host "--- created $acct, member of Users only"
+
+          try {
+            $ws = $env:GITHUB_WORKSPACE
+            $a = Get-Acl -Path $ws
+            $a.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+            Set-Acl -Path $ws -AclObject $a
+
+            $tmp = Join-Path $env:RUNNER_TEMP 'vxdiag-temp'
+            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+            $t = Get-Acl -Path $tmp
+            $t.SetAccessRuleProtection($true, $false)
+            foreach ($r in @($t.Access)) { [void]$t.RemoveAccessRule($r) }
+            $t.SetOwner($sid)
+            $t.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+            Set-Acl -Path $tmp -AclObject $t
+            $t = Get-Acl -Path $tmp
+            if ($t.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
+              throw 'the account does not own its own TEMP, which is the precondition under test.'
+            }
+            Write-Host "--- $tmp : owned by $acct, inheritance broken"
+
+            $cred = New-Object System.Management.Automation.PSCredential($acct, $sec)
+            $k = 0
+            foreach ($t2 in $tests) {
+              Write-Host ''
+              Write-Host "=== $t2"
+              foreach ($run in 1..3) {
+                $k++
+                $out  = Join-Path $env:RUNNER_TEMP "vxd-$k.out"
+                $err  = Join-Path $env:RUNNER_TEMP "vxd-$k.err"
+                $wrap = Join-Path $env:RUNNER_TEMP "vxd-$k.cmd"
+                # --test-threads=1 because this measures ONE test with nothing
+                # else running; the full suite uses 2, and that difference is
+                # the thing being compared, not a setting to match.
+                @(
+                  '@echo off',
+                  "set TEMP=$tmp",
+                  "set TMP=$tmp",
+                  "cd /d `"$ws`"",
+                  "`"$bin`" $t2 --exact --nocapture --test-threads=1"
+                ) | Set-Content -Path $wrap -Encoding ascii
+                $wa = Get-Acl -Path $wrap
+                $wa.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+                  $sid, 'ReadAndExecute', 'Allow')))
+                Set-Acl -Path $wrap -AclObject $wa
+
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                $p = Start-Process -FilePath $wrap -Credential $cred -Wait -PassThru `
+                                   -RedirectStandardOutput $out -RedirectStandardError $err `
+                                   -WindowStyle Hidden
+                $sw.Stop()
+                if (Test-Path $out) { Get-Content $out | ForEach-Object { "    $_" } }
+                if ((Test-Path $err) -and (Get-Item $err).Length -gt 0) {
+                  Get-Content $err | ForEach-Object { "    [stderr] $_" }
+                }
+                Write-Host ("    run {0}: {1:N1}s, exit {2}" -f $run, $sw.Elapsed.TotalSeconds, $p.ExitCode)
+              }
+            }
+          } finally {
+            Remove-LocalUser -Name $acct -ErrorAction SilentlyContinue
+            Write-Host "--- removed $acct"
+          }
+
+          Write-Host ''
+          Write-Host 'READING: a 4 ms failure at Node::init is the wallet ownership control,'
+          Write-Host 'not a deadline. Only a run that reaches the test body can be compared'
+          Write-Host 'with the full-suite failures, and a failure that disappears alone is'
+          Write-Host 'NOT thereby resolved -- it is a difference to explain.'
   linux-signing:
     name: release signing screen (real minisign, shell path)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: minisign, and shellcheck everything a participant runs
+      - name: minisign
         run: |
           set -eu
           sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck minisign
+          sudo apt-get install -y -qq minisign
           minisign -v
-          shellcheck --severity=warning \
-            scripts/package-testnet.sh scripts/sign-release.sh \
-            scripts/check-private-keys.sh scripts/check-artifact-privacy.sh \
-            scripts/privacy-scanner-controls.sh
       - name: the shell signing screen, against a synthetic release
         run: |
           set -eu
@@ -494,9 +614,23 @@ jobs:
           # is new and has to be run before an acceptance depends on it.
           # -Width 4096 because Out-String wraps at the console width otherwise,
           # and a phrase split across lines fails a match that should pass.
-          $out = (./scripts/package-testnet.ps1 -OutDir 'dist-focused' *>&1 |
-                  Out-String -Width 4096)
-          Write-Host $out
+          # Tee, never capture into a variable alone: in run 52145838882 the
+          # packager threw, the assignment never completed, and the log held the
+          # exception with none of the output that came before it. A diagnostic
+          # step that loses the diagnosis is worse than no step.
+          $log = Join-Path ([System.IO.Path]::GetTempPath()) 'package-focused.log'
+          try {
+            ./scripts/package-testnet.ps1 -OutDir 'dist-focused' *>&1 |
+              Tee-Object -FilePath $log
+          } finally {
+            if (Test-Path -LiteralPath $log) {
+              Write-Host '--- packager output as recorded ---'
+              Get-Content -LiteralPath $log | ForEach-Object { Write-Host $_ }
+            }
+          }
+          $out = if (Test-Path -LiteralPath $log) {
+            (Get-Content -LiteralPath $log | Out-String -Width 4096)
+          } else { '' }
           foreach ($want in 'privacy +screening \d+ file', 'privacy +\d+ file\(s\) clean') {
             if ($out -notmatch $want) {
               throw "the bundle privacy screen did not report running (wanted: $want)"
@@ -547,3 +681,27 @@ jobs:
             Write-Error 'key material left in the workspace'; exit 1
           }
           Write-Host 'no key files in the workspace'
+  shell-lint:
+    name: shellcheck every script a participant runs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck --version
+          # ITS OWN JOB, so a lint finding cannot skip the signing control that
+          # used to sit behind it: in run 52145838882 this step failed and the
+          # screen it guarded never ran, which answers one question instead of
+          # two. Three of these five have never been linted before, so findings
+          # here are expected to be pre-existing -- and are still findings.
+          status=0
+          for s in scripts/package-testnet.sh scripts/sign-release.sh \
+                   scripts/check-private-keys.sh scripts/check-artifact-privacy.sh \
+                   scripts/privacy-scanner-controls.sh; do
+            echo "=== $s"
+            shellcheck --severity=warning "$s" || status=1
+          done
+          exit "$status"
