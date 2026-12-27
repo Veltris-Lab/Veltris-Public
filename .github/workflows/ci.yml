@@ -544,6 +544,131 @@ jobs:
           if (-not $ok) { exit 1 }
           Write-Host "All checksums verified."
 
+  # The Linux halves of packaging and signing, WHICH HAD NEVER RUN ANYWHERE.
+  #
+  # `package` above is windows-latest, so scripts/package-testnet.sh and
+  # scripts/sign-release.sh were reviewed, corrected and pushed without once
+  # being executed: there is no bash on the machine these releases are built on,
+  # and the Debian box stays powered off. Two shell scripts that only a reader
+  # had ever checked were the Linux participant's entire download path.
+  #
+  # The signing half uses a DISPOSABLE key generated inside this job with
+  # `-G -W -E` (-W: no password, so none is typed, prompted for or stored). The
+  # secret half never leaves the runner, is never uploaded as an artifact, and
+  # is deleted before the job ends. This is development evidence and NOT
+  # production signing authorization: the real key is generated and held by the
+  # owner alone (M-26, docs/release/Release-Authentication.md §7).
+  package-linux:
+    name: package + signing rehearsal (linux shell paths)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: shellcheck the scripts a Linux participant depends on
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck minisign
+          shellcheck --severity=warning scripts/package-testnet.sh scripts/sign-release.sh
+          minisign -v
+      - name: build the release the way the Linux packager requires
+        run: ./scripts/build-release.sh
+      - name: assemble the Linux bundle
+        run: ./scripts/package-testnet.sh --out-dir dist-linux
+      - name: the bundle is what a participant needs
+        run: |
+          set -eu
+          dir="$(dirname "$(find dist-linux -name SHA256SUMS.txt | head -1)")"
+          cd "$dir"
+          # Four binaries, the entry point a newcomer opens first, and the
+          # UNSIGNED notice that must be there until a signature replaces it.
+          for f in veltris veltris-node veltris-faucet veltris-ops START-HERE.md \
+                   SHA256SUMS.txt SHA256SUMS.txt.UNSIGNED; do
+            test -e "$f" || { echo "missing from the Linux bundle: $f" >&2; exit 1; }
+          done
+          test -x veltris || { echo "the launcher is not executable" >&2; exit 1; }
+          sha256sum --check --quiet SHA256SUMS.txt
+          echo "manifest entries: $(wc -l < SHA256SUMS.txt)"
+          # The launcher must at least answer on this platform. `version` reads
+          # the node binary beside it, so it also proves the two were packaged
+          # together and both run here.
+          ./veltris version --no-color
+      # ONE STEP, because the controls below need the key that signed the
+      # release. Split across steps each `mktemp -d` is a different directory,
+      # and a tamper check verified against a DIFFERENT key would fail for the
+      # wrong reason while looking like it passed.
+      - name: sign with a disposable key, verify as a downloader, then try to break it
+        run: |
+          set -eu
+          dir="$(dirname "$(find dist-linux -name SHA256SUMS.txt | head -1)")"
+          keys="$(mktemp -d)"
+          trap 'rm -rf "$keys"' EXIT
+          # -E: Ed25519. Without it minisign 2.x makes an SLH-DSA key whose
+          # signature the published verify command cannot even find.
+          # -W: no password, so none is typed, prompted for or stored anywhere.
+          minisign -G -W -E -p "$keys/ci.pub" -s "$keys/ci.key"
+          pub="$(tail -1 "$keys/ci.pub")"
+          other_pub="$keys/other.pub"
+          minisign -G -W -E -p "$other_pub" -s "$keys/other.key"
+
+          ./scripts/sign-release.sh --dir "$dir" \
+              --secret-key "$keys/ci.key" --public-key "$keys/ci.pub"
+          test -e "$dir/SHA256SUMS.txt.minisig" ||
+            { echo "signing produced no signature" >&2; exit 1; }
+          test ! -e "$dir/SHA256SUMS.txt.UNSIGNED" ||
+            { echo "a signed release still carries the UNSIGNED notice" >&2; exit 1; }
+
+          # EXACTLY the command docs/release/Verifying-Downloads.md publishes:
+          # from inside the release directory, without naming the signature.
+          ( cd "$dir" && minisign -V -P "$pub" -m SHA256SUMS.txt )
+          echo "PASS: the published verification command succeeded"
+
+          # 1. A TAMPERED MANIFEST, checked against the key that really signed
+          #    it, so the refusal can only be about the tampering.
+          cp "$dir/SHA256SUMS.txt" "$keys/manifest.bak"
+          printf '\n# tampered\n' >> "$dir/SHA256SUMS.txt"
+          if ( cd "$dir" && minisign -V -P "$pub" -m SHA256SUMS.txt ); then
+            echo "a tampered manifest verified; that must never happen" >&2; exit 1
+          fi
+          cp "$keys/manifest.bak" "$dir/SHA256SUMS.txt"
+          # And it verifies again once restored, so the refusal was the tampering
+          # and not a fixture that had stopped working.
+          ( cd "$dir" && minisign -V -P "$pub" -m SHA256SUMS.txt )
+          echo "PASS: tampering refused, and the restored manifest still verifies"
+
+          # 2. THE WRONG SIGNER.
+          if ( cd "$dir" && minisign -V -P "$(tail -1 "$other_pub")" -m SHA256SUMS.txt ); then
+            echo "a signature verified against the wrong key" >&2; exit 1
+          fi
+          echo "PASS: wrong signer refused"
+
+          # 3. A SECRET KEY HANDED IN AS THE PUBLIC ONE.
+          if ./scripts/sign-release.sh --dir "$dir" --force \
+               --secret-key "$keys/other.key" --public-key "$keys/other.key"; then
+            echo "a secret key was accepted as a public key" >&2; exit 1
+          fi
+          echo "PASS: secret-as-public refused"
+
+          # 4. A KEY INSIDE THE RELEASE DIRECTORY, which would publish it.
+          cp "$keys/other.key" "$dir/stray.key"
+          if ./scripts/sign-release.sh --dir "$dir" --force \
+               --secret-key "$keys/other.key" --public-key "$other_pub"; then
+            rm -f "$dir/stray.key"
+            echo "signed a release with key material sitting in it" >&2; exit 1
+          fi
+          rm -f "$dir/stray.key"
+          echo "PASS: key material beside the release refused"
+      - name: no key material may survive this job
+        if: always()
+        run: |
+          set -eu
+          found="$(find . \( -name '*.key' -o -name '*.minisig2' \) -print | head -20)"
+          if [ -n "$found" ]; then
+            echo "key material left in the workspace:" >&2; echo "$found" >&2; exit 1
+          fi
+          echo "no key files in the workspace"
+
   # ---------------------------------------------------------------------------
   # CUDA / GPU verification is NOT run on GitHub-hosted runners (no GPU). To
   # validate the GPU backend, run on a self-hosted runner with an NVIDIA GPU +
