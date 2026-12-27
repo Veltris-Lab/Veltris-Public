@@ -83,7 +83,7 @@ concept does not exist in Veltris.
 |---|---|---|---|---|---|
 | Genesis shape | `types.rs::validate_with_pow` (height 0) | `prev_hash == "GENESIS"`, difficulty within `[MIN,MAX]`, **no transactions** (no premine) | Yes | Locked (`genesis_is_valid_at_the_networks_difficulty`) | Yes |
 | Per-network genesis | `types.rs::Block::genesis_for` | Distinct genesis per network; pinned by full equality on load | Yes | Locked (`genesis_hash_differs_per_network`) | Yes |
-| Genesis mints nothing | `types.rs::block_reward_stardust(0)` | Returns 0 | Yes | Locked (`block_reward_halving_boundaries_are_pinned`) | Yes |
+| Genesis mints nothing | `types.rs::block_reward_stardust(0)`, and the genesis block itself (*Genesis shape*, above) | the emission function returns 0 at height 0, **and** the genesis block carries no transactions — so there is no coinbase, no allocation and nothing spendable | Yes | Locked, in three parts: `block_reward_halving_boundaries_are_pinned` (the function at height 0), `genesis_is_valid_at_the_networks_difficulty` (asserts `genesis.txs.is_empty()`, "genesis must carry no premine"), `econ_node::ceremony::b1_mainnet_genesis_allocation_is_empty` (the mainnet profile allocates nothing). M-09 found the first cited here alone: it demonstrates the emission *function*, never the genesis *block* | Yes |
 
 ## 4. Coinbase
 
@@ -95,7 +95,7 @@ concept does not exist in Veltris.
 | Coinbase amount | `validate_with_pow` | Exactly `block_reward_stardust(height) + total_fees`; overflow → `InvalidCoinbase` | Yes | **Locked (new)** `coinbase_paying_one_stardust_over_subsidy_plus_fees_is_rejected` + `coinbase_must_include_fees` | Yes |
 | Coinbase fee | `validate_with_pow` | Must be `0` | Yes | **Locked (new)** `coinbase_with_a_fee_or_wrong_nonce_is_rejected` | Yes |
 | Coinbase nonce | `validate_with_pow` | Must equal the block height | Yes | **Locked (new)** same test | Yes |
-| Coinbase recipient | `validate_with_pow` | Must be a valid address | Yes | Indirect (`wrong_coinbase_amount_rejected` family) | Yes |
+| Coinbase recipient | **no such rule** | consensus caps the coinbase **amount** (`Σcoinbase ≤ subsidy + fees`) and never constrains who is paid: `econ_block::coinbase_output_sum` reads `out.amount` and no recipient field. A miner choosing their own payout address is the point of proof of work, so this is the correct rule and not a gap | n/a | Locked (`econ_block::m09_the_coinbase_recipient_is_unconstrained_and_only_the_amount_is_capped`): six distinct recipients and a two-recipient split are all accepted with an identical economic outcome, and one stardust over the ceiling is refused for each — so the cap is demonstrated to be on the amount. M-09 found the former entry, "Must be a valid address" cited to `wrong_coinbase_amount_rejected`, to be wrong: that test varies the **amount** and passes whether or not a recipient rule exists | Introducing one would be |
 | **Own-block coinbase spend** | `chain.rs::validate_next_block` step 7 | Coinbase is **excluded** from the validation overlay → a later tx in the same block cannot spend it (`Overspend`) | Yes | **Locked (new)** `own_block_coinbase_output_is_not_spendable_in_the_same_block` | Yes |
 | Coinbase maturity beyond same-block | — | **No further maturity rule.** Spendable from the next block onward | Yes | N/A (no rule to test) | Yes (adding one) |
 

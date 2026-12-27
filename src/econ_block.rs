@@ -1024,6 +1024,74 @@ mod tests {
         );
     }
 
+    /// M-09: THE COINBASE RULE THIS IMPLEMENTATION ACTUALLY ENFORCES.
+    ///
+    /// `coinbase_output_sum` adds `out.amount` and reads no recipient field, and
+    /// nothing else in [`validate_economic_block`] looks at one: consensus caps
+    /// what a coinbase may claim, never who it pays. A miner choosing their own
+    /// payout address is the point of proof of work, so this is the correct rule
+    /// and not a gap.
+    ///
+    /// It is written because the consensus-surface document cited
+    /// `wrong_coinbase_amount_rejected` for a "coinbase recipient" row. That test
+    /// varies the AMOUNT: it passes whether or not a recipient rule exists, so it
+    /// demonstrates nothing about one. This is the positive control for the real
+    /// rule, together with the negative control that the ceiling is enforced on
+    /// the amount regardless of recipient.
+    ///
+    /// Deliberately, adding a recipient restriction would FAIL this test. A
+    /// documentation correction must not smuggle in a new consensus rule, and a
+    /// future change that does will have to say so here, in the open.
+    #[test]
+    fn m09_the_coinbase_recipient_is_unconstrained_and_only_the_amount_is_capped() {
+        let height = 1u64;
+        let subsidy = block_subsidy(height);
+        assert_eq!(subsidy, SUBSIDY0, "era-0 subsidy, so the ceiling is known");
+
+        // POSITIVE: every recipient is accepted, with an identical outcome.
+        let mut after = Vec::new();
+        for pkh_byte in [0x00u8, 0x01, 0x7f, 0xc0, 0xfe, 0xff] {
+            let tx = Transaction::new_coinbase(height, [0u8; 24], vec![out(subsidy, pkh_byte)]);
+            let ok = check(&UtxoSet::new(), height, vec![tx], 0)
+                .unwrap_or_else(|e| panic!("recipient {pkh_byte:#04x} was refused: {e:?}"));
+            assert_eq!(ok.coinbase_amount, subsidy);
+            assert_eq!(ok.net_issuance, i128::from(subsidy));
+            after.push(ok.cumulative_issuance_after);
+        }
+        assert!(
+            after.windows(2).all(|w| w[0] == w[1]),
+            "the recipient changed the economic outcome: {after:?}"
+        );
+
+        // POSITIVE: one coinbase split across two different recipients.
+        let split = Transaction::new_coinbase(
+            height,
+            [0u8; 24],
+            vec![out(subsidy / 2, 0x11), out(subsidy - subsidy / 2, 0x22)],
+        );
+        let ok = check(&UtxoSet::new(), height, vec![split], 0)
+            .expect("a coinbase paying two different recipients must be accepted");
+        assert_eq!(ok.coinbase_amount, subsidy);
+        assert_eq!(ok.net_issuance, i128::from(subsidy));
+
+        // NEGATIVE: the cap is on the amount, and one stardust over is refused
+        // no matter who is paid -- including the recipients just accepted.
+        for pkh_byte in [0x11u8, 0xc0] {
+            let over =
+                Transaction::new_coinbase(height, [0u8; 24], vec![out(subsidy + 1, pkh_byte)]);
+            assert_eq!(
+                check(&UtxoSet::new(), height, vec![over], 0),
+                Err(EconBlockError::ExcessiveReward {
+                    claimed: subsidy + 1,
+                    subsidy,
+                    fees: 0,
+                    ceiling: subsidy,
+                }),
+                "recipient {pkh_byte:#04x} must not change the ceiling"
+            );
+        }
+    }
+
     #[test]
     fn after_the_subsidy_a_fee_less_block_takes_an_empty_coinbase_and_mints_nothing() {
         for h in [

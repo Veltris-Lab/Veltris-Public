@@ -216,3 +216,50 @@ and three things stand between here and that:
 
 Items 1 and 2 need nobody but time. Item 3 needs a reviewer, and is the same
 constraint that blocks M-22 and M-23.
+
+## 6. The two coverage gaps, closed (2026-12-27)
+
+**"Genesis mints nothing" -- the correct evidence attached.** The rule was never
+in doubt and nothing about it changed; its citation was. The row now cites three
+tests, because the property has three parts: the emission function returns 0 at
+height 0 (`block_reward_halving_boundaries_are_pinned`, the test that had been
+cited alone), the genesis block carries no transactions at all
+(`genesis_is_valid_at_the_networks_difficulty`, which asserts
+`genesis.txs.is_empty()` with the message "genesis must carry no premine"), and
+the mainnet ceremony profile allocates nothing
+(`econ_node::ceremony::b1_mainnet_genesis_allocation_is_empty`). No transactions
+means no coinbase and no outputs, so genesis creates nothing spendable and issues
+nothing. The *Genesis shape* row above already recorded "no transactions (no
+premine)" against the same test; the two rows now point at each other.
+
+**"Coinbase recipient" -- the rule established first, then covered.** The shipping
+implementation enforces **no recipient rule**. `coinbase_output_sum`
+(`econ_block.rs:306`) sums `out.amount` and reads no recipient field, and nothing
+else in `validate_economic_block` looks at one: the constraint is
+`sum(coinbase) <= subsidy + fees`, a cap on the amount. That is correct for proof
+of work -- a miner chooses their own payout address -- so the documentation was
+wrong, not the code, and **no consensus restriction was introduced to make the
+old sentence true**.
+
+The rule that does exist had no control, so one was added:
+`econ_block::tests::m09_the_coinbase_recipient_is_unconstrained_and_only_the_amount_is_capped`.
+Positive: six distinct recipients, and a coinbase split across two different
+recipients, are all accepted with an identical economic outcome. Negative: one
+stardust over the ceiling is refused -- `ExcessiveReward { claimed, subsidy,
+fees, ceiling }` -- for each of those same recipients, so the cap is demonstrated
+to be on the amount and not on identity. The negative half is also what makes the
+positive half mean anything: a validator that accepted everything would fail it.
+
+It is written so that **introducing a recipient restriction would fail this
+test.** A documentation correction must not be able to smuggle in a consensus
+rule, and a future change that wants one will have to say so here, in the open.
+
+Executed on this machine: `cargo test --lib m09_the_coinbase_recipient` returned
+`test result: ok. 1 passed; 0 failed` (2137 filtered out). Hosted execution on
+both platforms comes with the authoritative acceptance.
+
+**M-09's remaining condition.** With both gaps closed and the retired-prototype
+links corrected, what is left is the hosted run: the 49 cited tests are reviewed,
+and the two corrected rows now carry controls, but the corrected tree has not yet
+been through a complete Windows and Linux acceptance. M-09 is **not finalized**
+until it has, and this document does not finalize it.
