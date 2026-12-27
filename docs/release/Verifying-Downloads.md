@@ -26,6 +26,22 @@ sha256sum -c veltris-testnet-linux-x86_64.tar.gz.sha256
 
 It must print `OK`.
 
+**Check it against `SHA256SUMS.txt`, not only the `.sha256` file.** Both carry the
+same checksum for the archive, but `SHA256SUMS.txt` is the file a signature
+covers (step 4), so it is the one whose checksum can be traced to the publisher.
+A `.sha256` beside a download can be replaced by whoever replaced the download.
+
+```bash
+# Linux, next to the archive
+sha256sum -c SHA256SUMS.txt
+```
+
+```powershell
+# Windows, next to the archive
+$want, $file = (Get-Content SHA256SUMS.txt) -split '\s+', 2
+if ((Get-FileHash $file.Trim() -Algorithm SHA256).Hash.ToLower() -eq $want) { "OK $file" }
+```
+
 ## 2. Check the unpacked files
 
 After unpacking, every file can be checked against `SHA256SUMS.txt`:
@@ -45,6 +61,12 @@ Get-Content SHA256SUMS.txt | ForEach-Object {
 
 Linux must print `OK` for every line; the Windows command prints nothing when
 everything matches.
+
+**This step cannot detect a file that was added.** Both commands walk the
+manifest, so they check every file the manifest names and say nothing about a
+file it does not. That is why step 1 matters: the archive's own checksum covers
+everything inside it, so an added file changes the archive and is caught there.
+Check the archive, not only the unpacked files.
 
 ## 3. Check the version
 

@@ -969,7 +969,14 @@ jobs:
       - name: the bundle is what a participant needs
         run: |
           set -eu
-          dir="$(dirname "$(find dist-linux -name SHA256SUMS.txt | head -1)")"
+          # The BUNDLE, explicitly: this step checks the files a participant
+          # unpacks, so it wants the inner manifest. The signing step below
+          # wants the outer one. Both used to be "whichever find returned
+          # first", which is readdir order and not a choice at all.
+          mapfile -t inner < <(find dist-linux -mindepth 2 -name SHA256SUMS.txt | sort)
+          [ "${#inner[@]}" -eq 1 ] ||
+            { echo "expected one bundle manifest, found ${#inner[@]}" >&2; exit 1; }
+          dir="$(dirname "${inner[0]}")"
           cd "$dir"
           # Four binaries, the entry point a newcomer opens first, and the
           # UNSIGNED notice that must be there until a signature replaces it.
@@ -991,7 +998,24 @@ jobs:
       - name: sign with a disposable key, verify as a downloader, then try to break it
         run: |
           set -eu
-          dir="$(dirname "$(find dist-linux -name SHA256SUMS.txt | head -1)")"
+          # THE RELEASE MANIFEST, not whichever one find returned first.
+          # package-testnet.sh writes two: dist-linux/SHA256SUMS.txt, which
+          # carries the ARCHIVE's checksum and is what package-testnet.sh itself
+          # signs (--dir "$out_dir"), and a second one inside the bundle covering
+          # the loose files. `find | head -1` chose between them by readdir
+          # order, and in this job it chose the bundle -- so the rehearsal signed
+          # an intermediate directory and never covered the bytes a downloader
+          # actually fetches. A signature over a staging directory is not a
+          # signature over the release.
+          dir=dist-linux
+          test -f "$dir/SHA256SUMS.txt" ||
+            { echo "no release manifest at $dir/SHA256SUMS.txt" >&2; exit 1; }
+          mapfile -t arcs < <(find "$dir" -maxdepth 1 -name '*.tar.gz' -printf '%f\n' | sort)
+          [ "${#arcs[@]}" -eq 1 ] ||
+            { echo "expected one archive in $dir, found ${#arcs[@]}" >&2; exit 1; }
+          grep -Fq "  ${arcs[0]}" "$dir/SHA256SUMS.txt" ||
+            { echo "the release manifest does not cover ${arcs[0]}" >&2; exit 1; }
+          echo "release manifest covers the distributable bytes: ${arcs[0]}"
           keys="$(mktemp -d)"
           trap 'rm -rf "$keys"' EXIT
           # -E: Ed25519. Without it minisign 2.x makes an SLH-DSA key whose

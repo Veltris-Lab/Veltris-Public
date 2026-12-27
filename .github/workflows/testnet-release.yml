@@ -128,6 +128,24 @@ jobs:
           (cd "$name" && sha256sum -c --quiet SHA256SUMS.txt)
           7z a -tzip "$name.zip" "$name" >/dev/null
           sha256sum "$name.zip" >"$name.zip.sha256"
+          # THE RELEASE MANIFEST, over the bytes that are actually published.
+          # The bundle's own SHA256SUMS.txt covers the loose files inside the
+          # zip, and `sha256sum -c` only checks the lines it is given -- so a
+          # file ADDED to the zip passes every check a downloader was told to
+          # run. The Linux packager has always written this manifest over its
+          # .tar.gz (package-testnet.sh); the Windows zip is built here, so it
+          # is written here, in the same shape, and it is what a signature
+          # covers when signing is authorized.
+          sha256sum "$name.zip" >SHA256SUMS.txt
+          cat >SHA256SUMS.txt.UNSIGNED <<'EOF'
+          This release is NOT authenticated.
+
+          SHA256SUMS.txt has no signature yet. Checking it proves only that the
+          archive is intact (tier 1, integrity); it says nothing about who
+          produced it. An authenticated release has SHA256SUMS.txt.minisig, made
+          with the project's published key (docs/release/Release-Authentication.md),
+          and no UNSIGNED file.
+          EOF
           cat ./*.sha256
 
       - uses: actions/upload-artifact@v4
@@ -136,6 +154,7 @@ jobs:
           path: |
             out/*.zip
             out/*.sha256
+            out/SHA256SUMS.txt*
             out/linux/*.tar.gz
             out/linux/*.sha256
             out/linux/SHA256SUMS.txt*
