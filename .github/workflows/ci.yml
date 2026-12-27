@@ -38,6 +38,30 @@ jobs:
             echo "::error::Sensitive/generated file is tracked — remove it and update .gitignore."; exit 1
           fi
           echo "OK: no tracked wallet or chain-data files."
+      # EVERY TRACKED SHELL SCRIPT MUST BE EXECUTABLE, and until run 52043241719
+      # not one of them was. All 22 were committed mode 100644 from a Windows
+      # checkout, where the bit does not exist. `./scripts/build-release.sh`
+      # answered "Permission denied" the first time anything ran it on Linux --
+      # which is also what a Linux participant gets from a fresh clone, for the
+      # whole of their build and deployment path. Nothing caught it because
+      # nothing had ever executed one.
+      - name: every shell script with a shebang is executable
+        run: |
+          set -eu
+          bad=0
+          for f in $(git ls-files -- '*.sh'); do
+            head -c 2 "$f" | grep -q '#!' || continue
+            mode=$(git ls-files -s -- "$f" | cut -d' ' -f1)
+            if [ "$mode" != '100755' ]; then
+              echo "  not executable: $f (mode $mode)" >&2
+              bad=$((bad + 1))
+            fi
+          done
+          if [ "$bad" -ne 0 ]; then
+            echo "::error::$bad shell script(s) are not executable; a Linux clone cannot run them. Fix with: git update-index --chmod=+x -- <file>"
+            exit 1
+          fi
+          echo "OK: every tracked .sh with a shebang is mode 100755."
       - name: Private-key literals (per-occurrence, reviewed by digest)
         # A plain `git grep 'BEGIN ... PRIVATE KEY' && exit 1` could never pass:
         # tests/harness_guard.rs is the detector FOR committed keys and therefore
@@ -582,9 +606,21 @@ jobs:
             Write-Error "minisign-$ver-win64.zip is $got, expected $want"; exit 1
           }
           Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\minisign" -Force
-          $exe = Get-ChildItem -Recurse -Filter minisign.exe "$env:RUNNER_TEMP\minisign" |
+          # THE ARCHIVE SHIPS MORE THAN ONE ARCHITECTURE. minisign-2.0.1-win64.zip
+          # contains both aarch64\minisign.exe and x86_64\minisign.exe, and
+          # `Select-Object -First 1` took the aarch64 one: "The specified
+          # executable is not a valid application for this OS platform."
+          # Measured in run 52043241719. Pick by architecture and say which.
+          $all = @(Get-ChildItem -Recurse -Filter minisign.exe "$env:RUNNER_TEMP\minisign")
+          if ($all.Count -eq 0) { Write-Error 'no minisign.exe in the archive'; exit 1 }
+          $exe = $all | Where-Object { $_.FullName -match '[\\/]x86_64[\\/]' } |
                  Select-Object -First 1
-          if (-not $exe) { Write-Error 'no minisign.exe in the archive'; exit 1 }
+          if (-not $exe) {
+            Write-Host 'minisign.exe found at:'
+            $all | ForEach-Object { Write-Host "  $($_.FullName)" }
+            Write-Error 'no x86_64 minisign.exe in the archive'; exit 1
+          }
+          Write-Host "using $($exe.FullName)"
           Add-Content $env:GITHUB_PATH $exe.DirectoryName
           & $exe.FullName -v
 
