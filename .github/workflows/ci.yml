@@ -783,6 +783,50 @@ jobs:
           }
           Write-Host 'no .key and no .minisig2 in the workspace or the runner temp'
 
+  # THE PRIVACY SCREENS, PROVED RATHER THAN PRESENT.
+  #
+  # scripts/privacy-scanner-controls.sh has existed and has not run in CI, so
+  # the screens it exercises were "present in the source" and nothing more --
+  # which is the exact distinction M-12 turns on. It is not a scan: it asserts
+  # that the scan DETECTS a real host path in all four spellings a file can
+  # carry it (including the two-backslash literal that was a measured blind
+  # spot), that it does NOT flag documentation placeholders and ordinary system
+  # paths, that an exception exempts one line and no more, that key material in
+  # an exempted file is still caught, and that a stale exception is reported.
+  #
+  # BOTH PLATFORMS, because the script's third control is that the shell and
+  # PowerShell implementations agree, and it can only check that where both
+  # exist. On ubuntu it runs the shell half and says so. On windows-latest it
+  # runs under Git Bash, which brings `cygpath` and `powershell`, so the
+  # agreement control actually executes there. Either implementation may be the
+  # one a release is screened with, so a gap in one is a gap.
+  privacy-controls:
+    name: privacy screens -- positive, negative and exception controls
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: run the controls
+        shell: bash
+        run: ./scripts/privacy-scanner-controls.sh
+      - name: no fixture may survive
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          # The fixtures are synthetic files containing exactly what the
+          # screens look for. The script removes them itself; this fails if it
+          # ever does not, because such a file must not be left in a tree.
+          if [ -e .privacy-controls.tmp ]; then
+            echo "::error::.privacy-controls.tmp survived the run"
+            ls -la .privacy-controls.tmp >&2
+            exit 1
+          fi
+          echo "no fixture directory left behind"
+
   # The Linux halves of packaging and signing, WHICH HAD NEVER RUN ANYWHERE.
   #
   # `package` above is windows-latest, so scripts/package-testnet.sh and
