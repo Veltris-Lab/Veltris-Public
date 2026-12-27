@@ -37,7 +37,7 @@ Chain and reorganization: `src/chain.rs`, `src/econ_chain.rs`,
 |---|---|
 | `docs/Veltris-Consensus-Spec-v1.md`, `-v1.1.md`, `Consensus-Spec-Errata-v1.1.md` | the spec and its errata |
 | `docs/Veltris-Consensus-Vectors-v1.md` | test vectors |
-| `docs/Consensus-Constants.md`, `docs/Consensus-Surface.md` | the constants and the surface they govern |
+| `docs/Consensus-Constants.md`, `docs/Consensus-Surface-Shipping.md`, `docs/Consensus-Surface.md` | the constants, the shipping surface, and the retired prototype surface |
 | `docs/Consensus-Lockdown-Report.md`, `docs/Genesis-Consensus-Freeze.md` | what was frozen and when |
 | `docs/Consensus-Spec-Cross-Language-Audit.md` | spec read against two independent reimplementations |
 | `docs/Independent-Consensus-Ratification.md` | the ratification record |

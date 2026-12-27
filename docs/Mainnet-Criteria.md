@@ -40,7 +40,7 @@ requires a flag-day hard fork:
 | **M-06 ⚑** | **Signature domain separation decided** (G-04) | Either a chain-id is included in `signable_bytes` (and tested), or a written decision records why it is not |
 | **M-07** | **Difficulty response modelled** (G-07) | A written simulation report covers ≥10× influx, ≥90% exodus, and whether `MAX_DIFFICULTY=12` is reachable; any resulting change is implemented and tested |
 | **M-08** | **Genesis parameters finalized and published** | Mainnet chain id, magic, genesis hash, timestamp, difficulty, ports and PoW are fixed, published, and reproduced identically by ≥3 independent parties |
-| **M-09** | **Consensus rules fully documented** | `Consensus.md` states every rule in [Consensus-Surface.md](Consensus-Surface.md), including the coinbase-maturity rule (D-5), with no rule enforced only implicitly |
+| **M-09** | **Consensus rules fully documented** | every rule the shipping chain enforces is stated in [Consensus-Surface-Shipping.md](Consensus-Surface-Shipping.md), including coinbase maturity, with no rule enforced only implicitly. [Consensus-Surface.md](Consensus-Surface.md) describes the RETIRED PROTOTYPE and is not evidence for this criterion $EM see [the reconciliation](release/M-09-Consensus-Reconciliation-2026-12-27.md) |
 | **M-10** | **`mainnet_launchable` gate deliberately flipped** | The flag flips in a dedicated, reviewed commit that references the completed criteria — never as a side effect |
 
 **M-01 status: met.** The frozen economic consensus limits a block's canonical

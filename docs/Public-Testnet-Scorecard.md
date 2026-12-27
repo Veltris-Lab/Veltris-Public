@@ -21,12 +21,12 @@ This is about the **public testnet**, not mainnet — see
 **frozen economic consensus path**, the consensus carried by the shipped
 `veltris-node` binary (`src/econ_node_cli.rs`). The **legacy** consensus stack
 (`types.rs` / `chain.rs`) is a separate implementation with different rules, and
-it is what [Consensus-Surface.md](Consensus-Surface.md) documents rule by rule.
+it is what [Consensus-Surface-Shipping.md](Consensus-Surface-Shipping.md) documents rule by rule.
 The two must not be read as one surface: where they disagree, the frozen path is
 what the public testnet runs.
 
 **Evidence — legacy surface (Phases 76–78, historical).** The legacy consensus
-surface is fully mapped (55 rules, [Consensus-Surface.md](Consensus-Surface.md))
+surface is mapped for the shipping chain ([Consensus-Surface-Shipping.md](Consensus-Surface-Shipping.md); the 55-rule count belongs to the retired prototype)
 and locked by tests — 44 rules have explicit regression coverage, including the
 previously-implicit own-block coinbase-spend rule. Validation is provably
 deterministic: no map-iteration, clock, randomness, or floating point
@@ -50,7 +50,7 @@ historical record.
   implemented and currently inert.
 
 **Still open in the legacy stack.** The legacy stack has no timestamp bounds at
-all ([Consensus-Surface.md](Consensus-Surface.md) §2) and retains the
+all ([Consensus-Surface-Shipping.md](Consensus-Surface-Shipping.md) §2) and retains the
 ±1-per-window retarget with `MAX_DIFFICULTY = 12`. Neither is fixed there. The
 testnet is unaffected **only because the legacy stack is not in the shipped
 path** — a claim that Phase 127 **M10.3** exists to confirm from evidence, and

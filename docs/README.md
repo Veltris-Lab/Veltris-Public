@@ -123,7 +123,8 @@ prototype stack.
 - [Adversarial-Robustness-Report](Adversarial-Robustness-Report.md) — findings, tests, blockers
 
 ## Consensus lockdown
-- [Consensus-Surface](Consensus-Surface.md) — every consensus rule, its source, and coverage
+- [Consensus-Surface-Shipping](Consensus-Surface-Shipping.md) — **the consensus rules this node actually enforces.** Start here
+- [Consensus-Surface](Consensus-Surface.md) — the RETIRED PROTOTYPE surface, kept for history. Not what runs
 - [Consensus-Test-Matrix](Consensus-Test-Matrix.md) — rule → test map (locked / indirect / gap / ambiguous / N/A)
 - [Consensus-Constants](Consensus-Constants.md) — consensus-sensitive constants and what pins them
 - [Consensus-Lockdown-Report](Consensus-Lockdown-Report.md) — findings, determinism audit, risk matrix

@@ -6,7 +6,7 @@ equivalence and determinism, and adding regression tests to pin current behavior
 **Nothing in this phase changed consensus.** Production code was left unchanged;
 the only additions are tests and documentation.
 
-Companions: [Consensus-Surface.md](Consensus-Surface.md) ·
+Companions: [Consensus-Surface-Shipping.md](Consensus-Surface-Shipping.md) (shipping; [Consensus-Surface.md](Consensus-Surface.md) is the retired prototype) ·
 [Consensus-Test-Matrix.md](Consensus-Test-Matrix.md) ·
 [Consensus-Constants.md](Consensus-Constants.md) ·
 [Core-Code-Audit.md](Core-Code-Audit.md)
@@ -53,7 +53,7 @@ Phase 76 identified as an implicit, undocumented consensus rule.
 
 ## Consensus surface summary
 
-55 rules catalogued ([Consensus-Surface.md](Consensus-Surface.md)) across block
+55 rules catalogued for the RETIRED PROTOTYPE ([Consensus-Surface.md](Consensus-Surface.md); the shipping chain is [Consensus-Surface-Shipping.md](Consensus-Surface-Shipping.md)) across block
 identity/PoW, chain linkage, genesis, coinbase, emission/supply/fees,
 transactions, block limits, serialization/network identity, and state
 application/replay.

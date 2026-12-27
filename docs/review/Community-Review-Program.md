@@ -27,7 +27,7 @@ written scope, and a section of the final report.
 | | |
 |---|---|
 | **Primary reading** | `src/econ_node/` — block validation, chain selection, reorg handling, timestamp rules, difficulty |
-| **Specification** | `docs/consensus/Economic-Consensus-v1.md`, `docs/Consensus-Surface.md` and its errata |
+| **Specification** | `docs/consensus/Economic-Consensus-v1.md`, `docs/Consensus-Surface-Shipping.md` (shipping), `docs/Consensus-Surface.md` (retired prototype) and its errata |
 | **Threat** | A block that should be rejected is accepted, or two honest nodes disagree about the best chain |
 | **A finding looks like** | A concrete block or block sequence that is accepted when it should not be, or that splits two nodes; with a test |
 | **Known going in** | Two consensus stacks exist. The **frozen economic path** (`src/econ_node_cli.rs`) is what ships; the legacy `types.rs`/`chain.rs` surface has different rules. Reviewing the wrong one wastes the weekend — read `docs/Public-Testnet-Scorecard.md` §1 first |

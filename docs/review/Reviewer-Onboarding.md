@@ -71,7 +71,8 @@ findings.
 |---|---|
 | Economic consensus (the stack that ships) | `docs/consensus/Economic-Consensus-v1.md` |
 | Genesis definition | `docs/consensus/Genesis-Definition-v1.md` |
-| Legacy consensus surface, rule by rule | `docs/Consensus-Surface.md` |
+| **Shipping consensus surface, rule by rule** | **`docs/Consensus-Surface-Shipping.md`** |
+| Legacy consensus surface, rule by rule (RETIRED PROTOTYPE) | `docs/Consensus-Surface.md` |
 | Which stack is which | `docs/Public-Testnet-Scorecard.md` §1 |
 | Governance register G-01…G-17 (what is frozen) | `docs/Protocol-Governance.md` |
 | PoW decision | `docs/G-01-PoW-Decision.md` |

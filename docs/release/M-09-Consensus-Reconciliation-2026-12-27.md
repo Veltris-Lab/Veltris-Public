@@ -134,10 +134,43 @@ test leaves a citation that still reads convincingly. Both halves were checked:
 * **49 of 49 executed and passed on *both* Windows and Linux** in run
   52024427030.
 
-So the Coverage column is not stale. **What this does not establish** is that
-each test asserts the rule its row claims — that needs each test read, and it
-has not been done. An audit of existence and execution is a real result and a
-smaller one than the column implies.
+So the Coverage column is not stale.
+
+**And each cited test has now been read.** Existence and a green result were
+never what the criterion asks about; what each test *asserts* is. All 49 were
+located and their assertions examined on 2026-12-27:
+
+* **45 of 49 demonstrate their row directly**, and nearly all of them by
+  asserting the specific error variant rather than merely that something
+  failed — `BlockError::HashMismatch` for a tampered hash, `MissingCoinbase`
+  for a missing one, `TxError::FromAddressMismatch` for a forged sender,
+  `ChainError::NonceMismatch` for a nonce gap. An assertion that names the
+  variant cannot be satisfied by an unrelated failure, which is the failure
+  mode that makes a green suite misleading.
+* **2 assert nothing of their own.** `v2_load_rejects_wrong_difficulty` and
+  `v2_load_rejects_over_cap_issuance` are four-line bodies that hand a forged
+  block to the shared helper `v2_forged_fallback`, and the helper carries the
+  assertion: a reopened chain rejects the forged record and keeps the real
+  tip. They are covered. A mechanical scan of the test body reports them as
+  having no assertions at all, which is why this pass had to follow the calls
+  instead of counting lines.
+* **2 citations do not demonstrate the rule they are attached to:**
+  * **"Genesis mints nothing"** cites
+    `block_reward_halving_boundaries_are_pinned`, which asserts
+    `block_reward_stardust(0) == 0` — a property of the emission *function* at
+    height 0, not of the genesis *block*. The rule is in fact demonstrated,
+    by `genesis_is_valid_at_the_networks_difficulty`, which asserts
+    `genesis.txs.is_empty()` with the message "genesis must carry no premine".
+    The rule holds; the citation is wrong.
+  * **"Coinbase recipient"** cites the `wrong_coinbase_amount_rejected`
+    family, which asserts `InvalidCoinbase` for a wrong **amount**. That test
+    would pass whether or not recipient validation existed, so it does not
+    demonstrate this row. The column already labels it *Indirect*, which was
+    honest; measured against the criterion the row is **not covered**.
+
+So: no citation is stale, two are mis-attached, and one rule of the retired
+surface has no test that demonstrates it. All three findings concern the
+retired document. None of them touches the shipping chain.
 
 ## 4. The correction made
 
@@ -169,9 +202,13 @@ the criterion's bar is *every rule in the surface documented, none implicit*,
 and three things stand between here and that:
 
 1. **The new document's own coverage column does not exist.** Its §8 says so.
-   Rules are named and sourced; per-rule regression citations are not given,
-   and asserting them without the audit §3 above describes would be the same
-   error one layer down.
+   Rules are named and sourced; per-rule regression citations are not. The
+   method for producing them honestly is now established and exercised — read
+   each test, follow its helpers, and check that the assertion names the rule
+   — and applying it to the shipping surface is the remaining work. Two
+   mis-attached citations in 49 is the rate to expect when a column is written
+   from intent rather than from reading, which is why the new document has no
+   column until the reading is done.
 2. **Reorganization handling, economic mempool policy and the economic P2P
    surface** are listed as not yet enumerated rule by rule.
 3. **No independent reader has checked either document against the code.** AI-

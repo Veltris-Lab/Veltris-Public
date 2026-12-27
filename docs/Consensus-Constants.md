@@ -4,7 +4,7 @@ Every constant that can change whether two nodes agree. Values are recorded **as
 they are today**; this is an inventory, not a proposal. Constants are **not**
 consolidated or refactored in this phase.
 
-Companion: [Consensus-Surface.md](Consensus-Surface.md) ·
+Companion: [Consensus-Surface-Shipping.md](Consensus-Surface-Shipping.md) (shipping; [Consensus-Surface.md](Consensus-Surface.md) is the retired prototype) ·
 [Consensus-Test-Matrix.md](Consensus-Test-Matrix.md)
 
 ---

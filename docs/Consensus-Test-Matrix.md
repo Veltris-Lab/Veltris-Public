@@ -1,7 +1,7 @@
 # Consensus Test Matrix
 
 Every consensus rule mapped to the tests that lock it. Companion to
-[Consensus-Surface.md](Consensus-Surface.md).
+[Consensus-Surface-Shipping.md](Consensus-Surface-Shipping.md) for the shipping chain, and [Consensus-Surface.md](Consensus-Surface.md) for the retired prototype.
 
 **Coverage classes** — a rule is only **Locked** when a test asserts *that rule
 specifically*. Proximity to a tested function is not coverage.
