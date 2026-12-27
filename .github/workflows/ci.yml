@@ -533,7 +533,17 @@ jobs:
       - name: verify checksums
         shell: pwsh
         run: |
-          $dir = Get-ChildItem -Recurse -Filter SHA256SUMS.txt | Select-Object -First 1 | Split-Path
+          # SCOPED TO dist-ci, AND EXACTLY ONE. A release build also leaves a
+          # target/release/SHA256SUMS.txt, so an unscoped recursive search has
+          # two candidates and picks by enumeration order. It happens to pick
+          # the bundle today, which is not the same as being told to.
+          $found = @(Get-ChildItem -Path dist-ci -Recurse -Filter SHA256SUMS.txt)
+          if ($found.Count -ne 1) {
+            Write-Error "expected one SHA256SUMS.txt under dist-ci, found $($found.Count)"
+            exit 1
+          }
+          $dir = $found[0].DirectoryName
+          Write-Host "bundle: $dir"
           Push-Location $dir
           $ok = $true
           Get-Content SHA256SUMS.txt | ForEach-Object {
@@ -543,6 +553,199 @@ jobs:
           }
           if (-not $ok) { exit 1 }
           Write-Host "All checksums verified."
+
+      # THE SCRIPT THE OWNER WILL ACTUALLY RUN, which had never been executed
+      # with a real minisign anywhere. scripts/sign-release.sh now runs in
+      # `package-linux`, but the owner signs on Windows, so sign-release.ps1 is
+      # the one path that matters for a real release and it was the one path
+      # with no execution evidence at all. Its own comments record a defect
+      # found by a single real run -- the closing rescan matched the signature
+      # it had just made and withdrew it -- which is exactly the class of fault
+      # that only running it can find.
+      #
+      # minisign is not on a Windows runner and is not in any pre-installed
+      # package manager here, so it is fetched from the publisher's own release
+      # and PINNED: version and SHA-256 both, the digest as GitHub publishes it
+      # for that asset. An unpinned download of a signing tool would make this
+      # control weaker than no control.
+      - name: minisign (pinned, publisher's release, hash-checked)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '2.0.1'
+          $want = 'c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9'
+          $zip = "$env:RUNNER_TEMP\minisign.zip"
+          Invoke-WebRequest -UseBasicParsing -OutFile $zip `
+            "https://github.com/jedisct1/minisign/releases/download/$ver/minisign-$ver-win64.zip"
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) {
+            Write-Error "minisign-$ver-win64.zip is $got, expected $want"; exit 1
+          }
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\minisign" -Force
+          $exe = Get-ChildItem -Recurse -Filter minisign.exe "$env:RUNNER_TEMP\minisign" |
+                 Select-Object -First 1
+          if (-not $exe) { Write-Error 'no minisign.exe in the archive'; exit 1 }
+          Add-Content $env:GITHUB_PATH $exe.DirectoryName
+          & $exe.FullName -v
+
+      # ONE STEP, for the same reason the Linux job is one step: the refusal
+      # controls below need the key that actually signed the manifest, and a
+      # per-step temporary directory took it away. On Linux that mistake would
+      # have had the tamper check verify against a DIFFERENT key, failing for
+      # the wrong reason while reporting a pass.
+      #
+      # The keys are DISPOSABLE, generated here, used here, and deleted here.
+      # This is development evidence that the script works. It is not production
+      # signing and carries no authorization: the release key is generated and
+      # held by the owner, and no secret of theirs is ever present in CI.
+      - name: sign with a disposable key, verify as a downloader, then try to break it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          # Scoped to dist-ci for the reason the checksum step above gives: a
+          # release build leaves a second SHA256SUMS.txt in target/release, and
+          # signing the wrong manifest is not a mistake to leave to luck.
+          $found = @(Get-ChildItem -Path dist-ci -Recurse -Filter SHA256SUMS.txt)
+          if ($found.Count -ne 1) {
+            Write-Error "expected one SHA256SUMS.txt under dist-ci, found $($found.Count)"
+            exit 1
+          }
+          $dir = $found[0].DirectoryName
+          Write-Host "signing the bundle at: $dir"
+          $keys = "$env:RUNNER_TEMP\keys"
+          New-Item -ItemType Directory -Force $keys | Out-Null
+          # -E: Ed25519. Without it minisign 2.x makes an SLH-DSA key whose
+          # signature the published verify command cannot even find, and whose
+          # .minisig2 no minisign 0.x can read. -W: no password, so nothing
+          # here waits on a console nobody is at.
+          & minisign -G -W -E -p "$keys\ci.pub" -s "$keys\ci.key"
+          if ($LASTEXITCODE -ne 0) { Write-Error 'keygen failed'; exit 1 }
+          & minisign -G -W -E -p "$keys\other.pub" -s "$keys\other.key"
+          if ($LASTEXITCODE -ne 0) { Write-Error 'keygen failed'; exit 1 }
+
+          ./scripts/sign-release.ps1 -Dir $dir -SecretKey "$keys\ci.key" `
+            -PublicKey "$keys\ci.pub" -TrustedComment 'ci disposable key, not a release'
+          if ($LASTEXITCODE -ne 0) { Write-Error 'signing failed'; exit 1 }
+
+          $sig = Join-Path $dir 'SHA256SUMS.txt.minisig'
+          # A LEGITIMATE SIGNATURE IS NOT PRIVATE-KEY MATERIAL. This is the
+          # assertion the withdrawn-signature defect needed: the script's final
+          # rescan reads every file beside the release, the signature is one of
+          # them, and it must survive being read.
+          if (-not (Test-Path $sig)) {
+            Write-Error 'signing produced no signature, or withdrew its own'; exit 1
+          }
+          if (Test-Path (Join-Path $dir 'SHA256SUMS.txt.UNSIGNED')) {
+            Write-Error 'a signed release still carries the UNSIGNED notice'; exit 1
+          }
+          Write-Host 'PASS: signed, and the signature was not mistaken for a secret key'
+
+          # Exactly the command docs/release/Verifying-Downloads.md gives, with
+          # the key inline and the signature found by name, run from inside the
+          # release directory the way a downloader would.
+          $pub = (Get-Content "$keys\ci.pub")[1]
+          Push-Location $dir
+          & minisign -V -P $pub -m SHA256SUMS.txt
+          $published = $LASTEXITCODE
+          Pop-Location
+          if ($published -ne 0) {
+            Write-Error 'the published verify command does not verify this release'; exit 1
+          }
+          Write-Host 'PASS: the published verify command works'
+
+          # 1. A TAMPERED MANIFEST, checked against the key that really signed
+          #    it, so a refusal cannot come from the wrong key being used.
+          $sums = Join-Path $dir 'SHA256SUMS.txt'
+          $keep = Get-Content -Raw $sums
+          Add-Content $sums 'tampered'
+          Push-Location $dir
+          & minisign -V -P $pub -m SHA256SUMS.txt
+          $tampered = $LASTEXITCODE
+          Pop-Location
+          if ($tampered -eq 0) {
+            Write-Error 'a modified manifest verified'; exit 1
+          }
+          Write-Host 'PASS: modified manifest refused'
+          Set-Content -NoNewline -LiteralPath $sums -Value $keep
+          Push-Location $dir
+          & minisign -V -P $pub -m SHA256SUMS.txt
+          $restored = $LASTEXITCODE
+          Pop-Location
+          if ($restored -ne 0) {
+            Write-Error 'restoring the manifest did not restore the signature; the check above proved nothing'
+            exit 1
+          }
+          Write-Host 'PASS: and the restored manifest verifies again'
+
+          # 2. THE WRONG SIGNER.
+          $otherpub = (Get-Content "$keys\other.pub")[1]
+          Push-Location $dir
+          & minisign -V -P $otherpub -m SHA256SUMS.txt
+          $wrong = $LASTEXITCODE
+          Pop-Location
+          if ($wrong -eq 0) { Write-Error 'a signature verified against the wrong key'; exit 1 }
+          Write-Host 'PASS: wrong signer refused'
+
+          # 3. A SECRET KEY HANDED IN AS THE PUBLIC KEY. The screen must catch
+          #    it before anything is signed.
+          ./scripts/sign-release.ps1 -Dir $dir -SecretKey "$keys\ci.key" `
+            -PublicKey "$keys\ci.key" -Force
+          if ($LASTEXITCODE -eq 0) {
+            Write-Error 'a secret key was accepted as the public key'; exit 1
+          }
+          Write-Host 'PASS: secret key refused as a public key'
+
+          # 4. KEY MATERIAL BESIDE THE RELEASE. The signature must be withdrawn
+          #    and the UNSIGNED notice must come back saying why.
+          Copy-Item "$keys\ci.key" (Join-Path $dir 'leaked.key')
+          ./scripts/sign-release.ps1 -Dir $dir -SecretKey "$keys\ci.key" `
+            -PublicKey "$keys\ci.pub" -Force
+          if ($LASTEXITCODE -eq 0) {
+            Write-Error 'signed a release with key material sitting in it'; exit 1
+          }
+          if (Test-Path $sig) {
+            Write-Error 'the signature was not withdrawn'; exit 1
+          }
+          $notice = Join-Path $dir 'SHA256SUMS.txt.UNSIGNED'
+          if (-not (Test-Path $notice)) {
+            Write-Error 'no UNSIGNED notice after a withdrawn signature'; exit 1
+          }
+          if ((Get-Content -Raw $notice) -notmatch 'private-key material') {
+            Write-Error 'the UNSIGNED notice does not say why'; exit 1
+          }
+          Remove-Item (Join-Path $dir 'leaked.key') -Force
+          Write-Host 'PASS: key material beside the release refused, signature withdrawn'
+
+          # EXIT 0 EXPLICITLY. `shell: pwsh` appends `exit $LASTEXITCODE`, and
+          # the control above ends with a DELIBERATE non-zero exit from
+          # sign-release.ps1. Without this the step fails precisely when every
+          # control has passed, and `Write-Host` does not reset the code.
+          exit 0
+
+      # Belt and braces. A disposable secret key is still a secret key, and an
+      # artifact or a log carrying one would make this rehearsal worse than
+      # useless. `always()` so this runs even when a control above failed.
+      - name: no key material may survive this job
+        if: always()
+        shell: pwsh
+        run: |
+          # Delete the disposable keys FIRST, then prove none are left. Deleting
+          # them here rather than at the end of the step above means a control
+          # that fails mid-way still takes its keys with it.
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\keys" -ErrorAction SilentlyContinue
+          $bad = @()
+          foreach ($root in @('.', $env:RUNNER_TEMP)) {
+            foreach ($pat in @('*.key', '*.minisig2')) {
+              $bad += Get-ChildItem -Path $root -Recurse -Force -File -Filter $pat `
+                        -ErrorAction SilentlyContinue
+            }
+          }
+          if ($bad.Count -gt 0) {
+            $bad | ForEach-Object { Write-Host "  $($_.FullName)" }
+            Write-Error 'key material survived the signing rehearsal'
+            exit 1
+          }
+          Write-Host 'no .key and no .minisig2 in the workspace or the runner temp'
 
   # The Linux halves of packaging and signing, WHICH HAD NEVER RUN ANYWHERE.
   #
