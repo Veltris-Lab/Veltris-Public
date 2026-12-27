@@ -392,14 +392,24 @@ catch {
 if ($leaks.Count -gt 0) {
     $leaks | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
     if (Test-Path -LiteralPath $sig) { Remove-Item -LiteralPath $sig -Force -ErrorAction SilentlyContinue }
-    [IO.File]::WriteAllText(
-        $unsigned,
-        "This release is NOT authenticated: private-key material was found beside it.`n",
-        $utf8)
+    # The two outcomes are not the same thing and must not read the same way.
+    # "Carries private-key material" sends a release manager hunting for a key;
+    # if the real fault is a file nobody could open, that hunt finds nothing and
+    # the actual fault stays hidden. Both still refuse.
+    $found = @($leaks | Where-Object { $_ -notmatch 'could not be (read|decoded)|screen itself failed' })
+    if ($found.Count -gt 0) {
+        $notice = 'private-key material was found beside it'
+        $why = 'the release directory carries private-key material'
+    }
+    else {
+        $notice = 'it could not be screened in full'
+        $why = 'the release directory could not be screened in full (see above)'
+    }
+    [IO.File]::WriteAllText($unsigned, "This release is NOT authenticated: $notice.`n", $utf8)
     if (Test-Path -LiteralPath $sig) {
         Write-Host "error: the signature could not be withdrawn; DELETE $sig BY HAND" -ForegroundColor Red
     }
-    Deny 'the release directory carries private-key material; the signature was withdrawn' 1
+    Deny "$why; the signature was withdrawn" 1
 }
 
 # Authenticated only now.

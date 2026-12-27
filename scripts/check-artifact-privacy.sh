@@ -265,6 +265,12 @@ is_text() { LC_ALL=C grep -qI -e '' -- "$1" 2>/dev/null; }
 status=0
 for artifact in "${artifacts[@]}"; do
     [ -f "$artifact" ] || { echo "no such file: $artifact" >&2; exit 2; }
+    # UNREADABLE IS NOT CLEAN. Every grep below ends in `|| true`, so a file
+    # that cannot be opened yields no matches and the artifact is reported
+    # clean -- a verdict nobody could reach, reading as a pass. The same fault
+    # was found in both key screens on 2026-12-27.
+    [ -r "$artifact" ] ||
+        { echo "cannot be read, so it was never screened: $artifact" >&2; exit 2; }
     # The path as the exceptions file spells it: relative to the repository root
     # when the artifact is inside it, with forward slashes.
     abs="$(cd "$(dirname "$artifact")" && pwd -P)/$(basename "$artifact")"

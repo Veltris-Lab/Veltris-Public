@@ -167,6 +167,13 @@ judge() { # file category pattern
 found=0
 for f in "${files[@]}"; do
     [ -f "$f" ] || { echo "error: not a file: $f" >&2; exit 2; }
+    # UNREADABLE IS NOT CLEAN. grep exits 2 and prints to stderr when it cannot
+    # open a file, and `if grep -q ...` reads any non-zero as "no match" -- so a
+    # file nobody could screen produced a pass, and a release carrying it would
+    # have been signed. A verdict nobody could reach must never read as one.
+    # The PowerShell screen had the same fault and it was fixed on 2026-12-27.
+    [ -r "$f" ] ||
+        { echo "error: cannot be read, so it was never screened: $f" >&2; exit 2; }
     if LC_ALL=C grep -q -I -E -e "$pem" -- "$f"; then
         read -r bad ok <<<"$(judge "$f" pem "$pem")"
         if [ "$bad" -gt 0 ]; then

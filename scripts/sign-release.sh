@@ -158,10 +158,21 @@ if [ "${#files[@]}" -eq 0 ]; then
     refuse "the release directory holds no files at all, so nothing was screened" 1
 fi
 echo "screening  ${#files[@]} file(s) in $dir"
-if ! "$root/scripts/check-private-keys.sh" "${files[@]}" >&2; then
+# The screen's exit code distinguishes the two outcomes, and so must this
+# message: 1 means it found private-key material, anything else means it could
+# not finish -- an unreadable file, for one. Reporting "carries private-key
+# material" for a file nobody could open would send a release manager hunting
+# for a key that is not there, and would hide the fault that is.
+screen_code=0
+"$root/scripts/check-private-keys.sh" "${files[@]}" >&2 || screen_code=$?
+if [ "$screen_code" -ne 0 ]; then
     rm -f -- "$sig"
-    printf '%s\n' "This release is NOT authenticated: private-key material was found beside it." >"$unsigned"
-    refuse "the release directory carries private-key material; the signature was withdrawn" 1
+    if [ "$screen_code" -eq 1 ]; then
+        printf '%s\n' "This release is NOT authenticated: private-key material was found beside it." >"$unsigned"
+        refuse "the release directory carries private-key material; the signature was withdrawn" 1
+    fi
+    printf '%s\n' "This release is NOT authenticated: it could not be screened in full." >"$unsigned"
+    refuse "the release directory could not be screened in full (see above); the signature was withdrawn" 1
 fi
 
 # Authenticated only now.

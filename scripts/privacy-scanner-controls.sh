@@ -63,8 +63,13 @@ FS='/'
 
 pass=0
 fail=0
+skipped=0
 ok()  { pass=$((pass + 1)); printf '  %-6s %-22s %s\n' PASS "$1" "$2"; }
 bad() { fail=$((fail + 1)); printf '  %-6s %-22s %s\n' FAIL "$1" "$2"; }
+# A control that could not run is NOT a control that passed. It is counted
+# separately and named in the tally, so a reader can never mistake a property
+# this host cannot reach for one it demonstrated.
+skip() { skipped=$((skipped + 1)); printf '  %-6s %-22s %s\n' SKIP "$1" "$2"; }
 
 sh_verdict() { # file [exceptions]
     local out
@@ -393,11 +398,41 @@ if [ -f "$rb" ]; then
     esac
 fi
 
+echo "an unreadable file is never a clean verdict"
+# Both screens end every grep in `|| true`, or read any non-zero as "no match",
+# so a file that cannot be opened yielded no findings and was reported clean --
+# a verdict nobody could reach, reading as a pass. Fixed 2026-12-27 in
+# check-artifact-privacy.sh and check-private-keys.sh; this is what holds it.
+unread="$dir/x-unreadable.txt"
+printf 'nothing to find here\n' >"$unread"
+chmod 000 "$unread" 2>/dev/null || true
+if [ -r "$unread" ]; then
+    # Windows, and root on Linux: the mode does not actually deny the read, so
+    # the property cannot be reached on this host. Not a pass.
+    skip "x10 unreadable" "this host still permits the read; the property is untestable here"
+else
+    for s in check-artifact-privacy check-private-keys; do
+        out="$(bash "scripts/$s.sh" "$unread" 2>&1)"
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            bad "x10 $s" "exited 0 for a file it could not read"
+        elif printf '%s' "$out" | grep -q 'never screened'; then
+            ok "x10 $s" "refused, and it says it was never screened"
+        else
+            bad "x10 $s" "refused for some other reason (exit $rc): $out"
+        fi
+    done
+fi
+chmod 644 "$unread" 2>/dev/null || true
+rm -f "$unread"
+
 echo
 if [ "$have_ps" = 1 ]; then
-    echo "controls: $pass passed, $fail failed"
+    echo "controls: $pass passed, $fail failed, $skipped skipped"
 else
-    echo "controls: $pass passed, $fail failed  (PowerShell not available: shell half only)"
+    echo "controls: $pass passed, $fail failed, $skipped skipped  (PowerShell not available: shell half only)"
 fi
+[ "$skipped" = 0 ] ||
+    echo "A SKIPPED CONTROL IS NOT A PASSED ONE: the property above was not demonstrated here."
 [ "$fail" = 0 ] || echo "A FAILED CONTROL MEANS THE SCREEN IS NOT DOING WHAT ITS OUTPUT CLAIMS."
 exit $(( fail > 0 ))

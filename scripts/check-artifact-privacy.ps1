@@ -196,7 +196,19 @@ $status = 0
 foreach ($a in $Artifact) {
     if (-not (Test-Path $a -PathType Leaf)) { [Console]::Error.WriteLine("no such file: $a"); exit 2 }
     $full = (Resolve-Path $a).Path
-    $bytes = [System.IO.File]::ReadAllBytes($full)
+    # UNREADABLE IS NOT CLEAN, and it is not an unexplained stack trace either.
+    # An unhandled ReadAllBytes throw already stops this script rather than
+    # reporting a pass, which is the right outcome; this says why, with the
+    # same words and the same exit code as the shell screen.
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($full)
+    }
+    catch {
+        $e = $_.Exception; if ($e.InnerException) { $e = $e.InnerException }
+        [Console]::Error.WriteLine(
+            "cannot be read, so it was never screened: $a ($($e.GetType().Name))")
+        exit 2
+    }
     $raw = $latin1.GetString($bytes)
     $wide = $raw.Replace([string][char]0, '')
 

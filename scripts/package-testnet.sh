@@ -364,16 +364,31 @@ chmod 0644 "$bundle/manifest.json"
 # Every file, the template and the manifest included. A leak fails the bundle.
 files=()
 while IFS= read -r -d '' f; do files+=("$f"); done < <(find "$bundle" -type f -print0 | sort -z)
-if ! "$root/scripts/check-artifact-privacy.sh" "${identity[@]}" "${files[@]}" >"$work/privacy" 2>&1; then
-    grep -v '^clean ' "$work/privacy" >&2
-    die "the bundle names this machine or its user; it is not safe to publish"
+# Exit 1 is "it found something"; anything else is "it could not finish" -- an
+# unreadable file, for one. Reporting a disclosure for a file nobody could open
+# would send the packager hunting for a leak that is not there, and would hide
+# the fault that is. Both still refuse to package.
+privacy_code=0
+"$root/scripts/check-artifact-privacy.sh" "${identity[@]}" "${files[@]}" >"$work/privacy" 2>&1 ||
+    privacy_code=$?
+if [ "$privacy_code" -ne 0 ]; then
+    grep -v '^clean ' "$work/privacy" >&2 || true
+    if [ "$privacy_code" -eq 1 ]; then
+        die "the bundle names this machine or its user; it is not safe to publish"
+    fi
+    die "the bundle could not be screened for identifying detail (see above); it is not safe to publish"
 fi
 echo "privacy    ${#files[@]} file(s) clean"
 # A file in deploy/ is taken from the working tree, so contents are checked
 # too, not only names: no private-key material ships, however it is named.
-if ! "$root/scripts/check-private-keys.sh" "${files[@]}" >"$work/keys" 2>&1; then
+keys_code=0
+"$root/scripts/check-private-keys.sh" "${files[@]}" >"$work/keys" 2>&1 || keys_code=$?
+if [ "$keys_code" -ne 0 ]; then
     cat "$work/keys" >&2
-    die "the bundle carries private-key material; it is not safe to publish"
+    if [ "$keys_code" -eq 1 ]; then
+        die "the bundle carries private-key material; it is not safe to publish"
+    fi
+    die "the bundle could not be screened for private-key material (see above); it is not safe to publish"
 fi
 echo "keys       ${#files[@]} file(s) carry no private key"
 
