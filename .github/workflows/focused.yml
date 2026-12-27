@@ -698,9 +698,18 @@ jobs:
               "set TEMP=$tmp",
               "set TMP=$tmp",
               "cd /d `"$ws`"",
-              'pwsh -NoProfile -ExecutionPolicy Bypass -File ' +
-                '"scripts\package-testnet.ps1" -OutDir "dist-focused"'
+              'pwsh -NoProfile -ExecutionPolicy Bypass -File "scripts\package-testnet.ps1" -OutDir "dist-focused"'
             ) | Set-Content -Path $wrap -Encoding ascii
+            # Run 52152663579: the command above was written as two string
+            # literals joined by a trailing +, and PowerShell made them two
+            # ARRAY ELEMENTS rather than one string, so the wrapper invoked
+            # pwsh with -File and no path. Assert the shape, because a
+            # wrapper that is silently wrong just prints a usage message.
+            $wl = @(Get-Content -LiteralPath $wrap)
+            if ($wl.Count -ne 5) { throw "the wrapper should be 5 lines, it is $($wl.Count)" }
+            if ($wl[4] -notmatch 'package-testnet\.ps1" -OutDir') {
+              throw "the wrapper's command line is not intact: $($wl[4])"
+            }
             $wa = Get-Acl -Path $wrap
             $wa.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
               $sid, 'ReadAndExecute', 'Allow')))
