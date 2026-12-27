@@ -1,12 +1,47 @@
-# Consensus Surface
+# Consensus Surface — the RETIRED PROTOTYPE
+
+> ## This is not the chain the node runs
+>
+> This document describes the **retired prototype** path: `types.rs`,
+> `chain.rs`, `network.rs`, `miner.rs`, `mempool.rs`. Those modules are still
+> compiled and still tested, which is why this document is kept.
+>
+> The shipping economic chain is validated by `econ_chain.rs` →
+> `block_validation::validate_header` and `econ_block::validate_economic_block`,
+> and its rules are in
+> **[Consensus-Surface-Shipping.md](Consensus-Surface-Shipping.md)** — the
+> authoritative surface.
+>
+> The two paths enforce **different rules**, not different wording for the same
+> rules. Taking the tables below as a description of the shipping chain gets
+> the proof-of-work test, the difficulty rule, the timestamp rules, the
+> transaction model, the coinbase maturity and the block-size limit all wrong.
+> In particular, on the shipping chain:
+>
+> * proof of work is a **numeric nBits target**, not a count of leading `'0'`
+>   characters (§1 below);
+> * difficulty is **ASERT**, every block, not a ±1 step on a window (§2);
+> * timestamps **are** bounded — median-time-past below, future-drift deferral
+>   above — where §2 below records no rule at all;
+> * the chain is **UTXO-based**: it has inputs and outpoints, and duplicate-input
+>   rejection is central, where §6 below records "there are no inputs … N/A";
+> * coinbase outputs mature after **100 blocks**, where §4 below records no
+>   maturity rule;
+> * the body has a **1,000,000-byte consensus limit**, where §7 below records
+>   none;
+> * finding **L-2 is closed** by a chain id hashed into the sighash, where §6
+>   below records it as an open gap.
+>
+> The full itemisation is in
+> [release/M-09-Consensus-Reconciliation-2026-12-27.md](release/M-09-Consensus-Reconciliation-2026-12-27.md).
 
 Every rule that can affect whether two honest nodes accept the same block,
-transaction, chain tip, work total, balance, reward, fee, or supply figure.
+transaction, chain tip, work total, balance, reward, fee, or supply figure, **on
+the prototype path**.
 
-This document records **what the implementation does today**. It is a description
-of the protocol contract, not a proposal. Changing any row marked
-**Hard fork: Yes** turns previously invalid blocks valid (or vice versa) and must
-go through [GOVERNANCE.md](../GOVERNANCE.md).
+This document is a description of that path's protocol contract, not a proposal.
+Changing any row marked **Hard fork: Yes** turns previously invalid blocks valid
+(or vice versa) and must go through [GOVERNANCE.md](../GOVERNANCE.md).
 
 Companion documents: [Consensus-Test-Matrix.md](Consensus-Test-Matrix.md),
 [Consensus-Constants.md](Consensus-Constants.md),
