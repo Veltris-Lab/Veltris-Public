@@ -686,12 +686,17 @@ jobs:
           # signing -- control 3 -- never writes a signature or a notice, and
           # leaves the previous run's signature where it was.
           function Assert-Withdrawn {
-            param([string]$What)
+            # $Notice is the reason the notice must give. It is a parameter
+            # because the two outcomes are not the same: "private-key material
+            # was found" and "it could not be screened in full" are different
+            # faults, and a notice that reported the first for the second would
+            # send a release manager hunting for a key that is not there.
+            param([string]$What, [string]$Notice = 'private-key material')
             if (Test-Path $script:sig) { Write-Error "$What : the signature was not withdrawn"; exit 1 }
             $n = Join-Path $dir 'SHA256SUMS.txt.UNSIGNED'
             if (-not (Test-Path $n)) { Write-Error "$What : no UNSIGNED notice"; exit 1 }
-            if ((Get-Content -Raw $n) -notmatch 'private-key material') {
-              Write-Error "$What : the UNSIGNED notice does not say why"; exit 1
+            if ((Get-Content -Raw $n) -notmatch $Notice) {
+              Write-Error "$What : the UNSIGNED notice does not say why (expected: $Notice)"; exit 1
             }
           }
           # Back to a signed, screened release, so the next negative control
@@ -839,7 +844,7 @@ jobs:
           try {
             Assert-Refused (Invoke-Signing "$keys\ci.pub") `
               'never screened' 'a file that could not be read'
-            Assert-Withdrawn 'a file that could not be read'
+            Assert-Withdrawn 'a file that could not be read' 'could not be screened in full'
           }
           finally { $fh.Close() }
           Remove-Item -LiteralPath $locked -Force
@@ -1057,22 +1062,101 @@ jobs:
           fi
           echo "PASS: wrong signer refused"
 
-          # 3. A SECRET KEY HANDED IN AS THE PUBLIC ONE.
-          if ./scripts/sign-release.sh --dir "$dir" --force \
-               --secret-key "$keys/other.key" --public-key "$keys/other.key"; then
-            echo "a secret key was accepted as a public key" >&2; exit 1
-          fi
-          echo "PASS: secret-as-public refused"
+          # EVERY REFUSAL BELOW MUST PROVE ITS CAUSE. "Exit non-zero" is all
+          # control 3 used to assert, and on the Windows side that let
+          # minisign's own `base64 conversion failed` stand in for a key screen
+          # that had been inert since the repair meant to fix it. A control that
+          # passes for the wrong reason is worse than no control, because it is
+          # counted.
+          refused() { # label, expected reason, command...
+            local label="$1" want="$2" out code=0
+            shift 2
+            out="$("$@" 2>&1)" || code=$?
+            if [ "$code" -eq 0 ]; then
+              echo "$label: accepted what it must refuse" >&2
+              printf '%s\n' "$out" >&2; exit 1
+            fi
+            if ! printf '%s\n' "$out" | grep -q -i -e "$want"; then
+              echo "$label: refused, but not for the stated reason ($want)" >&2
+              printf '%s\n' "$out" >&2; exit 1
+            fi
+            echo "PASS: $label -- refused, and it says why"
+          }
+          # A FAILED SCREEN MUST NOT LEAVE A TRUSTED-LOOKING RELEASE.
+          withdrawn() {
+            test ! -e "$dir/SHA256SUMS.txt.minisig" ||
+              { echo "$1: the signature survived a failed screen" >&2; exit 1; }
+            test -s "$dir/SHA256SUMS.txt.UNSIGNED" ||
+              { echo "$1: no UNSIGNED notice after the withdrawal" >&2; exit 1; }
+            echo "PASS: $1 -- signature withdrawn, UNSIGNED notice says why"
+          }
+          resign() {
+            ./scripts/sign-release.sh --dir "$dir" --force \
+              --secret-key "$keys/ci.key" --public-key "$keys/ci.pub" >/dev/null
+          }
 
-          # 4. A KEY INSIDE THE RELEASE DIRECTORY, which would publish it.
-          cp "$keys/other.key" "$dir/stray.key"
-          if ./scripts/sign-release.sh --dir "$dir" --force \
-               --secret-key "$keys/other.key" --public-key "$other_pub"; then
-            rm -f "$dir/stray.key"
-            echo "signed a release with key material sitting in it" >&2; exit 1
+          # 3. A SECRET KEY HANDED IN AS THE PUBLIC ONE. Refused before signing,
+          #    so the existing signature is expected to survive this one.
+          refused "secret-as-public" "carries private-key material" \
+            ./scripts/sign-release.sh --dir "$dir" --force \
+              --secret-key "$keys/other.key" --public-key "$keys/other.key"
+
+          # The bundle, for the nested cases: it is distributed whole, so a key
+          # one directory down is published just as surely as one at the top.
+          bundle="$(dirname "$(find "$dir" -mindepth 2 -name SHA256SUMS.txt | sort | head -1)")"
+          test -d "$bundle" || { echo "no bundle directory under $dir" >&2; exit 1; }
+
+          # 4-7. KEY MATERIAL THE SCREEN MUST FIND, however it is placed or named.
+          #      Each one is planted, refused with its reason, confirmed to have
+          #      withdrawn the signature, removed, and the release re-signed, so
+          #      the next control starts from a signed release again.
+          i=0
+          for spec in \
+              "top-level:$dir/stray.key" \
+              "renamed-to-.txt:$dir/NOTES.txt" \
+              "nested-in-the-bundle:$bundle/deploy/stray.key" \
+              "hidden-dotfile:$bundle/.stray"; do
+            label="${spec%%:*}"
+            path="${spec#*:}"
+            mkdir -p "$(dirname "$path")"
+            cp "$keys/other.key" "$path"
+            refused "$label" "private-key material" \
+              ./scripts/sign-release.sh --dir "$dir" --force \
+                --secret-key "$keys/ci.key" --public-key "$keys/ci.pub"
+            withdrawn "$label"
+            rm -f "$path"
+            resign
+            i=$((i + 1))
+          done
+          echo "PASS: $i placements of real key material all refused"
+
+          # 8. AN UNREADABLE FILE IS NOT A CLEAN ONE. A screen that could not
+          #    open a file must never report a pass for it.
+          : >"$dir/sealed.bin"
+          chmod 000 "$dir/sealed.bin"
+          if [ -r "$dir/sealed.bin" ]; then
+            # Only root sees this; the job does not run as root, so reaching
+            # here means the property was not tested, which is not a pass.
+            echo "SKIP: unreadable -- this runner can read a 000 file" >&2
+            rm -f "$dir/sealed.bin"
+          else
+            refused "unreadable" "never screened" \
+              ./scripts/sign-release.sh --dir "$dir" --force \
+                --secret-key "$keys/ci.key" --public-key "$keys/ci.pub"
+            withdrawn "unreadable"
+            chmod 644 "$dir/sealed.bin"
+            rm -f "$dir/sealed.bin"
+            resign
           fi
-          rm -f "$dir/stray.key"
-          echo "PASS: key material beside the release refused"
+
+          # 9. AND A LEGITIMATE RELEASE STILL SIGNS AND STILL VERIFIES BY THE
+          #    PUBLISHED COMMAND, so none of the above left the script broken.
+          test -e "$dir/SHA256SUMS.txt.minisig" ||
+            { echo "the release is not signed after the controls" >&2; exit 1; }
+          test ! -e "$dir/SHA256SUMS.txt.UNSIGNED" ||
+            { echo "a signed release still carries the UNSIGNED notice" >&2; exit 1; }
+          ( cd "$dir" && minisign -V -P "$pub" -m SHA256SUMS.txt )
+          echo "PASS: a legitimate release still signs and verifies as published"
       - name: no key material may survive this job
         if: always()
         run: |

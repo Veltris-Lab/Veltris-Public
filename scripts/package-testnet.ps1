@@ -37,7 +37,10 @@ param(
     [string]$OutDir,
     [switch]$Force,
     [string]$SignKey,
-    [string]$SignPubKey
+    [string]$SignPubKey,
+    # Passed through to the privacy screen, as --identity-file is on the shell
+    # side: extra names and paths this bundle must not contain.
+    [string]$IdentityFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -401,11 +404,54 @@ if (-not $bundleNetwork) {
 }
 
 # ---- checksums ------------------------------------------------------------
-$sums = foreach ($f in (Get-ChildItem -Path $OutDir -Recurse -File | Sort-Object FullName)) {
+# -Force: without it Get-ChildItem omits hidden files, so a hidden file would
+# ship inside the bundle with no checksum line and no screening. Copy-Item
+# preserves the Hidden attribute, so this is reachable by accident.
+$bundleFiles = @(Get-ChildItem -Path $OutDir -Recurse -File -Force | Sort-Object FullName)
+$sums = foreach ($f in $bundleFiles) {
     $rel = $f.FullName.Substring($OutDir.Length + 1).Replace('\', '/')
     "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLower(), $rel
 }
 Write-Utf8 (Join-Path $OutDir 'SHA256SUMS.txt') (($sums -join "`n") + "`n")
+
+# ---- privacy --------------------------------------------------------------
+# EVERY FILE, the template and the manifest included, as package-testnet.sh has
+# always done. build-release.ps1 screens what it BUILDS, but this script copies
+# operator documents out of the working tree afterwards and those were never
+# screened on Windows at all -- and a document copied in exactly that way is what
+# failed the Linux packaging job on 2026-12-27. A bundle screened on one platform
+# and not the other is not a screened bundle.
+$screenArgs = @{ Artifact = @($bundleFiles | ForEach-Object { $_.FullName }); RelativeTo = $root }
+if ($IdentityFile) { $screenArgs['IdentityFile'] = $IdentityFile }
+Write-Host ("privacy    screening {0} file(s)" -f $bundleFiles.Count)
+& (Join-Path $PSScriptRoot 'check-artifact-privacy.ps1') @screenArgs
+switch ($LASTEXITCODE) {
+    0 { Write-Host ("privacy    {0} file(s) clean" -f $bundleFiles.Count) }
+    1 { throw 'the bundle names this machine or its user; it is not safe to publish' }
+    default {
+        throw 'the bundle could not be screened for identifying detail (see above); it is not safe to publish'
+    }
+}
+# Private-key material: the shared screen is a shell script. Where no shell is
+# present this says so rather than implying the bundle was screened --
+# sign-release.ps1 screens the whole release directory recursively when the
+# release is signed, so a SIGNED Windows release is covered either way, and an
+# unsigned one is not claimed to be.
+$sh = Get-Command bash -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($sh) {
+    $keyScript = (Join-Path $PSScriptRoot 'check-private-keys.sh').Replace('\', '/')
+    & $sh.Source $keyScript @($bundleFiles | ForEach-Object { $_.FullName.Replace('\', '/') })
+    switch ($LASTEXITCODE) {
+        0 { Write-Host ("keys       {0} file(s) carry no private key" -f $bundleFiles.Count) }
+        1 { throw 'the bundle carries private-key material; it is not safe to publish' }
+        default {
+            throw 'the bundle could not be screened for private-key material (see above); it is not safe to publish'
+        }
+    }
+}
+else {
+    Write-Host 'keys       NOT SCREENED here (no shell); the signing step screens the release directory'
+}
 
 # A CHECKSUM FILE IS NOT A SIGNATURE, AND THE BUNDLE HAS TO SAY SO ITSELF.
 # scripts/package-testnet.sh has always written SHA256SUMS.txt.UNSIGNED beside
