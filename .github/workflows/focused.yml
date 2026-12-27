@@ -1,0 +1,549 @@
+# focused.yml — narrowly scoped hosted checks, run by hand only.
+#
+# WHY THIS EXISTS. The authoritative acceptance in ci.yml builds and tests
+# everything on two platforms and takes hours. Four questions from run
+# 52046570964 need a hosted answer and nothing else:
+#
+#   1. Does the corrected key screen in scripts/sign-release.ps1 refuse what it
+#      must, under the real minisign and the real PowerShell 7 that CI uses?
+#      That run signed a release with a secret key sitting beside it.
+#   2. Do the privacy-screen controls pass now that they no longer assert
+#      something about the account they happen to run under?
+#   3. Does the Linux bundle's own documentation still trip the username
+#      screen on an account called "runner"?
+#   4. Is the genesis proof-of-work budget exceeded because the work is slow,
+#      or because the test shares a runner with the rest of the suite? The
+#      failing assertion was 125.09s against a 120s ceiling, a 4% overshoot in
+#      a run whose Windows test binary took 15.5% longer than the one before.
+#
+# NOTHING HERE REPLACES ACCEPTANCE. It is diagnosis, and it never runs on push.
+# No threshold is relaxed anywhere in it: job 4 MEASURES the ceiling, it does
+# not move it.
+name: focused
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  VELTRIS_DISABLE_CUDA: 1
+
+jobs:
+  # 2 + 3 together: neither needs anything built.
+  privacy-controls:
+    name: privacy screens (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: the controls
+        shell: bash
+        run: ./scripts/privacy-scanner-controls.sh
+      - name: no fixture may survive
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          if [ -e .privacy-controls.tmp ]; then
+            echo "::error::.privacy-controls.tmp survived the run"
+            exit 1
+          fi
+          echo "no fixture directory left behind"
+
+  privacy-shipped-docs:
+    name: the shipped documents, screened as this account
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: every document the Linux bundle carries
+        shell: bash
+        run: |
+          set -eu
+          # THE EXACT FAILURE OF run 52046570964, without building anything:
+          # the bundle copies docs/release/*.md, and the username needle was the
+          # bare word "runner". Scanned here as the real runner account, which
+          # is the environment a release is actually screened in.
+          echo "account: $(id -un)   (needles are derived from it)"
+          ./scripts/check-artifact-privacy.sh docs/release/*.md README.md
+      - name: and the same documents under a synthetic account that is a word
+        shell: bash
+        run: |
+          set -eu
+          # Independent of who runs it: if a bare-word account name is ever
+          # reintroduced, this fails on any machine, not only on a runner.
+          USER=runner LOGNAME=runner USERNAME=runner \
+            ./scripts/check-artifact-privacy.sh docs/release/*.md README.md
+
+  # 1: the signing screen, on a SYNTHETIC bundle so no release build is needed.
+  # ci.yml still rehearses signing on the real artifacts; this answers only
+  # whether the screen refuses what it must, with the real minisign.
+  signing-screen:
+    name: release signing screen (real minisign, pwsh 7)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: minisign (pinned, publisher's release, hash-checked)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '2.0.1'
+          $want = 'c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9'
+          $zip = "$env:RUNNER_TEMP\minisign.zip"
+          Invoke-WebRequest -UseBasicParsing -OutFile $zip `
+            "https://github.com/jedisct1/minisign/releases/download/$ver/minisign-$ver-win64.zip"
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) {
+            Write-Error "minisign-$ver-win64.zip is $got, expected $want"; exit 1
+          }
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\minisign" -Force
+          $all = @(Get-ChildItem -Recurse -Filter minisign.exe "$env:RUNNER_TEMP\minisign")
+          $exe = $all | Where-Object { $_.FullName -match '[\\/]x86_64[\\/]' } | Select-Object -First 1
+          if (-not $exe) { Write-Error 'no x86_64 minisign.exe in the archive'; exit 1 }
+          Add-Content $env:GITHUB_PATH $exe.DirectoryName
+          & $exe.FullName -v
+
+      - name: the screen refuses key material, and a good release still signs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $keys = "$env:RUNNER_TEMP\keys"
+          New-Item -ItemType Directory -Force $keys | Out-Null
+          # -E Ed25519 (the published verify command cannot find an SLH-DSA
+          # signature); -W no password, so nothing waits on a console.
+          & minisign -G -W -E -p "$keys\ci.pub" -s "$keys\ci.key"
+          if ($LASTEXITCODE -ne 0) { Write-Error 'keygen failed'; exit 1 }
+
+          # A synthetic bundle: one binary-ish file that is not valid UTF-8,
+          # one text file, and a manifest that matches them.
+          $dir = "$env:RUNNER_TEMP\bundle"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          [IO.File]::WriteAllBytes("$dir\veltris-node.exe",
+            [byte[]](0x4D,0x5A,0x90,0x00,0xFF,0xFE,0xC0,0x80,0x01,0x02))
+          [IO.File]::WriteAllText("$dir\README.txt", "synthetic bundle`n")
+          $man = foreach ($n in @('veltris-node.exe','README.txt')) {
+            "$((Get-FileHash "$dir\$n" -Algorithm SHA256).Hash.ToLower())  $n"
+          }
+          [IO.File]::WriteAllText("$dir\SHA256SUMS.txt", (($man -join "`n") + "`n"))
+          $sig = Join-Path $dir 'SHA256SUMS.txt.minisig'
+
+          function Invoke-Signing {
+            param([string]$PublicKeyPath = "$keys\ci.pub")
+            $o = ./scripts/sign-release.ps1 -Dir $dir -SecretKey "$keys\ci.key" `
+                   -PublicKey $PublicKeyPath -TrustedComment 'focused, not a release' -Force *>&1 |
+                 Out-String -Width 500
+            $c = $LASTEXITCODE
+            Write-Host $o
+            return [pscustomobject]@{ Code = $c; Out = $o }
+          }
+          $failed = 0
+          function Expect-Refusal {
+            param($Result, [string]$Reason, [string]$What, [switch]$AfterSigning)
+            if ($Result.Code -eq 0) { Write-Host "FAIL  $What was ACCEPTED" ; $script:failed++ ; return }
+            if ($Result.Out -notmatch [regex]::Escape($Reason)) {
+              Write-Host "FAIL  $What refused, but not for '$Reason'"; $script:failed++; return
+            }
+            if ($AfterSigning) {
+              if (Test-Path $sig) { Write-Host "FAIL  $What left the signature in place"; $script:failed++; return }
+              $n = Join-Path $dir 'SHA256SUMS.txt.UNSIGNED'
+              if (-not (Test-Path $n) -or ((Get-Content -Raw $n) -notmatch 'private-key material')) {
+                Write-Host "FAIL  $What left no UNSIGNED notice saying why"; $script:failed++; return
+              }
+            }
+            Write-Host "PASS  $What refused: $Reason"
+          }
+          function Reset-Signed {
+            Remove-Item (Join-Path $dir 'SHA256SUMS.txt.UNSIGNED') -Force -ErrorAction SilentlyContinue
+            $r = Invoke-Signing
+            if ($r.Code -ne 0) { Write-Host 'FAIL  could not return to a signed state'; $script:failed++ }
+          }
+
+          # POSITIVE: a clean bundle signs, the screen reports that it ran, and
+          # the signature is not mistaken for key material.
+          $r = Invoke-Signing
+          if ($r.Code -ne 0) { Write-Host 'FAIL  a clean bundle did not sign'; $failed++ }
+          elseif ($r.Out -notmatch 'screening\s+\d+ file') {
+            Write-Host 'FAIL  signed without the screen reporting that it ran'; $failed++
+          } else { Write-Host 'PASS  a clean bundle signs and the screen reports every file' }
+
+          # The published verification command, run as a downloader runs it.
+          $pub = (Get-Content "$keys\ci.pub")[1]
+          Push-Location $dir
+          & minisign -V -P $pub -m SHA256SUMS.txt
+          $pv = $LASTEXITCODE
+          Pop-Location
+          if ($pv -ne 0) { Write-Host 'FAIL  the published verify command does not verify this release'; $failed++ }
+          else { Write-Host 'PASS  the published verify command works' }
+
+          # NEGATIVE, each asserted by its own reason.
+          Expect-Refusal (Invoke-Signing "$keys\ci.key") 'private-key material' 'a secret key as the public key'
+
+          Reset-Signed
+          Copy-Item "$keys\ci.key" "$dir\leaked.key"
+          Expect-Refusal (Invoke-Signing) 'a minisign secret key' 'a secret key beside the release' -AfterSigning
+          Remove-Item "$dir\leaked.key" -Force
+
+          Reset-Signed
+          Copy-Item "$keys\ci.key" "$dir\release-notes.txt"
+          Expect-Refusal (Invoke-Signing) 'a minisign secret key' 'a secret key renamed to .txt' -AfterSigning
+          Remove-Item "$dir\release-notes.txt" -Force
+
+          Reset-Signed
+          New-Item -ItemType Directory -Force "$dir\lib" | Out-Null
+          Copy-Item "$keys\ci.key" "$dir\lib\signing.key"
+          Expect-Refusal (Invoke-Signing) 'a minisign secret key' 'a secret key one directory down' -AfterSigning
+          Remove-Item "$dir\lib" -Recurse -Force
+
+          Reset-Signed
+          Copy-Item "$keys\ci.key" "$dir\cache.key"
+          (Get-Item -LiteralPath "$dir\cache.key" -Force).Attributes = 'Hidden'
+          Expect-Refusal (Invoke-Signing) 'a minisign secret key' 'a hidden secret key' -AfterSigning
+          Remove-Item -LiteralPath "$dir\cache.key" -Force
+
+          Reset-Signed
+          Set-Content -LiteralPath "$dir\locked.dat" -Value 'x'
+          $fh = [IO.File]::Open("$dir\locked.dat", 'Open', 'Read', 'None')
+          try {
+            Expect-Refusal (Invoke-Signing) 'never screened' 'a file that could not be read' -AfterSigning
+          } finally { $fh.Close() }
+          Remove-Item -LiteralPath "$dir\locked.dat" -Force
+
+          # And a legitimate release still signs after all of that.
+          Reset-Signed
+          Push-Location $dir
+          & minisign -V -P $pub -m SHA256SUMS.txt
+          $pv2 = $LASTEXITCODE
+          Pop-Location
+          if ($pv2 -ne 0) { Write-Host 'FAIL  a legitimate release no longer verifies'; $failed++ }
+          else { Write-Host 'PASS  a legitimate release still signs and verifies as published' }
+
+          Remove-Item -Recurse -Force $keys -ErrorAction SilentlyContinue
+          $left = @(Get-ChildItem -Path . , $env:RUNNER_TEMP -Recurse -Force -File `
+                      -Include '*.key' -ErrorAction SilentlyContinue)
+          if ($left.Count -gt 0) {
+            $left | ForEach-Object { Write-Host "  $($_.FullName)" }
+            Write-Error 'key material survived the rehearsal'; exit 1
+          }
+          Write-Host ''
+          if ($failed -gt 0) { Write-Error "$failed control(s) failed"; exit 1 }
+          Write-Host 'every signing control behaved as required'
+          exit 0
+
+  # 4: is the genesis budget exceeded by the work, or by sharing the runner?
+  genesis-timing:
+    name: genesis proof-of-work cost, measured alone
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: what this runner is
+        shell: pwsh
+        run: |
+          $cs = Get-CimInstance Win32_ComputerSystem
+          $p = Get-CimInstance Win32_Processor | Select-Object -First 1
+          Write-Host "logical processors : $($cs.NumberOfLogicalProcessors)"
+          Write-Host "memory             : $([math]::Round($cs.TotalPhysicalMemory/1GB,1)) GB"
+          Write-Host "cpu                : $($p.Name)"
+          Write-Host "max clock          : $($p.MaxClockSpeed) MHz"
+      - name: build the test binaries
+        shell: pwsh
+        run: cargo test --locked --no-run --test mainnet_ceremony_authorization
+      - name: the genesis test ALONE, three times
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          # THE CEILING IS NOT TOUCHED. The test asserts 120s internally; what
+          # this measures is how long it takes with nothing else on the host.
+          # Run 52046570964 measured 125.09s with the rest of the suite beside
+          # it. Three runs, because one number cannot show variance.
+          $times = @()
+          foreach ($i in 1..3) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            cargo test --locked --test mainnet_ceremony_authorization `
+              the_published_public_testnet_genesis_still_verifies_as_the_first_nonce `
+              -- --exact --nocapture --test-threads=1
+            $code = $LASTEXITCODE
+            $sw.Stop()
+            $times += $sw.Elapsed.TotalSeconds
+            Write-Host ("run {0}: {1:N1}s, exit {2}" -f $i, $sw.Elapsed.TotalSeconds, $code)
+          }
+          $avg = ($times | Measure-Object -Average).Average
+          Write-Host ''
+          Write-Host ("alone: min {0:N1}s  max {1:N1}s  mean {2:N1}s" -f `
+            ($times | Measure-Object -Minimum).Minimum, ($times | Measure-Object -Maximum).Maximum, $avg)
+          Write-Host 'in the full suite, run 52046570964: 125.1s against a 120s ceiling'
+          Write-Host ''
+          if ($avg -lt 60) {
+            Write-Host 'READING: the work itself is well inside the ceiling; the overshoot came from sharing the runner.'
+          } elseif ($avg -lt 110) {
+            Write-Host 'READING: the work is inside the ceiling but without much headroom; sharing the runner is enough to exceed it.'
+          } else {
+            Write-Host 'READING: the work is at or over the ceiling even alone. This is NOT contention, and must not be fixed by moving the ceiling.'
+          }
+
+  node-deadlines:
+    name: the two node tests, measured alone
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: build
+        shell: pwsh
+        run: cargo test --locked --no-run --lib
+      - name: each test alone, nothing else running
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          # Both failed on a DEADLINE, not on a property: cf151 reported its
+          # sync and relay stages finishing in 1514 ms against a 20000 ms
+          # allowance in the same run, and sq841 said in its own output that it
+          # was a blocked prerequisite. Neither deadline is changed here.
+          foreach ($t in @(
+              'econ_node::tests::combined_floods_on_both_ports_do_not_deadlock_mining_sync_or_relay',
+              'econ_node::tests::sq841_restoring_the_cycle_23_derivation_restores_the_cost')) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            cargo test --locked --lib $t -- --exact --nocapture --test-threads=1
+            $code = $LASTEXITCODE
+            $sw.Stop()
+            Write-Host ''
+            Write-Host ("=== {0}" -f $t)
+            Write-Host ("    alone: {0:N1}s, exit {1}" -f $sw.Elapsed.TotalSeconds, $code)
+            Write-Host ''
+          }
+  linux-signing:
+    name: release signing screen (real minisign, shell path)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: minisign, and shellcheck everything a participant runs
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck minisign
+          minisign -v
+          shellcheck --severity=warning \
+            scripts/package-testnet.sh scripts/sign-release.sh \
+            scripts/check-private-keys.sh scripts/check-artifact-privacy.sh \
+            scripts/privacy-scanner-controls.sh
+      - name: the shell signing screen, against a synthetic release
+        run: |
+          set -eu
+          # A SYNTHETIC release directory, not a built one. This job exists to
+          # find out whether the SCREEN is right, and a 20-minute Rust build
+          # would only delay that answer. The full packaging path -- build,
+          # package, archive, manifest, sign -- runs in the authoritative
+          # acceptance (ci.yml, package-linux).
+          work="$(mktemp -d)"
+          dir="$work/release"
+          mkdir -p "$dir/bundle/deploy"
+          printf 'not a real binary\n' >"$dir/bundle/veltris-node"
+          printf 'read me first\n'     >"$dir/bundle/START-HERE.md"
+          printf 'deploy helper\n'     >"$dir/bundle/deploy/run.sh"
+          ( cd "$dir" && find . -type f ! -name 'SHA256SUMS.txt*' -print0 | sort -z |
+              xargs -0 sha256sum | sed 's#  \./#  #' >SHA256SUMS.txt )
+          printf 'This release is NOT authenticated.\n' >"$dir/SHA256SUMS.txt.UNSIGNED"
+          keys="$work/keys"
+          mkdir -p "$keys"
+          trap 'chmod -R u+rwX "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
+          # -E: Ed25519. Without it minisign 2.x makes an SLH-DSA key whose
+          # signature the published verify command cannot find at all.
+          # -W: no password, so none is typed, prompted for or stored.
+          minisign -G -W -E -p "$keys/ci.pub"    -s "$keys/ci.key"
+          minisign -G -W -E -p "$keys/other.pub" -s "$keys/other.key"
+          pub="$(tail -1 "$keys/ci.pub")"
+
+          sign() {
+            ./scripts/sign-release.sh --dir "$dir" --force \
+              --secret-key "$keys/ci.key" --public-key "$keys/ci.pub" "$@"
+          }
+          # A REFUSAL MUST PROVE ITS CAUSE. Asserting only a non-zero exit is
+          # what let an inert screen pass for weeks on the Windows side.
+          refused() { # label, expected reason
+            local label="$1" want="$2" out code=0
+            out="$(sign 2>&1)" || code=$?
+            if [ "$code" -eq 0 ]; then
+              echo "$label: accepted what it must refuse" >&2
+              printf '%s\n' "$out" >&2; exit 1
+            fi
+            if ! printf '%s\n' "$out" | grep -q -i -e "$want"; then
+              echo "$label: refused, but not for the stated reason ($want)" >&2
+              printf '%s\n' "$out" >&2; exit 1
+            fi
+            test ! -e "$dir/SHA256SUMS.txt.minisig" ||
+              { echo "$label: the signature survived a failed screen" >&2; exit 1; }
+            test -s "$dir/SHA256SUMS.txt.UNSIGNED" ||
+              { echo "$label: no UNSIGNED notice after the withdrawal" >&2; exit 1; }
+            echo "PASS: $label -- refused with its reason, signature withdrawn"
+          }
+
+          # 1. THE CLEAN RELEASE SIGNS, and verifies by the published command.
+          out="$(sign)"
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep -q 'screening  *[0-9][0-9]* file' ||
+            { echo "the screen reported no file count" >&2; exit 1; }
+          test -e "$dir/SHA256SUMS.txt.minisig" ||
+            { echo "no signature was produced" >&2; exit 1; }
+          test ! -e "$dir/SHA256SUMS.txt.UNSIGNED" ||
+            { echo "a signed release still carries the UNSIGNED notice" >&2; exit 1; }
+          ( cd "$dir" && minisign -V -P "$pub" -m SHA256SUMS.txt )
+          echo "PASS: clean release signs and verifies as published"
+
+          # 2-5. REAL KEY MATERIAL, however placed or named. Renaming a key to an
+          #      arbitrary extension must not defeat a content screen, and the
+          #      bundle is distributed whole, so one directory down still ships.
+          for spec in \
+              "top-level:$dir/stray.key" \
+              "renamed-to-.txt:$dir/NOTES.txt" \
+              "nested-in-the-bundle:$dir/bundle/deploy/stray.key" \
+              "hidden-dotfile:$dir/bundle/.stray"; do
+            label="${spec%%:*}"
+            path="${spec#*:}"
+            cp "$keys/other.key" "$path"
+            refused "$label" "private-key material"
+            rm -f "$path"
+            sign >/dev/null
+          done
+
+          # 6. AN UNREADABLE FILE IS NOT A CLEAN ONE.
+          : >"$dir/sealed.bin"
+          chmod 000 "$dir/sealed.bin"
+          if [ -r "$dir/sealed.bin" ]; then
+            echo "SKIP: unreadable -- this runner can read a 000 file, so the" >&2
+            echo "      property was NOT demonstrated here. Not a pass." >&2
+            rm -f "$dir/sealed.bin"
+          else
+            refused "unreadable" "never screened"
+            chmod 644 "$dir/sealed.bin"
+            rm -f "$dir/sealed.bin"
+            sign >/dev/null
+          fi
+
+          # 7. A SECRET KEY HANDED IN AS THE PUBLIC ONE, refused before signing.
+          code=0
+          out="$(./scripts/sign-release.sh --dir "$dir" --force \
+                   --secret-key "$keys/other.key" --public-key "$keys/other.key" 2>&1)" || code=$?
+          [ "$code" -ne 0 ] ||
+            { echo "a secret key was accepted as a public key" >&2; exit 1; }
+          printf '%s\n' "$out" | grep -q -i 'carries private-key material' ||
+            { echo "refused, but not by the key screen:" >&2; printf '%s\n' "$out" >&2; exit 1; }
+          echo "PASS: secret-as-public refused by the screen, not by minisign"
+
+          # 8. AND THE RELEASE IS STILL SIGNED AND STILL VERIFIES.
+          test -e "$dir/SHA256SUMS.txt.minisig" ||
+            { echo "the release is not signed after the controls" >&2; exit 1; }
+          ( cd "$dir" && minisign -V -P "$pub" -m SHA256SUMS.txt )
+          echo "PASS: the shell signing path survived every control"
+      - name: no key material may survive this job
+        if: always()
+        run: |
+          set -eu
+          found="$(find . \( -name '*.key' -o -name '*.minisig2' \) -print | head -20)"
+          if [ -n "$found" ]; then
+            echo "key material left in the workspace:" >&2; echo "$found" >&2; exit 1
+          fi
+          echo "no key files in the workspace"
+  windows-packaging:
+    name: the real Windows bundle, screened and signed
+    runs-on: windows-latest
+    env:
+      VELTRIS_DISABLE_CUDA: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: pin minisign 2.0.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '2.0.1'
+          $want = 'c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9'
+          $zip = "$env:RUNNER_TEMP\minisign.zip"
+          Invoke-WebRequest -UseBasicParsing -OutFile $zip `
+            "https://github.com/jedisct1/minisign/releases/download/$ver/minisign-$ver-win64.zip"
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { Write-Error "minisign zip is $got, expected $want"; exit 1 }
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\minisign" -Force
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\minisign" -Recurse -Filter minisign.exe |
+                 Where-Object { $_.DirectoryName -match 'x86_64' } | Select-Object -First 1
+          if (-not $exe) { Write-Error 'no x86_64 minisign.exe in the archive'; exit 1 }
+          Add-Content $env:GITHUB_PATH $exe.DirectoryName
+          & $exe.FullName -v
+      - name: build the release the Windows packager requires
+        shell: pwsh
+        run: ./scripts/build-release.ps1
+      - name: assemble the bundle -- THE PRIVACY SCREEN HAS NEVER RUN HERE
+        shell: pwsh
+        run: |
+          # Stop, not Continue: package-testnet.ps1 reports failure by `throw`,
+          # which sets no exit code, so under Continue a refused bundle would
+          # scroll past and the step would pass. Under Stop the throw aborts the
+          # step and pwsh exits non-zero.
+          $ErrorActionPreference = 'Stop'
+          # build-release.ps1 screens what it builds; the bundle adds operator
+          # documents copied from the working tree, and until now nothing
+          # screened those on Windows. A document copied exactly that way is
+          # what failed the Linux packaging job on 2026-12-27, so this screen
+          # is new and has to be run before an acceptance depends on it.
+          # -Width 4096 because Out-String wraps at the console width otherwise,
+          # and a phrase split across lines fails a match that should pass.
+          $out = (./scripts/package-testnet.ps1 -OutDir 'dist-focused' *>&1 |
+                  Out-String -Width 4096)
+          Write-Host $out
+          foreach ($want in 'privacy +screening \d+ file', 'privacy +\d+ file\(s\) clean') {
+            if ($out -notmatch $want) {
+              throw "the bundle privacy screen did not report running (wanted: $want)"
+            }
+          }
+          Write-Host 'PASS: the bundle was screened, and it says how many files'
+      - name: sign it with a disposable key and verify as a downloader
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $found = @(Get-ChildItem -Path dist-focused -Recurse -Filter SHA256SUMS.txt)
+          if ($found.Count -lt 1) { Write-Error 'no manifest under dist-focused'; exit 1 }
+          # The RELEASE manifest is the shallowest one: on Windows there is no
+          # archive, so the bundle directory is the distributable and its own
+          # manifest is the release manifest.
+          $dir = ($found | Sort-Object { $_.FullName.Split('\').Count } | Select-Object -First 1).DirectoryName
+          Write-Host "release directory: $dir"
+          $keys = "$env:RUNNER_TEMP\keys"
+          New-Item -ItemType Directory -Force $keys | Out-Null
+          # -E: Ed25519, or minisign 2.x makes an SLH-DSA key the published
+          # verify command cannot find. -W: no password is typed or stored.
+          minisign -G -W -E -p "$keys\ci.pub" -s "$keys\ci.key"
+          if ($LASTEXITCODE -ne 0) { Write-Error 'key generation failed'; exit 1 }
+          ./scripts/sign-release.ps1 -Dir $dir -SecretKey "$keys\ci.key" `
+            -PublicKey "$keys\ci.pub" -TrustedComment 'veltris focused preflight'
+          if ($LASTEXITCODE -ne 0) { Write-Error 'signing the real bundle failed'; exit 1 }
+          $sig = Join-Path $dir 'SHA256SUMS.txt.minisig'
+          if (-not (Test-Path $sig)) { Write-Error 'no signature was produced'; exit 1 }
+          if (Test-Path (Join-Path $dir 'SHA256SUMS.txt.UNSIGNED')) {
+            Write-Error 'a signed release still carries the UNSIGNED notice'; exit 1
+          }
+          # EXACTLY the published command, from inside the release directory.
+          $pub = (Get-Content "$keys\ci.pub")[-1]
+          Push-Location $dir
+          minisign -V -P $pub -m SHA256SUMS.txt
+          $vc = $LASTEXITCODE
+          Pop-Location
+          if ($vc -ne 0) { Write-Error 'the published verification command failed'; exit 1 }
+          Write-Host 'PASS: the real Windows bundle screens, signs and verifies as published'
+      - name: no key material may survive this job
+        if: always()
+        shell: pwsh
+        run: |
+          $bad = @(Get-ChildItem -Path . -Recurse -Force -Include '*.key','*.minisig2' `
+                   -ErrorAction SilentlyContinue)
+          if ($bad.Count -gt 0) {
+            $bad | ForEach-Object { Write-Host $_.FullName }
+            Write-Error 'key material left in the workspace'; exit 1
+          }
+          Write-Host 'no key files in the workspace'
