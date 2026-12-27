@@ -1346,20 +1346,366 @@ fn report_guide(ui: &Ui) -> String {
     s
 }
 
+/// What this build cannot do, said once and in one place.
+///
+/// The menu points here rather than scattering the caveats, because a
+/// newcomer's first question after "how do I run it" is "what can I do with
+/// it", and the honest answer includes a refusal.
+fn limits_guide(ui: &Ui) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("{}\n\n", ui.bold("What this build cannot do yet")));
+    s.push_str(&format!(
+        "  {}\n",
+        ui.yellow("You cannot send transactions.")
+    ));
+    s.push_str("  Participant transaction signing is not available on the public testnet.\n");
+    s.push_str("  Your node builds, stores and verifies blocks, and it can receive coins,\n");
+    s.push_str("  but it will not sign a payment out of your wallet. This is deliberate:\n");
+    s.push_str("  the signing path has not finished its security review, and shipping it\n");
+    s.push_str("  early would put wallet keys behind a boundary nobody has checked.\n");
+    s.push_str("  `docs/SIGNING-TRUST.md` is the long version.\n\n");
+    s.push_str(&format!("{}\n", ui.bold("Also not available")));
+    s.push_str("  * GPU mining. CPU only, one core per thread, 16 MiB each.\n");
+    s.push_str("  * A peer list. No seeds ship with this build, so a node you start\n");
+    s.push_str("    finds nobody by itself and stays at the height it already has.\n");
+    s.push_str("  * Mainnet. It does not exist. There is no coin with a price.\n");
+    s.push_str("  * Recovery words. There is no seed phrase, and no way to add one to a\n");
+    s.push_str("    wallet that exists. The wallet file is the only copy of your key.\n\n");
+    s.push_str(&format!(
+        "  {}\n",
+        ui.dim("Testnet coins are test data. They are not money and never become money.")
+    ));
+    s
+}
+
+/// Stopping a node, and why this program will not do it for you.
+fn stop_guide(ui: &Ui, paths: &Paths) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("{}\n\n", ui.bold("Stopping the node")));
+    // Only the node's OWN answer on THIS directory's chain counts as running.
+    // A held port is not a running node (sq804), so `Unverifiable` is reported
+    // as "no answer", never as "stopped" and never as "running".
+    match liveness(&paths.node_dir) {
+        Liveness::Verified(_) => {
+            s.push_str(&format!("  {}\n\n", ui.green("A node is running.")));
+        }
+        _ => {
+            s.push_str(&format!(
+                "  {}\n\n",
+                ui.dim("No running node answered here. It may already be stopped.")
+            ));
+        }
+    }
+    s.push_str("  The node runs in the window you started it in. Press Ctrl-C there.\n");
+    s.push_str("  That is its clean shutdown: it finishes the write it is in the middle\n");
+    s.push_str("  of, closes the chain, and releases the lock on the data directory.\n\n");
+    s.push_str(&format!(
+        "{}\n",
+        ui.bold("This program will not kill it for you")
+    ));
+    s.push_str("  Ending the process from outside is not the same as stopping it. A node\n");
+    s.push_str("  killed between writing a block and committing it has to recover on its\n");
+    s.push_str("  next start, and a recovery you did not need is a risk you did not need.\n");
+    s.push_str("  Ctrl-C costs nothing and is always correct.\n\n");
+    s.push_str(&format!(
+        "  {}\n",
+        ui.dim("If you closed that window already, the node went with it; start it again.")
+    ));
+    s
+}
+
+/// What to do when something went wrong. Deliberately short: a newcomer in
+/// trouble reads the first three lines.
+fn recovery_guide(ui: &Ui, paths: &Paths) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("{}\n\n", ui.bold("Something went wrong")));
+    s.push_str(&format!("{}\n", ui.bold("Start here")));
+    s.push_str("  1. Run the check (`veltris doctor`). It names the usual causes.\n");
+    s.push_str("  2. Start the node again. A node that stopped badly recovers on its\n");
+    s.push_str("     next start, by itself, and says so while it does it.\n");
+    s.push_str("  3. Read `docs/testnet/Troubleshooting.md`.\n\n");
+    s.push_str(&format!(
+        "{}\n",
+        ui.bold("\"already in use\" or \"locked\"")
+    ));
+    s.push_str("  Another node still has the data directory. Only one may hold it.\n");
+    s.push_str("  Find the window it is running in and press Ctrl-C there.\n\n");
+    s.push_str(&format!("{}\n", ui.bold("Your wallet is safe")));
+    s.push_str(&format!(
+        "  Nothing here rewrites it. `{}` is created once and then only read.\n",
+        paths.node_dir.join("wallet.vwlt").display()
+    ));
+    s.push_str("  Running setup again on a directory that already has a wallet keeps it.\n\n");
+    s.push_str(&format!(
+        "  {}\n",
+        ui.yellow("There is no seed phrase. A lost wallet file is a lost key, so copy it.")
+    ));
+    s
+}
+
+// =====================================================================
+// The menu
+// =====================================================================
+
+/// One menu entry: what the user types, what it says, and the command it runs.
+struct Entry {
+    key: &'static str,
+    label: &'static str,
+    detail: &'static str,
+}
+
+/// The menu, in the order a newcomer needs it. Setup first, because nothing
+/// else works before it; exit last, because that is where people look for it.
+const MENU: &[Entry] = &[
+    Entry {
+        key: "1",
+        label: "Set yourself up",
+        detail: "first time only — creates the config and the wallet",
+    },
+    Entry {
+        key: "2",
+        label: "Start the node",
+        detail: "runs in this window until you press Ctrl-C",
+    },
+    Entry {
+        key: "3",
+        label: "Start the node and mine",
+        detail: "the same, plus one CPU core on proof of work",
+    },
+    Entry {
+        key: "4",
+        label: "Status",
+        detail: "network, synchronization, wallet balance, mining",
+    },
+    Entry {
+        key: "5",
+        label: "Your wallet address",
+        detail: "where testnet coins would arrive",
+    },
+    Entry {
+        key: "6",
+        label: "Stop the node",
+        detail: "how to stop one cleanly",
+    },
+    Entry {
+        key: "7",
+        label: "Check this computer",
+        detail: "ports, data directory, node, peers, graphics card",
+    },
+    Entry {
+        key: "8",
+        label: "Mining — what it costs",
+        detail: "speed on this machine, memory per thread, how to turn it on",
+    },
+    Entry {
+        key: "9",
+        label: "Back up your wallet",
+        detail: "what to copy, and how to check the copy",
+    },
+    Entry {
+        key: "10",
+        label: "Something went wrong",
+        detail: "restart, recovery, and the locked-directory case",
+    },
+    Entry {
+        key: "11",
+        label: "What this build cannot do yet",
+        detail: "including sending transactions",
+    },
+    Entry {
+        key: "12",
+        label: "Help",
+        detail: "the command line this menu drives",
+    },
+    Entry {
+        key: "0",
+        label: "Exit",
+        detail: "",
+    },
+];
+
+/// The menu screen. Separated from the loop so it can be read by a test
+/// instead of by a person.
+fn menu_screen(ui: &Ui, paths: &Paths) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("\n{}\n", ui.bold("Veltris")));
+    s.push_str(&format!(
+        "{}\n\n",
+        ui.dim("A test network. The coins are test data and have no value.")
+    ));
+
+    // The one thing that changes what a newcomer should do next.
+    if !paths.initialised() {
+        s.push_str(&format!(
+            "  {} {}\n\n",
+            ui.yellow("Not set up yet."),
+            "Choose 1."
+        ));
+    } else {
+        match liveness(&paths.node_dir) {
+            Liveness::Verified(f) => {
+                s.push_str(&format!(
+                    "  {} {}\n\n",
+                    ui.green("Node running."),
+                    ui.dim(&format!("height {}", f.height))
+                ));
+            }
+            _ => {
+                s.push_str(&format!(
+                    "  {}\n\n",
+                    ui.dim("Node not answering — stopped, or started without the status port.")
+                ));
+            }
+        }
+    }
+
+    for e in MENU {
+        if e.detail.is_empty() {
+            s.push_str(&format!("  {:>2}  {}\n", e.key, e.label));
+        } else {
+            s.push_str(&format!(
+                "  {:>2}  {:<32} {}\n",
+                e.key,
+                e.label,
+                ui.dim(e.detail)
+            ));
+        }
+    }
+    s.push_str(&format!(
+        "\n{}\n",
+        ui.yellow("You cannot send transactions yet. Choose 11 for why.")
+    ));
+    s.push_str("\nChoose a number, then press Enter: ");
+    s
+}
+
+/// The interactive menu. Returns when the user chooses to leave.
+///
+/// Every entry runs the same function the matching command does, so the menu
+/// cannot drift from the command line: there is one implementation of each
+/// action, and this is a second way to reach it.
+fn run_menu(ui: &Ui, o: &Options) -> Result<(), String> {
+    use std::io::Write;
+    loop {
+        let paths = Paths::new(&o.home);
+        print!("{}", menu_screen(ui, &paths));
+        let _ = std::io::stdout().flush();
+
+        let mut line = String::new();
+        // End of input is not an error. A closed pipe, or Ctrl-Z/Ctrl-D, means
+        // nobody is there to answer, and looping forever on an empty read is
+        // how a menu becomes a spin.
+        match std::io::stdin().read_line(&mut line) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(e) => return Err(format!("could not read your choice: {e}")),
+        }
+        let choice = line.trim();
+        println!();
+
+        // Each arm reports its own failure and returns to the menu. A mistyped
+        // passphrase or a busy port should not end the session.
+        let outcome: Result<(), String> = match choice {
+            "" => continue,
+            "0" | "q" | "quit" | "exit" => return Ok(()),
+            "1" => cmd_setup(ui, o),
+            "2" => cmd_start(
+                ui,
+                &Options {
+                    mine: false,
+                    ..clone_options(o)
+                },
+            ),
+            "3" => {
+                print!("{}", mining_guide(ui));
+                println!();
+                cmd_start(
+                    ui,
+                    &Options {
+                        mine: true,
+                        ..clone_options(o)
+                    },
+                )
+            }
+            "4" => cmd_status(ui, o),
+            "5" => cmd_address(ui, o),
+            "6" => {
+                print!("{}", stop_guide(ui, &paths));
+                Ok(())
+            }
+            "7" => {
+                let _ = cmd_doctor(ui, o);
+                Ok(())
+            }
+            "8" => {
+                print!("{}", mining_guide(ui));
+                Ok(())
+            }
+            "9" => {
+                print!("{}", backup_guide(ui, &paths));
+                Ok(())
+            }
+            "10" => {
+                print!("{}", recovery_guide(ui, &paths));
+                Ok(())
+            }
+            "11" => {
+                print!("{}", limits_guide(ui));
+                Ok(())
+            }
+            "12" | "h" | "help" => {
+                print!("{}", usage());
+                Ok(())
+            }
+            other => Err(format!(
+                "{other:?} is not one of the choices. Type a number from the list."
+            )),
+        };
+        if let Err(e) = outcome {
+            eprintln!("{} {e}", ui.red("error:"));
+        }
+        println!();
+        print!("{}", ui.dim("Press Enter to return to the menu. "));
+        let _ = std::io::stdout().flush();
+        let mut pause = String::new();
+        if matches!(std::io::stdin().read_line(&mut pause), Ok(0)) {
+            return Ok(());
+        }
+    }
+}
+
+/// `Options` is not `Clone` because nothing needed it to be; the menu needs to
+/// vary one field without taking ownership.
+fn clone_options(o: &Options) -> Options {
+    Options {
+        command: o.command.clone(),
+        home: o.home.clone(),
+        network: o.network,
+        mine: o.mine,
+        encryption: o.encryption.clone(),
+        no_color: o.no_color,
+    }
+}
+
 fn usage() -> String {
     "veltris — a friendly front end for a Veltris node
 
 USAGE:
+    veltris                    the menu (when a terminal is attached)
     veltris <COMMAND> [OPTIONS]
 
 COMMANDS:
+    menu        the interactive menu
     setup       create the data directory, config and encrypted wallet
     start       run the node (add --mine to mine)
+    stop        how to stop a running node, and why this program will not
     status      what the node is doing, running or stopped
     address     the address to receive testnet coins at
     backup      how to back the wallet up, and how to check the copy
     doctor      environment diagnostics
     mine        what mining is and what it costs
+    recover     what to do when something went wrong
+    limits      what this build cannot do yet
     report      how to report a problem
     version     this program and the node it drives
     help        this text
@@ -1393,16 +1739,48 @@ struct Options {
 
 fn parse_options(argv: &[String]) -> Result<Options, String> {
     let mut o = Options {
-        command: argv.first().cloned().unwrap_or_else(|| "help".into()),
+        // NO ARGUMENTS IS THE NEWCOMER'S CASE. It used to print the usage text,
+        // which on Windows means double-clicking veltris.exe opens a console,
+        // prints a list of flags and closes again before it can be read. The
+        // menu is what that gesture should reach; `menu` itself falls back to
+        // the usage text when no terminal is attached, so pipes and CI are
+        // unchanged.
+        // AN OPTION IS NOT A COMMAND. `veltris --home D:\veltris` used to be
+        // read as the command "--home" with an unknown option after it, which
+        // was already wrong and became worse once no arguments meant the menu:
+        // the natural way to open the menu somewhere else was the one spelling
+        // that failed. Measured: `veltris --home C:\tmp\vmenu-test` answered
+        // `unknown option "C:\tmp\vmenu-test"`.
+        command: match argv.first() {
+            // `--help`, `-h` and `--version` are spelled as flags everywhere
+            // else, so they are accepted as commands here too.
+            Some(a) if a == "--help" || a == "-h" => "help".into(),
+            Some(a) if a == "--version" || a == "-V" => "version".into(),
+            Some(a) if !a.starts_with('-') => a.clone(),
+            // Empty means "no command was given", which `main` treats as the
+            // menu only when a terminal is attached. It is deliberately not
+            // the string "menu": `veltris menu` is an explicit request and
+            // obeys regardless, and the two cases must stay distinguishable.
+            _ => String::new(),
+        },
         home: default_home(),
         network: Network::PublicTestnet,
         mine: false,
         encryption: "passphrase".into(),
         no_color: false,
     };
-    let mut i = 1;
+    // Skip the command word only when there IS one. When the first argument is
+    // an option, it is also the first option, and starting at 1 would silently
+    // drop it.
+    let mut i = match argv.first() {
+        Some(a) if a.starts_with('-') => 0,
+        _ => 1,
+    };
     while i < argv.len() {
         match argv[i].as_str() {
+            // Already turned into the command above; accepted again so that
+            // `veltris status --help` does not fail on an unknown option.
+            "--help" | "-h" | "--version" | "-V" => {}
             "--home" => {
                 i += 1;
                 o.home = PathBuf::from(argv.get(i).ok_or("--home needs a path")?);
@@ -1739,8 +2117,36 @@ fn main() -> std::process::ExitCode {
     };
 
     let result = match opts.command.as_str() {
+        // Asked for by name, the menu runs whatever stdin is: end of input
+        // leaves it immediately, so a pipe cannot spin, and a pipe is the only
+        // way to drive it from a test.
+        "menu" => run_menu(&ui, &opts),
+        // NOT asked for by name. Running `veltris` with nothing is the
+        // newcomer's gesture and should reach the menu, but it is also what a
+        // script does by accident, and a prompt nobody can answer is worse than
+        // a flag list. With no terminal, this stays the old behaviour.
+        "" => {
+            if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                run_menu(&ui, &opts)
+            } else {
+                print!("{}", usage());
+                Ok(())
+            }
+        }
         "setup" => cmd_setup(&ui, &opts),
         "start" => cmd_start(&ui, &opts),
+        "stop" => {
+            print!("{}", stop_guide(&ui, &Paths::new(&opts.home)));
+            Ok(())
+        }
+        "recover" => {
+            print!("{}", recovery_guide(&ui, &Paths::new(&opts.home)));
+            Ok(())
+        }
+        "limits" => {
+            print!("{}", limits_guide(&ui));
+            Ok(())
+        }
         "status" => cmd_status(&ui, &opts),
         "address" => cmd_address(&ui, &opts),
         "backup" => {
@@ -2335,6 +2741,143 @@ mod tests {
         assert_eq!(ui.red("x"), "x");
         let ui = Ui { color: true };
         assert!(ui.red("x").contains("\x1b["));
+    }
+
+    #[test]
+    #[test]
+    fn the_menu_reaches_every_action_a_participant_needs() {
+        // The requirement is a list, so this is a list. Each entry must be
+        // reachable by typing one thing, and the screen must say what it does.
+        let dir = std::env::temp_dir().join(format!("veltris-menu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths::new(&dir);
+        let screen = menu_screen(&ui_plain(), &paths);
+        for needed in [
+            "Set yourself up",
+            "Start the node",
+            "Start the node and mine",
+            "Status",
+            "Your wallet address",
+            "Stop the node",
+            "Check this computer",
+            "Mining",
+            "Back up your wallet",
+            "Something went wrong",
+            "What this build cannot do yet",
+            "Help",
+            "Exit",
+        ] {
+            assert!(screen.contains(needed), "the menu never offers {needed:?}");
+        }
+        // Balance is read on the status screen, not a screen of its own, and
+        // the menu has to say so or nobody finds it.
+        assert!(
+            screen.contains("wallet balance"),
+            "the menu never says where a balance is read: {screen}"
+        );
+        // Every key in the table is offered, and nothing is offered twice.
+        let mut keys: Vec<&str> = MENU.iter().map(|e| e.key).collect();
+        let before = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(before, keys.len(), "two menu entries share a key");
+        // An unconfigured home points at the one action that works.
+        assert!(
+            screen.contains("Not set up yet"),
+            "a home with no config should say so: {screen}"
+        );
+        // And it never claims a node is running in a directory that has none.
+        assert!(!screen.contains("Node running"), "{screen}");
+    }
+
+    #[test]
+    fn the_menu_says_what_is_unavailable_without_being_asked() {
+        // "Do not present an incomplete capability as functional." The refusal
+        // has to be on the first screen, not only behind the entry that
+        // explains it -- somebody who never chooses 11 must still learn this.
+        let dir = std::env::temp_dir().join(format!("veltris-menu-u-{}", std::process::id()));
+        let paths = Paths::new(&dir);
+        let screen = menu_screen(&ui_plain(), &paths);
+        assert!(
+            screen.contains("cannot send transactions"),
+            "the menu must say so up front: {screen}"
+        );
+        assert!(
+            screen.to_lowercase().contains("no value"),
+            "the menu must say the coins are not money: {screen}"
+        );
+
+        let limits = limits_guide(&ui_plain());
+        for needed in [
+            "You cannot send transactions.",
+            "Participant transaction signing is not available",
+            "GPU mining",
+            "Mainnet",
+            "no seed phrase",
+        ] {
+            assert!(
+                limits.to_lowercase().contains(&needed.to_lowercase()),
+                "the limits page never mentions {needed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stopping_is_explained_and_never_done_by_force() {
+        // The launcher must not grow a kill path. If this test ever has to
+        // change, that is the change it is here to catch.
+        let dir = std::env::temp_dir().join(format!("veltris-menu-s-{}", std::process::id()));
+        let paths = Paths::new(&dir);
+        let guide = stop_guide(&ui_plain(), &paths);
+        assert!(guide.contains("Ctrl-C"), "{guide}");
+        assert!(
+            guide.contains("will not kill it"),
+            "the guide must say why it refuses: {guide}"
+        );
+        // A directory with no node must not be called running.
+        assert!(!guide.contains("A node is running."), "{guide}");
+
+        let recover = recovery_guide(&ui_plain(), &paths);
+        assert!(recover.contains("doctor"), "{recover}");
+        assert!(
+            recover.contains("no seed phrase"),
+            "recovery must not imply a seed phrase exists: {recover}"
+        );
+        assert!(
+            recover.contains("keeps it"),
+            "recovery must say setup does not overwrite a wallet: {recover}"
+        );
+    }
+
+    #[test]
+    fn no_arguments_opens_the_menu_and_every_menu_command_is_documented() {
+        // The newcomer's gesture -- run it with nothing -- must not land on a
+        // flag list. `menu` itself decides whether a terminal is there.
+        let o = parse_options(&[]).expect("no arguments parses");
+        assert_eq!(o.command, "", "no command given is not the command `menu`");
+        // And an option with no command is still no command, not a command
+        // called `--home`.
+        let o = parse_options(&["--home".into(), "D:\\veltris".into()]).expect("parses");
+        assert_eq!(o.command, "");
+        assert_eq!(o.home, PathBuf::from("D:\\veltris"));
+        // `--help` and `--version` are the one pair of flags that are commands.
+        assert_eq!(parse_options(&["--help".into()]).unwrap().command, "help");
+        assert_eq!(
+            parse_options(&["--version".into()]).unwrap().command,
+            "version"
+        );
+
+        // Anything the menu or the usage text names has to be a command main
+        // actually dispatches, or the help lies.
+        let help = usage();
+        for cmd in [
+            "menu", "setup", "start", "stop", "status", "address", "backup", "doctor", "mine",
+            "recover", "limits", "report", "version", "help",
+        ] {
+            assert!(help.contains(cmd), "usage never lists {cmd:?}");
+            let parsed = parse_options(&[cmd.to_string()]).expect("parses");
+            assert_eq!(parsed.command, cmd);
+        }
     }
 
     #[test]

@@ -36,13 +36,33 @@ The program you want is **`veltris`** (`veltris.exe` on Windows). The other thre
 executables are for node operators and are driven by it — you do not run them
 yourself.
 
-It is a terminal program, not a window. Open a terminal in this folder and run:
+`veltris` runs in a terminal and shows you a menu. If you have never opened a
+terminal, here is the whole of it.
+
+**Windows.** Open this folder in File Explorer. Click the address bar at the top
+(the strip showing the folder name), type `powershell`, and press Enter. A black
+or blue window opens, already in this folder. Then type this and press Enter:
 
 ```powershell
-.\veltris.exe help
+.\veltris.exe
 ```
 
+**Linux or macOS.** Right-click inside the folder and choose "Open in Terminal"
+(the wording varies), then type `./veltris` and press Enter.
+
+A numbered menu appears. Type the number you want and press Enter — start with
+**1**. Choose **0** to leave.
+
+> Double-clicking `veltris.exe` also opens the menu, but if anything goes wrong
+> the window closes before you can read why, so the first time is worth doing
+> the way above.
+
+Everything in the menu is also a command, if you prefer typing them —
+`.\veltris.exe help` lists them. The menu and the commands do the same things.
+
 ## 3. Set yourself up
+
+Choose **1** in the menu, or run:
 
 ```powershell
 .\veltris.exe setup
@@ -62,6 +82,8 @@ there it says so and keeps it.
 
 ## 4. Check your environment
 
+Choose **7** in the menu, or run:
+
 ```powershell
 .\veltris.exe doctor
 ```
@@ -73,14 +95,19 @@ network has to give you an address before your node can synchronize.
 
 ## 5. Run the node
 
+Choose **2** in the menu (or **3** to mine at the same time), or run:
+
 ```powershell
 .\veltris.exe start
 ```
 
 Add `--mine` to mine on one CPU core. **Ctrl-C stops the node** — that runs its
-own clean shutdown, and starting again picks up where it left off.
+own clean shutdown, and starting again picks up where it left off. That is the
+only way to stop it: nothing here will kill the process for you, because a node
+ended from outside has to recover on its next start.
 
-In another terminal:
+The node keeps that window. To look at it while it runs, open a second terminal
+the same way as in step 2, and choose **4** in its menu, or run:
 
 ```powershell
 .\veltris.exe status
@@ -92,6 +119,8 @@ itself, so a different program sitting on the same port is never reported as a
 healthy Veltris node.
 
 ## 6. Back up the wallet
+
+Choose **9** in the menu, or run:
 
 ```powershell
 .\veltris.exe backup
@@ -116,9 +145,17 @@ to take part.
 
 ## When something goes wrong
 
+Choose **10** in the menu, which says the same as this:
+
 1. `.\veltris.exe doctor` — it names most causes.
-2. `docs/testnet/Troubleshooting.md`.
-3. `.\veltris.exe report` — how to report a problem usefully.
+2. Start the node again. One that stopped badly repairs itself on its next start.
+3. "Already in use" or "locked" means another node still holds the folder. Find
+   the window it is running in and press Ctrl-C there.
+4. `docs/testnet/Troubleshooting.md`.
+5. `.\veltris.exe report` — how to report a problem usefully.
+
+Running setup again never replaces a wallet that is already there, so it is
+always safe to retry.
 
 ## If you came here to build or operate, not to take part
 
