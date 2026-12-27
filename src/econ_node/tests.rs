@@ -17,7 +17,7 @@ thread_local! {
 }
 
 /// A directory no other run can collide with (Windows recycles pids, and these
-/// outlive the run — the Phase-115 lesson).
+/// outlive the run â€” the Phase-115 lesson).
 fn tmpdir(tag: &str) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
@@ -93,7 +93,7 @@ fn sync_to_height(node: &mut Node, height: u64, rounds: usize) {
 #[test]
 fn the_testnet_genesis_is_pinned_and_valid() {
     // The pinned nonce is the first that works, and the pinned hash is its
-    // digest — so every node builds a byte-identical genesis.
+    // digest â€” so every node builds a byte-identical genesis.
     let (nonce, hash) = testnet::grind_genesis();
     assert_eq!(nonce, testnet::GENESIS_NONCE);
     assert_eq!(hex::encode(hash), testnet::GENESIS_HASH_HEX);
@@ -284,7 +284,7 @@ fn fleet(tag: &str, n: usize) -> Vec<(Node, PathBuf)> {
         .map(|(node, _)| node.relay_addr().unwrap().to_string())
         .collect();
     // Each transport gets its own list (Phase 123). Before that the relay
-    // addresses went into `seeds`, which merged them into the one peer list —
+    // addresses went into `seeds`, which merged them into the one peer list â€”
     // and both transports then dialled both ports. That is finding F-2, written
     // into a test helper.
     for (i, (node, _)) in nodes.iter_mut().enumerate() {
@@ -534,7 +534,7 @@ fn the_index_follows_mining_and_survives_a_restart() {
     node.shutdown().unwrap();
     assert!(cfg.index_path().exists(), "the index is persisted");
 
-    // Reopened from disk, not rebuilt — and identical either way.
+    // Reopened from disk, not rebuilt â€” and identical either way.
     let node = Node::open(cfg.clone()).unwrap();
     assert_eq!(node.explorer().unwrap().commitment(), commitment);
     assert_eq!(node.status().unwrap().indexed_height, Some(3));
@@ -558,7 +558,7 @@ fn the_index_follows_mining_and_survives_a_restart() {
 /// reachable but slow.
 ///
 /// It closes on its own rather than waiting for the client's 30-second timeout,
-/// so the test finishes in seconds either way — what is measured is whether
+/// so the test finishes in seconds either way â€” what is measured is whether
 /// *this* node can still be served meanwhile, not how long the stall lasts.
 struct BlackHole {
     addr: std::net::SocketAddr,
@@ -625,7 +625,7 @@ fn synchronization_never_holds_the_chain_lock_across_network_io() {
     });
 
     // While that round is stalled on an unresponsive peer, the chain must stay
-    // available — this is exactly what the listener needs to answer a peer.
+    // available â€” this is exactly what the listener needs to answer a peer.
     // Under the old code this loop blocked for the whole round.
     std::thread::sleep(Duration::from_millis(150));
     let mut worst = Duration::ZERO;
@@ -648,7 +648,7 @@ fn synchronization_never_holds_the_chain_lock_across_network_io() {
     assert!(stats.holds > 0, "the round did take the lock at least once");
     assert!(
         stats.max_micros < 250_000,
-        "longest single hold was {}us — network I/O is happening under the lock",
+        "longest single hold was {}us â€” network I/O is happening under the lock",
         stats.max_micros
     );
     node.shutdown().unwrap();
@@ -688,7 +688,7 @@ fn two_nodes_synchronizing_from_each_other_both_progress() {
     assert_eq!(a.status().unwrap().tip, b.status().unwrap().tip);
     assert!(
         took < Duration::from_secs(20),
-        "reciprocal synchronization took {took:?} — it is waiting out socket timeouts"
+        "reciprocal synchronization took {took:?} â€” it is waiting out socket timeouts"
     );
     a.shutdown().unwrap();
     b.shutdown().unwrap();
@@ -719,7 +719,7 @@ fn a_pinned_block_port_is_never_dialled_for_relay() {
     cfg.peers = vec!["127.0.0.1:9101".to_string()];
 
     // The F-2 case: one address, an explicit port, no relay list. That port
-    // names a block listener, so relay must not dial it — sending relay frames
+    // names a block listener, so relay must not dial it â€” sending relay frames
     // there is what earned a well-behaved peer a malformed-packet score.
     assert_eq!(cfg.peers_for(Transport::Blocks), vec!["127.0.0.1:9101"]);
     assert!(cfg.peers_for(Transport::Relay).is_empty());
@@ -762,7 +762,7 @@ fn a_configuration_written_before_relay_peers_existed_still_loads() {
 #[test]
 fn a_mixed_transport_fleet_relays_without_a_single_malformed_frame() {
     let mut nodes = fleet("f2_mixed", 3);
-    // Every node has a different, OS-assigned pair of ports — the shape that
+    // Every node has a different, OS-assigned pair of ports â€” the shape that
     // produced the cross-talk. The faucet key funds the payment.
     nodes[0]
         .0
@@ -857,7 +857,7 @@ fn shutdown_is_bounded_and_releases_the_data_directory() {
     );
     assert!(
         report.elapsed_ms < 5_000,
-        "shutdown took {}ms — it is waiting out a socket timeout",
+        "shutdown took {}ms â€” it is waiting out a socket timeout",
         report.elapsed_ms
     );
     assert!(report.index_saved && report.wallet_saved);
@@ -1065,7 +1065,7 @@ fn advisories_flag_the_quiet_mistakes_without_refusing_them() {
     );
 
     // A node configured to be reachable, with a peer and hardening on, has
-    // nothing to say. The peer is a bare host — the ordinary case, where both
+    // nothing to say. The peer is a bare host â€” the ordinary case, where both
     // transports find it on their own default ports.
     let mut good = sample_config();
     good.services.bind_address = "0.0.0.0".into();
@@ -1117,7 +1117,7 @@ fn every_error_renders_as_a_sentence_not_a_debug_dump() {
 /// locked step: build a template from this chain and mempool, then grind it.
 ///
 /// This is the reference answer. `mine_once` must produce the same block, or
-/// moving the grind changed consensus-visible output — which is the one thing
+/// moving the grind changed consensus-visible output â€” which is the one thing
 /// this change may not do.
 fn reference_block(node: &Node, now: u64) -> (Vec<u8>, [u8; 32]) {
     use crate::block_template::{BlockTemplateBuilder, TemplateConfig, mine_template};
@@ -1185,7 +1185,7 @@ fn mining_holds_the_chain_lock_for_a_fraction_of_a_round() {
     assert!(stats.holds >= 10, "two holds per round: {stats:?}");
     assert!(
         Duration::from_micros(stats.total_micros) < rounds,
-        "the lock was held for {}us of a {}us mining run — the grind is still \
+        "the lock was held for {}us of a {}us mining run â€” the grind is still \
          inside it",
         stats.total_micros,
         rounds.as_micros()
@@ -1291,7 +1291,7 @@ fn a_peer_can_synchronize_from_a_continuously_mining_node() {
         advances >= owed,
         "the follower received {advances} of the {available} block(s) its peer \
          had committed when it last asked, reaching height {reached}; the miner \
-         committed {total_committed} in all — a starved listener leaves it at 0"
+         committed {total_committed} in all â€” a starved listener leaves it at 0"
     );
     // And the miner really was mining throughout, not idle.
     let mined_to = miner.status().unwrap().height;
@@ -1913,7 +1913,7 @@ fn testnet_facing_messages_are_unchanged_by_profiles() {
     assert_eq!(
         format!("{payout}"),
         "payout_address is not usable on this network (WrongNetwork). It must be \
-         a veltris-private-testnet-1 address — run `veltris-node address` to see \
+         a veltris-private-testnet-1 address â€” run `veltris-node address` to see \
          this node's own."
     );
 }
@@ -2121,7 +2121,7 @@ fn an_invalid_pushed_transaction_is_never_admitted_and_its_sender_is_scored() {
     assert_eq!(
         delivery,
         Some(TxMessage::InventoryTx(vec![bad.txid()])),
-        "received — which is not accepted"
+        "received â€” which is not accepted"
     );
 
     b.relay_once().unwrap();
@@ -2756,7 +2756,7 @@ fn the_ancestry_walk_is_bounded() {
     d.shutdown().unwrap();
 }
 
-// ============ P2P-5 — adversarial regression (loopback, mechanism only) ============
+// ============ P2P-5 â€” adversarial regression (loopback, mechanism only) ============
 
 use crate::tx_net::PushedTx;
 
@@ -3133,6 +3133,23 @@ fn flood(
     seed: u8,
     stop: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<u64> {
+    flood_watched(addr, blocks, seed, stop, Arc::new(AtomicU64::new(0)))
+}
+
+/// [`flood`], publishing each answer to `live` as it arrives.
+///
+/// The total a flood returns is only available once it has been joined, which
+/// is too late to say anything about WHEN the node was answering. `live` is
+/// the same count, readable while the flood is still running, so a reader can
+/// tell that the surface answered during a particular window rather than
+/// merely at some point.
+fn flood_watched(
+    addr: SocketAddr,
+    blocks: bool,
+    seed: u8,
+    stop: Arc<AtomicBool>,
+    live: Arc<AtomicU64>,
+) -> std::thread::JoinHandle<u64> {
     std::thread::spawn(move || {
         let mut answered = 0u64;
         let mut n = 0u64;
@@ -3166,6 +3183,7 @@ fn flood(
                     break;
                 }
                 answered += 1;
+                live.fetch_add(1, Ordering::Relaxed);
             }
         }
         answered
@@ -3654,17 +3672,20 @@ fn combined_floods_on_both_ports_do_not_deadlock_mining_sync_or_relay() {
     //     mining, so every stage has a bounded, repeatable cost -- each stage
     //     measured against ITS OWN deadline, and the stage that was in flight
     //     named in the failure.
-    //   * `cf152` is the MINING test. It keeps its own deadline per block and
-    //     REPORTS the spread rather than asserting one, because the spread is
-    //     the variance the old test was silently absorbing.
+    //   * `cf152` is the MINING test. CORRECTED IN THIS CYCLE: its per-block
+    //     wall-clock deadline could not tell a deadlocked miner from an
+    //     unlucky search, so the deadline now sits on the bounded mining
+    //     ROUNDS -- which are not random -- and the eight properties the one
+    //     deadline used to stand in for are decided and named separately.
     //
     // NOTHING IS WIDENED. `cf151`'s per-stage deadline is far tighter than the
-    // 120 seconds this shared one allowed, and `cf152` asserts the same final
-    // height and the same propagation to C that this test did.
+    // 120 seconds this shared one allowed; `cf152` asserts the same final
+    // height and the same propagation to C that this test did, under a stall
+    // bound of fifteen seconds where the old per-block deadline was sixty.
     witness.phase("cf151-relay-and-sync-deadlock");
     cf151_relay_and_sync_rounds_do_not_deadlock_under_floods();
-    witness.phase("cf152-mining-per-block-deadline");
-    cf152_mining_under_floods_measures_each_block_against_its_own_deadline();
+    witness.phase("cf152-mining-progress-not-luck");
+    cf152_mining_under_floods_is_decided_by_progress_not_by_luck();
     witness.phase("both-halves-complete");
 }
 
@@ -3674,14 +3695,31 @@ fn flood_both_ports(
     tag: u8,
     stop: &Arc<AtomicBool>,
 ) -> Vec<std::thread::JoinHandle<u64>> {
+    flood_both_ports_watched(b, tag, stop, &Arc::new(AtomicU64::new(0)))
+}
+
+/// [`flood_both_ports`], publishing every answer to `live` as it arrives.
+fn flood_both_ports_watched(
+    b: &Node,
+    tag: u8,
+    stop: &Arc<AtomicBool>,
+    live: &Arc<AtomicU64>,
+) -> Vec<std::thread::JoinHandle<u64>> {
     let mut floods = Vec::new();
     for i in 0..3 {
-        floods.push(flood(b.relay_addr().unwrap(), false, i, Arc::clone(stop)));
-        floods.push(flood(
+        floods.push(flood_watched(
+            b.relay_addr().unwrap(),
+            false,
+            i,
+            Arc::clone(stop),
+            Arc::clone(live),
+        ));
+        floods.push(flood_watched(
             b.p2p_addr().unwrap(),
             true,
             tag + i,
             Arc::clone(stop),
+            Arc::clone(live),
         ));
     }
     floods
@@ -3781,93 +3819,691 @@ fn cf151_relay_and_sync_rounds_do_not_deadlock_under_floods() {
     c.shutdown().unwrap();
 }
 
-/// CF152: THE MINING CLAIM, EACH BLOCK AGAINST ITS OWN DEADLINE.
+/// CF152: THE MINING CLAIM, SPLIT INTO PROPERTIES THAT CAN EACH BE DECIDED.
 ///
-/// CYCLE 19, PRIORITY 4, ITEM 7, and the half that carries the variable cost.
-/// Four blocks are mined under the same floods, each measured separately, and
-/// the spread is PRINTED rather than asserted: a proof-of-work search has no
-/// upper bound that can honestly be written into an assertion, and inventing
-/// one is how the old shared budget came to absorb the variance invisibly.
+/// =============== CORRECTED AFTER THE RUN-52046570964 FAILURE ===============
 ///
-/// WHAT IS STILL ASSERTED is everything the old test asserted about outcomes:
-/// the node reaches height four, and C receives those blocks through the
-/// flood.
-fn cf152_mining_under_floods_measures_each_block_against_its_own_deadline() {
-    /// Per block. Generous, because a search is variable; the point is that it
-    /// is PER BLOCK, so four slow searches cannot add up into one timeout that
-    /// reads as a deadlock.
-    const PER_BLOCK: Duration = Duration::from_secs(60);
+/// The previous form mined four blocks under floods and failed any block that
+/// took more than sixty seconds. Measured ALONE on a hosted runner, with
+/// nothing else on the machine, three runs of one commit gave per-block times
+/// of `[16077, 4687, 25759, 31222]`, `[18843, 8636, 1245, 58870]` and
+/// `[43173, 692, 877, 3652]` ms. The second came within 1.1 seconds of
+/// failing with the machine to itself; the spread from 692 ms to 58,870 ms is
+/// a factor of eighty-five.
+///
+/// That is what a geometric nonce search looks like. At this network's target
+/// the mean is about eighteen seconds and there is NO upper bound, so a
+/// sixty-second miss is consistent with a deadlocked miner and with an
+/// unlucky search alike, and no number of reruns can separate them. The
+/// defect is in the measurement, not in the product.
+///
+/// WHAT REPLACES IT IS STRONGER, NOT WEAKER, AND THE DEADLINE IS NOT RAISED.
+/// It is moved off the quantity that is random -- how long a block takes --
+/// and onto the quantity that is not: whether the miner is still working. Each
+/// block is mined as a sequence of [`Node::mine_once`] rounds, the same entry
+/// point the node's own run loop calls, and the product itself bounds every
+/// round at [`MINING_ROUND_SECS`], two seconds. The worker reports after every
+/// round. A round that goes unreported for `STALL` is a stall whatever the
+/// luck -- and `STALL` is fifteen seconds where the old deadline was sixty.
+///
+/// NOTHING THE OLD TEST ASSERTED HAS BEEN DROPPED: four real blocks, height
+/// four, and propagation to C through the flood are all still here. Each
+/// produced block is now independently re-validated as well, and four further
+/// properties the old single deadline could not speak to are decided
+/// separately and named separately when they fail.
+///
+/// The fixture is this suite's private-testnet profile, as it was before; no
+/// target, parameter or rule is altered for it. The mining demonstration at
+/// the real public-testnet parameters stands as its own separate evidence and
+/// is not replaced by anything here.
+fn cf152_mining_under_floods_is_decided_by_progress_not_by_luck() {
+    use crate::block_template::mining_progress;
+
+    /// How long one bounded mining ROUND may go unreported. The product bounds
+    /// a round at `MINING_ROUND_SECS`; this is seven times that, and a quarter
+    /// of the sixty seconds the old per-block deadline allowed.
+    const STALL: Duration = Duration::from_secs(15);
+    /// Rounds one block may take before the search is called impossible rather
+    /// than unlucky. A round succeeds roughly one time in nine here, so this is
+    /// a bound no honest search reaches; it exists only so a broken template
+    /// cannot spin for ever. It counts ROUNDS of bounded work, not seconds of
+    /// wall clock, so it is not a performance threshold.
+    const MAX_ROUNDS: usize = 300;
     const BLOCKS: usize = 4;
+    /// The network surface must answer SOMETHING within this, throughout the
+    /// time the node is mining under floods on both ports. Bounded work, so it
+    /// is an assertion and not a report.
+    const ANSWER_WITHIN: Duration = Duration::from_secs(20);
+    /// How often the surface is sampled while mining runs.
+    const SAMPLE: Duration = Duration::from_millis(250);
 
     let (mut b, _) = start_node("cf152_b");
     let (c, _) = start_node("cf152_c");
     dial_only(&mut b, &[&c]);
     let stop = Arc::new(AtomicBool::new(false));
-    let floods = flood_both_ports(&b, 0x30, &stop);
+    // THE SURFACE IS WATCHED THROUGH THE FLOODS THEMSELVES, not through a
+    // separate client connection. `max_connections_per_ip` is 2 in the testing
+    // limits and the floods hold that budget from loopback, so a probe of its
+    // own is closed by the hardening -- correctly. Counting the answers the
+    // floods are already receiving measures the same property without asking a
+    // production control to stand aside for the test.
+    let live = Arc::new(AtomicU64::new(0));
+    let floods = flood_both_ports_watched(&b, 0x30, &stop, &live);
 
-    let (progress, blocks) = std::sync::mpsc::channel::<(usize, u128)>();
+    let (progress, beats) = std::sync::mpsc::channel::<Beat>();
     let worker = std::thread::spawn(move || {
-        for n in 0..BLOCKS {
-            let t0 = Instant::now();
-            mine(&mut b, 1);
+        let mut produced: Vec<crate::block_template::MinedBlock> = Vec::new();
+        let mut before: Vec<(crate::utxo::UtxoSet, u64)> = Vec::new();
+        for block in 0..BLOCKS {
+            let base = next_time(&b);
+            // The state this block will be judged against, captured BEFORE the
+            // block exists. Validating against the state after it was applied
+            // would prove nothing at all.
+            {
+                let chain = b.chain().lock().unwrap();
+                before.push((
+                    chain.utxo_set().clone(),
+                    chain.economic_tip().cumulative_issuance,
+                ));
+            }
+            let mut round = 0usize;
+            let mined = loop {
+                round += 1;
+                assert!(
+                    round <= MAX_ROUNDS,
+                    "block {block} did not resolve in {MAX_ROUNDS} bounded rounds"
+                );
+                // A FRESH TIMESTAMP PER ROUND. `mine_once` restarts at nonce 0
+                // on every call, so repeating a round with one timestamp
+                // re-searches the same nonces and can never succeed. The run
+                // loop varies it by the clock; this varies it by the round, and
+                // stays well inside the 600 seconds to the next block's slot.
+                let found = b.mine_once(base + round as u64 - 1).expect("mine_once");
+                let beat = Beat {
+                    block,
+                    round,
+                    attempts: mining_progress::attempted(),
+                    found: found.is_some(),
+                };
+                if progress.send(beat).is_err() {
+                    // The parent has given up and dropped the receiver; there
+                    // is nothing left to report to.
+                    return (b, produced, before);
+                }
+                if let Some(m) = found {
+                    break m;
+                }
+            };
             b.relay_once().unwrap();
             b.sync_once().unwrap();
-            if progress.send((n, t0.elapsed().as_millis())).is_err() {
-                return b;
-            }
+            produced.push(mined);
         }
-        b
+        (b, produced, before)
     });
 
-    let mut timings: Vec<u128> = Vec::new();
-    for n in 0..BLOCKS {
-        match blocks.recv_timeout(PER_BLOCK) {
-            Ok((got, ms)) => {
-                assert_eq!(got, n, "blocks must report in order: {timings:?}");
-                timings.push(ms);
+    // The surface is sampled WHILE the worker mines, in its own thread,
+    // because a reading taken after the join would say nothing about the node
+    // under a search. Each sample is the answer count and how long it had then
+    // been since it last moved.
+    let probe_stop = Arc::new(AtomicBool::new(false));
+    let prober = {
+        let ps = Arc::clone(&probe_stop);
+        let live = Arc::clone(&live);
+        std::thread::spawn(move || sample_surface(&live, &ps, SAMPLE))
+    };
+
+    let watched = watch_rounds(&beats, BLOCKS, STALL);
+    probe_stop.store(true, Ordering::Relaxed);
+    let samples = prober.join().expect("the prober must not panic");
+    let answered = stop_floods(&stop, floods);
+    let seen = match watched {
+        Ok(seen) => seen,
+        // The worker is still mining here, and joining it would block for as
+        // long as the stall lasts. Dropping `beats` on the way out ends it.
+        Err(why) => panic!("{why}"),
+    };
+    let (b, produced, before) = worker.join().expect("the worker must not panic");
+    let mut b = b;
+
+    cf152_p1_mining_made_measurable_progress(&seen, STALL);
+    cf152_p2_the_surface_answered_while_mining(&samples, ANSWER_WITHIN);
+    cf152_p3_traffic_on_both_ports_did_not_starve_the_miner(&seen, answered);
+    cf152_p4_real_blocks_were_produced(&produced, BLOCKS);
+    assert_eq!(
+        b.status().unwrap().height,
+        BLOCKS as u64,
+        "the node's own height must agree with the blocks it handed back"
+    );
+    cf152_p5_each_block_revalidates_independently(&produced, &before);
+    cf152_p6_the_blocks_reached_the_peer_through_the_flood(c, BLOCKS as u64);
+    b.shutdown().unwrap();
+}
+
+/// One bounded mining round, as the worker reported it.
+#[derive(Debug, Clone)]
+struct Beat {
+    block: usize,
+    round: usize,
+    /// The process-wide nonce counter as it stood at the end of the round.
+    attempts: u64,
+    /// Whether this round is the one that found the block.
+    found: bool,
+}
+
+/// THE CORRECTED MEASUREMENT: it waits for bounded rounds, not for luck.
+///
+/// Returns every round reported, or the diagnosis of a miner that stopped
+/// reporting for `stall`. It takes its input as a receiver so that the
+/// negative control below can drive THIS function with a worker that has
+/// genuinely stopped.
+fn watch_rounds(
+    beats: &std::sync::mpsc::Receiver<Beat>,
+    blocks: usize,
+    stall: Duration,
+) -> Result<Vec<Beat>, String> {
+    let mut seen: Vec<Beat> = Vec::new();
+    let mut done = 0usize;
+    while done < blocks {
+        match beats.recv_timeout(stall) {
+            Ok(beat) => {
+                if beat.found {
+                    done += 1;
+                }
+                seen.push(beat);
             }
             Err(e) => {
-                stop_floods(&stop, floods);
-                panic!(
-                    "BLOCK {n} OF {BLOCKS} DID NOT COMPLETE IN ITS OWN DEADLINE OF \
-                     {PER_BLOCK:?} ({e}). Blocks completed, in ms: {timings:?}. This \
-                     deadline covers ONE search, one relay round and one sync round, so \
-                     it cannot be the sum of four searches -- which is what the shared \
-                     120-second budget it replaced could not distinguish."
-                );
+                let last = seen
+                    .last()
+                    .map(|b| {
+                        format!(
+                            "block {} round {} (nonce counter {})",
+                            b.block, b.round, b.attempts
+                        )
+                    })
+                    .unwrap_or_else(|| "no round at all".to_string());
+                return Err(format!(
+                    "MINING STOPPED MAKING PROGRESS: no bounded round reported within \
+                     {stall:?} ({e}). Last report: {last}. {done} block(s) of {blocks} \
+                     complete over {} reported round(s). Every round is bounded inside the \
+                     product by MINING_ROUND_SECS, so this is a stalled miner and NOT an \
+                     unlucky search -- which is exactly what the per-block wall-clock \
+                     deadline this replaced could never distinguish.",
+                    seen.len()
+                ));
             }
         }
     }
-    stop_floods(&stop, floods);
-    let mut b = worker.join().expect("the worker must not panic");
-    // THE SPREAD IS RECORDED, NOT ASSERTED.
-    let slowest = timings.iter().copied().max().unwrap_or(0);
-    let fastest = timings.iter().copied().min().unwrap_or(0);
+    Ok(seen)
+}
+
+/// Watch a live answer count until `stop`, recording after each interval how
+/// many requests the surface had answered and how long it had then been since
+/// that number last moved.
+///
+/// Shared with the negative control, which runs it against a listener that
+/// accepts and never answers.
+fn sample_surface(
+    live: &Arc<AtomicU64>,
+    stop: &Arc<AtomicBool>,
+    every: Duration,
+) -> Vec<(u64, Duration)> {
+    let mut samples: Vec<(u64, Duration)> = Vec::new();
+    let mut last = live.load(Ordering::Relaxed);
+    let mut moved = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        let now = live.load(Ordering::Relaxed);
+        if now > last {
+            last = now;
+            moved = Instant::now();
+        }
+        samples.push((now, moved.elapsed()));
+        std::thread::sleep(every);
+    }
+    samples
+}
+
+/// THE RESPONSIVENESS DECISION, as a value rather than a panic, so the
+/// negative control can drive this very function with a surface that went
+/// silent.
+///
+/// Returns how many requests were answered and the longest the surface went
+/// without answering one, or says why it is unresponsive.
+fn responsiveness_verdict(
+    samples: &[(u64, Duration)],
+    within: Duration,
+) -> Result<(u64, Duration), String> {
+    let Some((answered, _)) = samples.last().copied() else {
+        return Err(
+            "the surface was never sampled, so responsiveness is NOT VERIFIED and must not be \
+             reported as passed"
+                .to_string(),
+        );
+    };
+    let worst = samples
+        .iter()
+        .map(|(_, gap)| *gap)
+        .max()
+        .expect("samples is non-empty here");
+    if answered == 0 {
+        return Err(format!(
+            "THE SURFACE ANSWERED NOTHING AT ALL over {} sample(s): it was not responsive.",
+            samples.len()
+        ));
+    }
+    if worst >= within {
+        return Err(format!(
+            "THE SURFACE WENT UNRESPONSIVE: {worst:?} with nothing answered, against a bound of \
+             {within:?}, over {} sample(s) and {answered} answer(s) in all.",
+            samples.len()
+        ));
+    }
+    Ok((answered, worst))
+}
+
+/// PROPERTY 1: mining work continues making measurable progress.
+fn cf152_p1_mining_made_measurable_progress(seen: &[Beat], stall: Duration) {
+    assert!(!seen.is_empty(), "no mining round was reported at all");
+    let mut prev = 0u64;
+    for (i, beat) in seen.iter().enumerate() {
+        assert!(
+            beat.attempts >= prev,
+            "the nonce counter went backwards at block {} round {}: {} after {prev}",
+            beat.block,
+            beat.round,
+            beat.attempts
+        );
+        if i > 0 {
+            assert!(
+                beat.attempts > prev,
+                "block {} round {} tried no nonce at all, so that round did no mining work",
+                beat.block,
+                beat.round
+            );
+        }
+        prev = beat.attempts;
+    }
+    let first = seen.first().unwrap().attempts;
+    let last = seen.last().unwrap().attempts;
+    assert!(
+        last > first,
+        "no nonce was tried across {} rounds: {first} to {last}",
+        seen.len()
+    );
     eprintln!(
-        "cf152: {BLOCKS} blocks under floods, per-block ms {timings:?} (fastest {fastest}, \
-         slowest {slowest}, deadline {} ms each). The spread is REPORTED: a search has no \
-         honest upper bound to assert.",
-        PER_BLOCK.as_millis()
+        "cf152 p1 PASS: {} bounded rounds, none unreported for more than {stall:?}; nonce \
+         counter {first} -> {last} (+{}). THE COUNTER IS PROCESS-WIDE, so another test mining \
+         beside this one could mask a stall but can never invent a block: the block evidence \
+         is p4's, and it is this node's own.",
+        seen.len(),
+        last - first
+    );
+}
+
+/// PROPERTY 2: the node remains responsive during mining.
+///
+/// Each sample is the count of network requests the node had answered by then,
+/// and how long it had been since that count last moved. The surface is
+/// unresponsive exactly when that gap grows past `within` -- which is a
+/// property of the node, not of the search's luck.
+fn cf152_p2_the_surface_answered_while_mining(samples: &[(u64, Duration)], within: Duration) {
+    let (answered, worst) = responsiveness_verdict(samples, within).unwrap_or_else(|why| {
+        panic!("while the node mined under floods on both ports: {why}");
+    });
+    eprintln!(
+        "cf152 p2 PASS: {} samples over the mining window; the node answered {answered} network \
+         requests and never went more than {worst:?} without answering one, against a bound of \
+         {within:?}",
+        samples.len()
+    );
+}
+
+/// PROPERTY 3: mining is not starved by simultaneous traffic on both ports.
+fn cf152_p3_traffic_on_both_ports_did_not_starve_the_miner(seen: &[Beat], answered: u64) {
+    assert!(
+        answered > 0,
+        "the floods were answered {answered} times, so no traffic actually reached the node and \
+         'under floods' would be unproven"
+    );
+    // Starvation shows as a round that reports but advances no nonce; p1
+    // asserts every round advanced the counter, so reaching here means none
+    // was barren while both ports were under load.
+    let rounds = seen.len();
+    let blocks = seen.iter().filter(|b| b.found).count();
+    eprintln!(
+        "cf152 p3 PASS: {answered} flood requests were answered across the two ports while \
+         {rounds} bounded rounds produced {blocks} block(s); every round advanced the nonce \
+         counter."
+    );
+}
+
+/// PROPERTY 6: valid blocks can actually be produced -- not a counter.
+fn cf152_p4_real_blocks_were_produced(
+    produced: &[crate::block_template::MinedBlock],
+    blocks: usize,
+) {
+    assert_eq!(
+        produced.len(),
+        blocks,
+        "a counter is not a block: {} produced",
+        produced.len()
+    );
+    for (i, m) in produced.iter().enumerate() {
+        let height = (i + 1) as u64;
+        assert_eq!(m.header.height, height, "block {height} is at the wrong height");
+        assert!(
+            !m.body.transactions.is_empty(),
+            "block {height} carries no coinbase"
+        );
+        assert_eq!(
+            m.body.merkle_root(),
+            m.header.merkle_root,
+            "block {height}'s header does not commit to the body it was handed with"
+        );
+    }
+    eprintln!(
+        "cf152 p4 PASS: {} real block(s) produced, each committing to its own body",
+        produced.len()
+    );
+}
+
+/// PROPERTY 7: each produced block independently satisfies proof of work and
+/// economic validation -- re-derived here, not taken from the node that made
+/// it.
+fn cf152_p5_each_block_revalidates_independently(
+    produced: &[crate::block_template::MinedBlock],
+    before: &[(crate::utxo::UtxoSet, u64)],
+) {
+    use crate::block_validation::header_pow_hash;
+    use crate::compact_target::decode_compact_target;
+    use crate::econ_block::{block_subsidy, validate_economic_block};
+    use crate::pow_compare::hash_meets_target;
+
+    assert_eq!(
+        produced.len(),
+        before.len(),
+        "every block needs the state it was built on"
+    );
+    for (i, m) in produced.iter().enumerate() {
+        let height = m.header.height;
+
+        // (a) PROOF OF WORK, recomputed from the serialized header with this
+        //     network's own parameters.
+        let digest = header_pow_hash(
+            testnet::NETWORK_MAGIC,
+            &m.serialized_header,
+            &testnet::pow_params(),
+        );
+        assert_eq!(
+            digest, m.hash,
+            "block {height} does not hash to the identity it claims"
+        );
+        let target = decode_compact_target(m.header.nbits, testnet::POW_LIMIT)
+            .expect("the block's own declared target decodes");
+        assert!(
+            hash_meets_target(&digest, target),
+            "block {height} does not meet the target it declares"
+        );
+
+        // (b) ECONOMIC VALIDATION against the state as it stood BEFORE the
+        //     block, re-run here rather than trusting the node's own accept.
+        let (utxo, cum) = &before[i];
+        let outcome = validate_economic_block(utxo, &m.header, &m.body, testnet::CHAIN_ID, *cum)
+            .unwrap_or_else(|e| panic!("block {height} failed economic validation: {e:?}"));
+        assert_eq!(
+            outcome.subsidy,
+            block_subsidy(height),
+            "block {height} was credited a subsidy the schedule does not give it"
+        );
+        assert_eq!(
+            outcome.net_issuance,
+            i128::from(outcome.subsidy),
+            "block {height} minted something other than its subsidy"
+        );
+        assert_eq!(
+            outcome.cumulative_issuance_after,
+            cum + outcome.subsidy,
+            "block {height} moved cumulative issuance by something other than its subsidy"
+        );
+    }
+    eprintln!(
+        "cf152 p5 PASS: {} block(s) re-verified their proof of work and their economics \
+         independently of the node that produced them",
+        produced.len()
+    );
+}
+
+/// PROPERTIES 4 AND 5: synchronization and block relay remain functional --
+/// the peer really received the blocks, through the flood.
+fn cf152_p6_the_blocks_reached_the_peer_through_the_flood(c: Node, blocks: u64) {
+    let mut c = c;
+    for _ in 0..12 {
+        if c.status().unwrap().height == blocks {
+            break;
+        }
+        c.sync_once().unwrap();
+    }
+    let h = c.status().unwrap().height;
+    c.shutdown().unwrap();
+    assert_eq!(
+        h, blocks,
+        "B's blocks did not reach C through the flood on both ports"
+    );
+    eprintln!("cf152 p6 PASS: the peer synchronized to height {h} through the flood");
+}
+
+/// PROPERTY 8: mining can stop safely within the applicable operational
+/// requirement.
+///
+/// HOW A MINING NODE ACTUALLY STOPS, which is what this has to measure. The
+/// miner is not a thread inside [`Node`]: the run loop in `econ_node_cli`
+/// calls [`Node::mine_once`] in a loop and checks for a stop request between
+/// rounds. So the bound on stopping a mining node is the sum of two bounds the
+/// product already states -- [`MINING_ROUND_SECS`] for the round in flight,
+/// then [`SHUTDOWN_DEADLINE`] for the stop -- and both halves are measured
+/// here. Nothing in this suite measured either half with a search in flight
+/// before.
+///
+/// `status().mining` is only an echo of the configuration flag, not a report
+/// that a search is running, so it is not used as evidence of anything here.
+#[test]
+fn cf152_p7_a_mining_node_stops_within_the_operational_shutdown_requirement() {
+    let dir = tmpdir("cf152_stop");
+    let (mut cfg, _addr, _created) =
+        Node::init(&dir, Some(WalletEncryption::None)).expect("first run");
+    let test = test_config(&dir);
+    cfg.services = test.services;
+    cfg.hardening = test.hardening;
+    cfg.mining.enabled = true;
+    cfg.save(&NodeConfig::path_in(&dir)).unwrap();
+    let mut node = Node::open(cfg).expect("open");
+    node.start().expect("start");
+
+    // 1. A ROUND THAT FINDS NOTHING STILL HANDS CONTROL BACK. This is the half
+    //    that makes stopping bounded at all: if an unsuccessful search ran to
+    //    completion, a stop request would wait for a search with no upper
+    //    bound. Rounds are taken until some have come back empty, because a
+    //    round that succeeds returns early and says nothing about the bound.
+    let base = next_time(&node);
+    let before = crate::block_template::mining_progress::attempted();
+    let mut longest = Duration::ZERO;
+    let mut empty = 0usize;
+    for round in 0..20u64 {
+        let t0 = Instant::now();
+        let found = node.mine_once(base + round).expect("mine_once");
+        let took = t0.elapsed();
+        if found.is_none() {
+            empty += 1;
+            longest = longest.max(took);
+        }
+        if empty >= 3 {
+            break;
+        }
+    }
+    let tried = crate::block_template::mining_progress::attempted().saturating_sub(before);
+    assert!(tried > 0, "no nonce was tried, so nothing was mined here");
+    assert!(
+        empty > 0,
+        "every round found a block, so no round's bound was measured; this test did not reach \
+         the property it is for"
+    );
+    // The bound is checked between slices, so the measurement is the round
+    // plus at most one slice. Two rounds' worth is the allowance; the figure
+    // actually measured is printed either way.
+    let round_bound = Duration::from_secs(super::MINING_ROUND_SECS);
+    assert!(
+        longest < round_bound * 2,
+        "an unsuccessful mining round took {longest:?} against a {round_bound:?} bound, so a \
+         stop request would have waited that long for it"
     );
 
-    assert_eq!(b.status().unwrap().height, BLOCKS as u64);
-    let c_height = {
-        let mut c = c;
-        for _ in 0..12 {
-            if c.status().unwrap().height == BLOCKS as u64 {
-                break;
-            }
-            c.sync_once().unwrap();
-        }
-        let h = c.status().unwrap().height;
-        c.shutdown().unwrap();
-        h
-    };
-    assert_eq!(
-        c_height, BLOCKS as u64,
-        "B's blocks were pushed out through the flood"
+    // 2. AND THE NODE THEN STOPS INSIDE ITS OWN DEADLINE.
+    let (report, result) = node.shutdown_reported();
+    result.unwrap();
+    assert!(report.chain_released, "the chain was not released");
+    assert!(
+        u128::from(report.elapsed_ms) < super::SHUTDOWN_DEADLINE.as_millis(),
+        "stopping a mining node took {} ms against the {} ms operational requirement",
+        report.elapsed_ms,
+        super::SHUTDOWN_DEADLINE.as_millis()
     );
-    b.shutdown().unwrap();
+    eprintln!(
+        "cf152 p8 PASS: {tried} nonces tried over {empty} empty round(s); the slowest handed \
+         control back in {longest:?} against a {round_bound:?} round bound, and the node then \
+         stopped in {} ms and released the chain against the {} ms shutdown requirement -- \
+         {} ms in all against the two bounds together",
+        report.elapsed_ms,
+        super::SHUTDOWN_DEADLINE.as_millis(),
+        longest.as_millis() + u128::from(report.elapsed_ms)
+    );
+}
+
+/// CF152'S NEGATIVE CONTROLS: the corrected measurement must FAIL when mining
+/// genuinely stops making progress, and when the network-facing node stops
+/// answering.
+///
+/// Without these, a watchdog that could never fire would read exactly like one
+/// that never had to.
+#[test]
+fn cf152_negative_controls_a_stalled_miner_and_a_silent_surface_are_both_refused() {
+    const STALL: Duration = Duration::from_millis(400);
+
+    // (1) A WORKER THAT STOPS REPORTING. Three rounds arrive and then nothing,
+    //     with the sender still alive -- so this is a stall, not a closed
+    //     channel, which would be a different and weaker demonstration.
+    let (tx, rx) = std::sync::mpsc::channel::<Beat>();
+    let holder = std::thread::spawn(move || {
+        for round in 1..=3usize {
+            let _ = tx.send(Beat {
+                block: 0,
+                round,
+                attempts: 100 * round as u64,
+                found: false,
+            });
+        }
+        std::thread::sleep(STALL * 6);
+        drop(tx);
+    });
+    let why = watch_rounds(&rx, 1, STALL)
+        .expect_err("a miner that stopped reporting rounds must FAIL the watchdog");
+    assert!(
+        why.contains("MINING STOPPED MAKING PROGRESS"),
+        "the stall must say what it is: {why}"
+    );
+    assert!(
+        why.contains("round 3"),
+        "the stall must name the last round it saw: {why}"
+    );
+    holder.join().unwrap();
+
+    // (2) A SURFACE THAT ACCEPTS AND NEVER ANSWERS, driven through the REAL
+    //     pipeline: the same `flood_watched` the corrected test uses, the same
+    //     sampler, the same verdict. Accepting matters -- a closed port would
+    //     fail at `connect`, which is a different fault from silence.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = silent.local_addr().unwrap();
+    let keep = Arc::new(AtomicBool::new(false));
+    let keeper = {
+        let k = Arc::clone(&keep);
+        std::thread::spawn(move || {
+            silent.set_nonblocking(true).unwrap();
+            let mut held = Vec::new();
+            while !k.load(Ordering::Relaxed) {
+                if let Ok((s, _)) = silent.accept() {
+                    held.push(s);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            held.len()
+        })
+    };
+    let dead = Arc::new(AtomicU64::new(0));
+    let flood_stop = Arc::new(AtomicBool::new(false));
+    let traffic = flood_watched(
+        addr,
+        false,
+        0x5a,
+        Arc::clone(&flood_stop),
+        Arc::clone(&dead),
+    );
+    let sample_stop = Arc::new(AtomicBool::new(false));
+    let sampler = {
+        let ss = Arc::clone(&sample_stop);
+        let d = Arc::clone(&dead);
+        std::thread::spawn(move || sample_surface(&d, &ss, Duration::from_millis(50)))
+    };
+    std::thread::sleep(Duration::from_millis(900));
+    sample_stop.store(true, Ordering::Relaxed);
+    let silent_samples = sampler.join().unwrap();
+    flood_stop.store(true, Ordering::Relaxed);
+    let answered_by_the_silent = traffic.join().unwrap();
+    keep.store(true, Ordering::Relaxed);
+    let accepted = keeper.join().unwrap();
+    assert!(
+        accepted > 0,
+        "the silent listener never accepted a connection, so the refusal below would be a \
+         connect failure rather than silence"
+    );
+    assert_eq!(
+        answered_by_the_silent, 0,
+        "the silent listener answered something, so it was not silent"
+    );
+    let silence = responsiveness_verdict(&silent_samples, STALL)
+        .expect_err("a surface that answers nothing must FAIL the responsiveness verdict");
+
+    // (3) AND THE POSITIVE SIDE, so the refusals above are not simply a
+    //     decision that refuses everything.
+    let ok_rounds = watch_rounds(
+        &{
+            let (tx, rx) = std::sync::mpsc::channel::<Beat>();
+            for round in 1..=2usize {
+                tx.send(Beat {
+                    block: 0,
+                    round,
+                    attempts: 10 * round as u64,
+                    found: round == 2,
+                })
+                .unwrap();
+            }
+            rx
+        },
+        1,
+        STALL,
+    )
+    .expect("a worker that reports rounds and finds a block must PASS the watchdog");
+    let ok_surface = responsiveness_verdict(
+        &[(1, Duration::from_millis(10)), (9, Duration::from_millis(5))],
+        STALL,
+    )
+    .expect("a surface that keeps answering must PASS the responsiveness verdict");
+
+    eprintln!(
+        "cf152 negative controls PASS: a stalled miner was refused ({} rounds seen before the \
+         stall); a surface that accepted {accepted} connection(s) and answered none was refused \
+         ({silence}); and the positive side still passes -- {} round(s) accepted, surface \
+         {ok_surface:?}",
+        3,
+        ok_rounds.len()
+    );
 }
 
 #[test]
@@ -3995,7 +4631,7 @@ fn a_mixed_fleet_of_older_and_newer_nodes_converges_on_blocks_and_transactions()
     }
 }
 
-// ============ veltris-node send (local request → node → mempool → relay) ============
+// ============ veltris-node send (local request â†’ node â†’ mempool â†’ relay) ============
 
 use super::send::{self as send_req, SendRequestFile, SendResultFile, SendStatus, SignedJournal};
 
@@ -6584,9 +7220,9 @@ mod m13_policy {
         assert!(!cfg.to_toml().unwrap().contains("wallet"));
     }
 
-    /// A pre-M-13 directory whose node.toml is re-saved by the ordinary path —
+    /// A pre-M-13 directory whose node.toml is re-saved by the ordinary path â€”
     /// here `init_existing`, which writes node.toml when payout_address is
-    /// empty — still has no [wallet] afterwards.
+    /// empty â€” still has no [wallet] afterwards.
     #[test]
     fn m13_saving_a_legacy_config_never_adds_a_wallet_table() {
         let dir = initialised("m13_legacy_save", true);
@@ -6651,7 +7287,7 @@ mod m13_policy {
     }
 
     /// The legacy exception is an allowlist: mainnet is refused, and so is any
-    /// other profile that does not set the flag — being "not mainnet" is not
+    /// other profile that does not set the flag â€” being "not mainnet" is not
     /// enough.
     #[test]
     fn m13_the_legacy_exception_is_allowlisted_not_inferred() {
@@ -8880,7 +9516,7 @@ fn synchronized_is_not_a_claim_of_send_readiness() {
 // 1 start in 12 killed by a concurrent status -- in
 // evidence/70-node-sync-lock-race-reproduced.txt.
 
-/// `expect_err` without requiring `Node: Debug` — a started node owns
+/// `expect_err` without requiring `Node: Debug` â€” a started node owns
 /// listeners and threads, and nothing is gained by formatting one.
 fn must_refuse(r: Result<Node, NodeError>, what: &str) -> NodeError {
     match r {
@@ -9075,7 +9711,7 @@ fn a_node_waits_out_a_transient_chain_lock_holder() {
 }
 
 // ===========================================================================
-// CYCLE 13 — an answer is checked before it is believed
+// CYCLE 13 â€” an answer is checked before it is believed
 // ===========================================================================
 //
 // Codex, Cycle 12: "`econ_node/query.rs::read_query_result` deserializes a
@@ -10331,7 +10967,7 @@ fn sq711_recovery_does_not_contradict_a_terminal_refusal() {
 ///
 /// CYCLE 19, PRIORITY 2: "Specify whether already-signed journal replay is
 /// permitted while new signing is disabled, including its security
-/// implications." `CYCLE-19-SIGNING-TRUST.md` §3 is the specification; this is
+/// implications." `CYCLE-19-SIGNING-TRUST.md` Â§3 is the specification; this is
 /// the measurement behind it.
 ///
 /// Replay IS permitted, for the reasons in that document -- chiefly that it
@@ -11106,7 +11742,7 @@ fn sq720_the_idempotency_lifetime_covers_the_whole_replay_window() {
     //
     // The status is now `Indeterminate` rather than a terminal `Failed`,
     // because a transaction WAS signed under this id and a terminal failure
-    // means "nothing was spent". See `CYCLE-21-OPERATION-IDENTITY.md` §2.4.
+    // means "nothing was spent". See `CYCLE-21-OPERATION-IDENTITY.md` Â§2.4.
     let id_again = queue(&a, &request);
     assert_eq!(id_again, id, "the same operation ID");
     send_req::signing_reached::reset();
@@ -11160,7 +11796,7 @@ fn sq720_the_idempotency_lifetime_covers_the_whole_replay_window() {
     // protection. Cycle 22 closed the gap, so the assertion now describes a
     // node poorer than the one this crate ships, and it FAILED the cycle 22
     // acceptance run for exactly that reason -- in both gate runs, with
-    // `txid: Some(..)` and class "operation-retired". See evidence/189 §7.
+    // `txid: Some(..)` and class "operation-retired". See evidence/189 Â§7.
     //
     // THE REPLACEMENT IS STRICTLY STRONGER, AND THAT IS THE ONLY GROUND ON
     // WHICH A FAILING ASSERTION MAY BE REWRITTEN. The old assertion is
@@ -11176,15 +11812,15 @@ fn sq720_the_idempotency_lifetime_covers_the_whole_replay_window() {
     // correctly, for that design. I had exempted txid-bearing `{id}.op`
     // records from collection to make them true, which meant one file per
     // payment for the life of the node: unbounded storage, and a direct
-    // contradiction of `CYCLE-21-OPERATION-IDENTITY.md` §3.1. See
-    // evidence/170 §3. Cycle 22 delivers the same knowledge WITHOUT that
+    // contradiction of `CYCLE-21-OPERATION-IDENTITY.md` Â§3.1. See
+    // evidence/170 Â§3. Cycle 22 delivers the same knowledge WITHOUT that
     // cost: a tombstone of a few hundred bytes, bounded by
     // TOMBSTONE_TTL_SECS (86,400), MAX_TOMBSTONES (1024) and
     // MAX_TOMBSTONE_BYTES, retained while EITHER term says retain. A
     // bounded window is not an exemption, which is why the assertions can
     // come back now and could not then.
     //
-    // THE CONSEQUENCE, STATED AND NOT SLIPPED IN: §3.1 said an ID may be
+    // THE CONSEQUENCE, STATED AND NOT SLIPPED IN: Â§3.1 said an ID may be
     // reused once its records retire. It may now be reused once its records
     // retire AND its tombstone lapses. That narrowing IS Priority 1, and
     // `CYCLE-22-OPERATION-IDENTITY.md` carries it.
@@ -11841,7 +12477,7 @@ fn wl145_the_wallet_lock_serializes_every_writer_and_the_startup_sweep() {
 }
 
 // ===========================================================================
-// CYCLE 21 — REPRODUCTIONS OF THE SUPPLIED CYCLE 20 FINDINGS
+// CYCLE 21 â€” REPRODUCTIONS OF THE SUPPLIED CYCLE 20 FINDINGS
 //
 // Each test below asserts the CORRECT behaviour and therefore FAILS on the
 // frozen Cycle 20 source. That failure is the reproduction, and it is
@@ -14760,7 +15396,7 @@ mod interruption_tests {
     /// BETWEEN retiring an answer and retiring the identity record that
     /// belongs to it.
     ///
-    /// THIS IS THE ONE THAT MATTERS MOST. Everything §3 of
+    /// THIS IS THE ONE THAT MATTERS MOST. Everything Â§3 of
     /// `CYCLE-21-OPERATION-IDENTITY.md` derives rests on the pair retiring
     /// TOGETHER -- "removing them on the same pass under the same condition is
     /// what makes the two windows one window". An interruption between the two
@@ -15072,7 +15708,7 @@ mod interruption_tests {
 }
 
 // ===========================================================================
-// CYCLE 22 — REPRODUCTIONS OF THE SUPPLIED CYCLE 21 FINDINGS
+// CYCLE 22 â€” REPRODUCTIONS OF THE SUPPLIED CYCLE 21 FINDINGS
 //
 // Each test below asserts the CORRECT behaviour and therefore FAILS on the
 // frozen Cycle 21 source. That failure is the reproduction, recorded as
@@ -15092,7 +15728,7 @@ mod interruption_tests {
 /// executable again once its records retire."*
 ///
 /// WHY CYCLE 21 LEFT THIS OPEN DELIBERATELY, and why that is not a defence.
-/// `CYCLE-21-OPERATION-IDENTITY.md` §3.1 states that after full retirement an
+/// `CYCLE-21-OPERATION-IDENTITY.md` Â§3.1 states that after full retirement an
 /// ID may be reused and that this is NOT permanent exactly-once execution. So
 /// the behaviour was documented rather than hidden. It is still a lifecycle
 /// defect: the protection ends at a point no caller can observe, and what
@@ -15337,22 +15973,22 @@ fn sq750_a_retired_operation_id_cannot_execute_a_second_payment() {
 /// The first `let _` throws away the one fact the second line depends on. The
 /// module's own comment beside it says the pair must retire together and that
 /// "removing them on the same pass under the same condition is what makes the
-/// two windows one window" — and a discarded result means the two lines are
+/// two windows one window" â€” and a discarded result means the two lines are
 /// not under the same condition at all. The identity record is retired on the
 /// ASSUMPTION that the answer went.
 ///
 /// HOW THE FAILURE IS PRODUCED: WITH THE OPERATING SYSTEM, NOT A FAULT FLAG.
 /// The answer file is opened with a Windows share mode of 0, so no other
 /// handle may delete it. `Queue::remove` opens `ExistingForDelete` and that
-/// open fails. This is the real refusal a real sharing violation produces —
-/// an antivirus scan, a backup agent, an operator's editor — and it is the
+/// open fails. This is the real refusal a real sharing violation produces â€”
+/// an antivirus scan, a backup agent, an operator's editor â€” and it is the
 /// ordinary case this code has to survive, not an exotic one.
 ///
 /// WHY THE SURVIVING RECORD IS THE SAFE DIRECTION. Whatever the answer's
 /// deletion did, keeping `{id}.op` keeps the node's binding between the
 /// operation and the transaction it signed. Retiring it while the answer may
 /// still be there puts the pair into a state the module has no name for, and
-/// the next pass then retires the answer alone — reaching `sq750`'s state by
+/// the next pass then retires the answer alone â€” reaching `sq750`'s state by
 /// a second route, through a refusal nobody looked at.
 #[cfg(windows)]
 #[test]
@@ -15449,7 +16085,7 @@ fn sq753_the_identity_record_outlives_an_answer_whose_deletion_was_refused() {
     assert!(
         op_path.exists(),
         "THE IDENTITY RECORD MUST SURVIVE AN ANSWER WHOSE DELETION WAS REFUSED. \
-         The answer is still on disk — asserted above — so the pair has NOT \
+         The answer is still on disk â€” asserted above â€” so the pair has NOT \
          retired, and the record is the node's only binding from this operation \
          to the transaction it signed. `prune_send_dir` discards the result of \
          removing the answer and removes the record anyway, which is the \
@@ -15495,7 +16131,7 @@ fn sq753_the_identity_record_outlives_an_answer_whose_deletion_was_refused() {
     );
     assert!(
         !op_path.exists(),
-        "CONTROL: and the identity record retires WITH it, on the same pass — \
+        "CONTROL: and the identity record retires WITH it, on the same pass â€” \
          which is the property the module claims and the only way the two \
          windows are one window"
     );
@@ -17811,7 +18447,7 @@ fn sq784_a_refused_deletion_is_retried_by_the_sweep_and_not_by_the_pair_path() {
 /// "old-ID replay after pruning". Cycle 22's COUNT term is the thing being
 /// crossed: on that source, the 1,025th retirement evicted the first.
 ///
-/// WHY THE NUMBERS ARE ASSERTED AND NOT JUST PRINTED. §5 of
+/// WHY THE NUMBERS ARE ASSERTED AND NOT JUST PRINTED. Â§5 of
 /// `CYCLE-23-OPERATION-IDENTITY.md` states a per-tombstone size and derives a
 /// storage table from it, and a document that states a number the code has
 /// never been asked for is how a guarantee drifts away from its
@@ -17906,7 +18542,7 @@ fn sq785_high_volume_retirement_protects_the_oldest_id_and_its_cost_is_measured(
     );
     assert!(
         (100..1024).contains(&per),
-        "A TOMBSTONE IS A FEW HUNDRED BYTES, and §5 of the guarantee document \
+        "A TOMBSTONE IS A FEW HUNDRED BYTES, and Â§5 of the guarantee document \
          derives its storage table from that. Measured: {per} bytes. If this \
          fails, the table in that document is wrong and must be corrected \
          rather than the assertion widened"
@@ -17923,7 +18559,7 @@ fn sq785_high_volume_retirement_protects_the_oldest_id_and_its_cost_is_measured(
 /// rollback" and "upgrade from legacy records".
 ///
 /// THIS TEST ASSERTS A WEAKNESS. That is deliberate and it is the only
-/// honest way to hold §2 and §4.2 of `CYCLE-23-OPERATION-IDENTITY.md` to
+/// honest way to hold Â§2 and Â§4.2 of `CYCLE-23-OPERATION-IDENTITY.md` to
 /// account: both state that the guarantee is a property of ONE data
 /// directory's durable history, and a reader is entitled to know exactly what
 /// that excludes. If a later cycle closes either gap, this test fails and the
@@ -17940,7 +18576,7 @@ fn sq786_history_this_node_never_had_is_outside_the_guarantee() {
     // A Cycle 21 node retired `{id}.op` with no tombstone at all. After the
     // upgrade this node sees nothing for the id -- not a binding, not a
     // tombstone -- which is indistinguishable from an id never used, for the
-    // reason in §0: the record that would have told them apart is the one
+    // reason in Â§0: the record that would have told them apart is the one
     // that was never written.
     let (mut a, _dir) = start_node("sq786_a");
     let (b, _) = start_node("sq786_b");
@@ -17957,7 +18593,7 @@ fn sq786_history_this_node_never_had_is_outside_the_guarantee() {
         "AN ID WITH NO HISTORY ON THIS NODE IS ACCEPTED AS NEW, and it has to \
          be: refusing it would refuse every first payment this node is ever \
          asked to make. So an id a PREVIOUS build retired is admissible here, \
-         and §4.2 of the guarantee document says so in those words -- the \
+         and Â§4.2 of the guarantee document says so in those words -- the \
          guarantee begins at the identity epoch, not at the beginning of \
          time: {round:?}"
     );
@@ -18011,7 +18647,7 @@ fn sq786_history_this_node_never_had_is_outside_the_guarantee() {
         "A ROLLED-BACK DATA DIRECTORY PAYS AGAIN, and no node-side mechanism \
          can prevent it: the protection IS the durable record, so a restore \
          that removes the record removes the protection. {txid1} was the \
-         first payment. §2 of the guarantee document states this; this is the \
+         first payment. Â§2 of the guarantee document states this; this is the \
          assertion that keeps the statement true: {second:?}"
     );
     let doubled = answer(&c, &paid_id);
@@ -19494,7 +20130,7 @@ fn sq804_a_refused_answer_deletion_retries_onto_its_own_tombstone() {
 }
 
 // ===========================================================================
-// CYCLE 24 — PRIORITY 2. UNKNOWN SIGNING STATE MUST FAIL CLOSED
+// CYCLE 24 â€” PRIORITY 2. UNKNOWN SIGNING STATE MUST FAIL CLOSED
 //
 // The supplied finding is about one inference the module makes in two
 // different places, and both of them turn an ABSENCE into a MEASUREMENT:
@@ -20801,7 +21437,7 @@ fn sq820_mutation_control_the_expiry_reply_claims_non_execution_again() {
 }
 
 // ===========================================================================
-// CYCLE 24 — PRIORITY 3. RECORD AGREEMENT BEFORE RE-ADMISSION
+// CYCLE 24 â€” PRIORITY 3. RECORD AGREEMENT BEFORE RE-ADMISSION
 //
 // THE SUPPLIED FINDING, verbatim: "Codex confirmed that `finish_from_journal`
 // can re-admit a transaction before comparing the journal with the operation
@@ -21683,7 +22319,7 @@ fn sq840_retirement_cost_at_representative_record_counts_stays_within_its_ceilin
         );
         assert!(
             (100..1024).contains(&per),
-            "A TOMBSTONE IS A FEW HUNDRED BYTES -- measured: {per}. §5 of the \
+            "A TOMBSTONE IS A FEW HUNDRED BYTES -- measured: {per}. Â§5 of the \
              guarantee document derives its storage table from this figure, \
              so if it fails the table is wrong and the document must be \
              corrected rather than the assertion widened"
