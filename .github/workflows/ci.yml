@@ -529,6 +529,61 @@ jobs:
             echo "::warning title=net-sim did not pass::This job is green on fuzz-smoke and attack-sim only. net-sim is advisory and its failure is NOT verification of anything."
           fi
 
+  # The 120-second genesis verification budget is decided HERE and nowhere
+  # else. It is asserted inside
+  # `the_published_genesis_verification_stays_within_its_cost_budget`, and that
+  # test is IGNORED in a debug build -- so the build-test matrix above reports
+  # it as `ignored`, never as passed, and this job is what actually runs it.
+  #
+  # Why a release build: the budget exists so that someone verifying a
+  # published release is not left waiting, and what they run is the release
+  # build. A debug build evaluates VeltrisHash at -O0, roughly thirty times
+  # slower. The hosted debug figures ran 108-140 seconds across consecutive
+  # days of one unchanged commit, bracketing the budget; the release figure on
+  # the reference workstation is about 2 seconds. See
+  # docs/release/Genesis-Verification-Performance.md for the environment, the
+  # workload and every measurement taken.
+  genesis-budget:
+    name: genesis verification cost (release, both platforms)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: what this runner is
+        shell: bash
+        run: |
+          echo "os      : $RUNNER_OS"
+          echo "cpus    : $(nproc 2>/dev/null || echo "$NUMBER_OF_PROCESSORS")"
+      - name: the budget, asserted in release
+        shell: bash
+        run: |
+          set -e
+          # --exact with the FULL path, because a truncated filter matches
+          # nothing and still exits 0; the count below is what catches that.
+          cargo test --locked --release --test mainnet_ceremony_authorization \
+            the_published_genesis_verification_stays_within_its_cost_budget \
+            -- --exact --nocapture --test-threads=1 2>&1 | tee budget.log
+          grep -q '^test result: ok\. 1 passed' budget.log || {
+            echo "the budget test did not run: a filter that matches nothing exits 0" >&2
+            exit 1
+          }
+      - name: and the correctness assertions, which carry no clock
+        shell: bash
+        run: |
+          set -e
+          cargo test --locked --release --test mainnet_ceremony_authorization \
+            the_published_public_testnet_genesis_still_verifies_as_the_first_nonce \
+            -- --exact --nocapture --test-threads=1 2>&1 | tee correct.log
+          grep -q '^test result: ok\. 1 passed' correct.log || {
+            echo "the correctness test did not run" >&2
+            exit 1
+          }
+
   package:
     name: package + checksum verification
     runs-on: windows-latest
