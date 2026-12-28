@@ -22116,6 +22116,39 @@ fn admission_diagnosis(a: &Node, id: &str, clock: u64, round: &send_req::SendRou
     ));
     out
 }
+/// RE-ESTABLISH THE PREREQUISITE, IMMEDIATELY BEFORE THE STEP THAT NEEDS IT.
+///
+/// ===== WHY: RUN 52046570964 =====
+///
+/// `sq841` takes about six minutes with the machine to itself, and its
+/// readiness was established once, at the start. Readiness requires that a
+/// peer answered within `FRESHNESS`, which is 300 seconds, so under suite load
+/// the window expired part-way through and `process_send_requests` refused
+/// with `not-synchronized: no peer has answered within 300s` at headers 14 /
+/// blocks 14. The property under test -- what retirement costs -- was never
+/// reached.
+///
+/// A BLOCKED PREREQUISITE IS NOT A FAILED PROPERTY, and it must not be
+/// reported as either: not as a failure of retirement cost, and certainly not
+/// as a pass. So the prerequisite is set again here, immediately before the
+/// step that depends on it, and a failure HERE says PREREQUISITE and says
+/// which step.
+///
+/// NO PRODUCTION RULE CHANGES. `send_readiness` and its freshness window are
+/// untouched; the fixture keeps their inputs true while it measures something
+/// else, exactly as [`ready_deterministically`] does and for the same reason.
+/// Readiness is the property of its own tests, not of this one.
+fn refresh_send_readiness(node: &mut Node, step: &str) {
+    node.last_peer_answered = Some(Instant::now());
+    assert!(
+        node.send_readiness().is_ok(),
+        "PREREQUISITE ({step}): readiness was re-established directly and is STILL refused. \
+         That is a blocked prerequisite and not a failure of the property under test, and it \
+         must not be counted as having verified anything: {:?}",
+        node.send_readiness()
+    );
+}
+
 fn retire_one_payment(
     a: &mut Node,
     to: &str,
@@ -22126,6 +22159,7 @@ fn retire_one_payment(
     let mut request = send_request(a, to, crate::STARDUST_PER_VLTR, None);
     request.created_unix = *clock;
     let id = queue(a, &request);
+    refresh_send_readiness(a, &format!("{label}: before the payment is submitted"));
     // CYCLE 26, PRIORITY 5: THE REFUSAL IS CAPTURED, NOT JUST COUNTED. This
     // assertion is the one that failed opaquely in Cycle 25's gate run 3 --
     // "left: 0 right: 1" and nothing else -- and the cause was never
@@ -22143,6 +22177,7 @@ fn retire_one_payment(
         admission_diagnosis(a, &id, *clock, &round)
     );
     mine(a, send_req::SETTLED_DEPTH as usize + 1);
+    refresh_send_readiness(a, &format!("{label}: before the settling round"));
     a.process_send_requests(*clock).unwrap();
     assert_eq!(
         answer(a, &id).status,
@@ -22168,6 +22203,10 @@ fn retire_one_payment(
     );
 
     *clock += send_req::REQUEST_TTL_SECS + 1;
+    // OUTSIDE THE TIMER, because the prerequisite is not what is being
+    // measured. Setting one field and checking readiness costs microseconds;
+    // having it expire costs the whole measurement.
+    refresh_send_readiness(a, &format!("{label}: before the round that is TIMED"));
     let started = std::time::Instant::now();
     a.process_send_requests(*clock).unwrap();
     let took = started.elapsed();
@@ -22219,7 +22258,9 @@ fn sq840_retirement_cost_at_representative_record_counts_stays_within_its_ceilin
         let (mut a, dir) = start_node(&tag);
         let (b, _) = start_node(&format!("{tag}_b"));
         fund(&mut a);
-        ready_with(&mut a, &b);
+        // See `refresh_send_readiness`: the prerequisite is readiness, the
+        // property is what retirement costs, and the two must fail separately.
+        ready_deterministically(&mut a);
         let to = b.payout_address().encode();
         let mut clock = unix_now();
 
@@ -22245,6 +22286,7 @@ fn sq840_retirement_cost_at_representative_record_counts_stays_within_its_ceilin
         let (_second, warm) = retire_one_payment(&mut a, &to, &mut clock, &format!("warm {scale}"));
 
         // ---- A ROUND THAT RETIRES NOTHING ----------------------------
+        refresh_send_readiness(&mut a, &format!("scale {scale}: before the idle round"));
         let started = std::time::Instant::now();
         a.process_send_requests(clock).unwrap();
         let idle = started.elapsed();
@@ -22260,13 +22302,19 @@ fn sq840_retirement_cost_at_representative_record_counts_stays_within_its_ceilin
         let mut a = Node::open(cfg).expect("reopen");
         a.start().expect("start");
         let restart = started.elapsed();
-        ready_with(&mut a, &b);
+        // A restart clears `last_peer_answered`, so the prerequisite has to be
+        // established again here whatever else is going on; doing it without a
+        // socket is what keeps a dial refused by the host from being read as a
+        // retirement-cost failure.
+        ready_deterministically(&mut a);
+        refresh_send_readiness(&mut a, &format!("scale {scale}: before the first round after a restart"));
         let started = std::time::Instant::now();
         a.process_send_requests(clock).unwrap();
         let first_round = started.elapsed();
 
         println!(
-            "SQ840 scale {scale:>6}: {count:>6} tombstones  cold {:>6} ms  warm {:>6} ms  \
+            "SQ840 scale {scale:>6}: PREREQUISITES met (readiness re-established before each \
+             measured round); PROPERTY: {count:>6} tombstones  cold {:>6} ms  warm {:>6} ms  \
              idle {:>5} ms  restart {:>5} ms  first round {:>5} ms  {per} bytes each",
             cold.as_millis(),
             warm.as_millis(),
@@ -22369,7 +22417,15 @@ fn sq841_restoring_the_cycle_23_derivation_restores_the_cost() {
         let (mut a, _dir) = start_node(&format!("sq841_{tag}"));
         let (b, _) = start_node(&format!("sq841_{tag}_b"));
         fund(&mut a);
-        ready_with(&mut a, &b);
+        // THE PREREQUISITE, SET WITHOUT A SOCKET. What this test measures is
+        // the cost of retiring durable records; readiness is only the gate in
+        // front of it. `ready_with` dials and syncs, which makes a long test's
+        // prerequisite depend on a peer answering and staying fresh for the
+        // whole six minutes -- and in run 52046570964 it did not, so the
+        // property was never reached. `ready_deterministically` is the helper
+        // written for precisely this case; `refresh_send_readiness` inside
+        // `retire_one_payment` then keeps it true at each measured step.
+        ready_deterministically(&mut a);
         let to = b.payout_address().encode();
         let mut clock = unix_now();
 
@@ -22423,7 +22479,8 @@ fn sq841_restoring_the_cycle_23_derivation_restores_the_cost() {
         let restored_reads = send_req::probe::tombstone_reads();
 
         println!(
-            "SQ841 at {scale:>6} records: corrected {:>5} ms / {:>6} opens, Cycle 23 \
+            "SQ841 at {scale:>6} records: PREREQUISITE met without a socket, re-established \
+             before each measured round; PROPERTY: corrected {:>5} ms / {:>6} opens, Cycle 23 \
              derivation restored {:>5} ms / {:>6} opens",
             corrected.as_millis(),
             corrected_reads,
