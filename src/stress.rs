@@ -916,8 +916,21 @@ mod tests {
         let wallets = generate_wallets(wdir, wallet_count).unwrap();
         let per_wallet = funding_per_wallet_stardust(amount_sd, fee_sd, tx_count, wallet_count);
         let plan = funding_plan(per_wallet, fee_sd, wallet_count);
-        // Settle prior-run txs so confirmed state is authoritative (mirrors run()).
-        wait_for_mempool_drain(rpc, Duration::from_secs(30));
+        // Settle prior-run txs so confirmed state is authoritative (mirrors
+        // run()). THE COUNT IS NOT DISCARDED. A wallet's next nonce is settled
+        // only once nothing of its own is still pending, so proceeding with a
+        // non-empty mempool is the one condition under which an out-of-sequence
+        // nonce is expected rather than evidence about acceptance. `run()`
+        // prints this figure and says it is proceeding anyway; a test that threw
+        // it away could not tell a client-side race from a product defect, and
+        // would report the race as a failure to accept.
+        let still_pending = wait_for_mempool_drain(rpc, Duration::from_secs(30));
+        assert_eq!(
+            still_pending, 0,
+            "{still_pending} tx(s) were still pending after the 30s settle wait, so the next \
+             nonce this run schedules from is not settled; any rejection reported below would \
+             be that race and not evidence about acceptance"
+        );
         let states =
             ensure_funded(rpc, &wallets, &plan, Duration::from_secs(30), concurrency).unwrap();
         let plans = plan_sends(tx_count, amount_sd + fee_sd, &states);
@@ -1257,9 +1270,17 @@ mod tests {
             let report = run_full_stress(&rpc, &wdir, 10, 100, 4);
             assert_eq!(report.submitted, 100, "run {run}: submitted");
             assert_eq!(
-                report.accepted, 100,
-                "run {run}: 100/100 accepted (rej sample: {:?})",
-                report.sample_rejection
+                report.accepted,
+                100,
+                "run {run}: 100/100 accepted ({} rejected, {} RPC error(s); rejection sample: \
+                 {:?}; RPC sample: {:?}). An RPC error that the node had in fact accepted \
+                 leaves the client on the same nonce, so it resends it and the node answers \
+                 with the nonce it expected -- read the two counts together before reading the \
+                 sample as a nonce defect",
+                report.rejected,
+                report.rpc_errors,
+                report.sample_rejection,
+                report.sample_rpc_error
             );
             assert_eq!(report.rejected, 0, "run {run}: zero rejected");
             assert_eq!(report.rpc_errors, 0, "run {run}: zero RPC errors");
@@ -1273,6 +1294,18 @@ mod tests {
             while pool.lock().unwrap().pending_count() > 0 && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
+            // AND THE BARRIER SAYS SO WHEN IT GAVE UP. It used to fall through
+            // on its deadline exactly as if it had drained, which let the next
+            // run schedule from an unsettled nonce -- the one condition this
+            // barrier exists to prevent -- and then reported the resulting
+            // client-side race as a failure to accept transactions.
+            let left = pool.lock().unwrap().pending_count();
+            assert_eq!(
+                left, 0,
+                "run {run}: the drain barrier gave up with {left} tx(s) still pending after \
+                 30s, so the next run would have scheduled from an unsettled nonce; this is \
+                 the barrier's own prerequisite failing, not a result about acceptance"
+            );
         }
 
         stop.store(true, Ordering::Relaxed);

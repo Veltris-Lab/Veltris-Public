@@ -4722,14 +4722,26 @@ fn cf152_p7_a_mining_node_stops_within_the_operational_shutdown_requirement() {
     let base = next_time(&node);
     let before = crate::block_template::mining_progress::attempted();
     let mut longest = Duration::ZERO;
+    let mut longest_tried = 0u64;
     let mut empty = 0usize;
     for round in 0..20u64 {
+        // Per round, so a failure can say what one hash cost on the machine
+        // that produced it. Without that figure the two causes of an overrun --
+        // a schedule that oversized a slice, and a single hash that cost more
+        // than the whole budget -- look identical in the panic message, and
+        // only the first is this code's to fix.
+        let at_round = crate::block_template::mining_progress::attempted();
         let t0 = Instant::now();
         let found = node.mine_once(base + round).expect("mine_once");
         let took = t0.elapsed();
+        let round_tried =
+            crate::block_template::mining_progress::attempted().saturating_sub(at_round);
         if found.is_none() {
             empty += 1;
-            longest = longest.max(took);
+            if took > longest {
+                longest = took;
+                longest_tried = round_tried;
+            }
         }
         if empty >= 3 {
             break;
@@ -4746,10 +4758,15 @@ fn cf152_p7_a_mining_node_stops_within_the_operational_shutdown_requirement() {
     // plus at most one slice. Two rounds' worth is the allowance; the figure
     // actually measured is printed either way.
     let round_bound = Duration::from_secs(super::MINING_ROUND_SECS);
+    let per_hash = longest.checked_div(u32::try_from(longest_tried.max(1)).unwrap_or(u32::MAX));
     assert!(
         longest < round_bound * 2,
         "an unsuccessful mining round took {longest:?} against a {round_bound:?} bound, so a \
-         stop request would have waited that long for it"
+         stop request would have waited that long for it. That round tried {longest_tried} \
+         nonce(s), so one hash cost about {per_hash:?} here: if that figure is itself near or \
+         over the bound then no schedule can bring a round inside it on this machine and the \
+         overrun is the hardware, not `grind_round_with`; if it is far below, a slice was \
+         oversized and `sd643` is the control for it"
     );
 
     // 2. AND THE NODE THEN STOPS INSIDE ITS OWN DEADLINE.
@@ -27089,5 +27106,92 @@ fn sd642_a_cheap_first_hash_does_not_oversize_the_rest_of_the_round() {
     assert!(
         (2..=24).contains(&n),
         "100ms at 20ms a hash is about 5 hashes, plus the ramp's own slack; got {n}"
+    );
+}
+
+/// S-34, THE SECOND HALF: A SLICE MAY NEVER DO MORE HASHES THAN THE ROUND
+/// ALREADY HAS.
+///
+/// FOUND BY A SECOND HOSTED FAILURE, AFTER THE FIRST CORRECTION. `sd642`
+/// established that a cheap probe oversizes the slice after it, and the ramp
+/// added at `5d2f0f7` capped a slice at twice the work already done. That cap
+/// was still too loose to meet the acceptance allowance: twice the work already
+/// done means a round can reach THREE times the time it had spent when it last
+/// read the clock, and the clock is read only while there is budget left, so
+/// three times the budget. `cf152_p7` duly failed again on hosted Windows at
+/// `5d2f0f7` -- 7.90 s against the 4 s allowance, having failed at 7.53 s at
+/// `a33b7b0` before the ramp existed at all.
+///
+/// WHY A COUNT AND NOT A STOPWATCH. `sd642` asserts a time, and a time is a
+/// statement about the machine as much as about the schedule: the first slice
+/// is one hash, so on hardware where one hash costs more than the whole budget
+/// no schedule can bring the round inside it, and asserting that it does would
+/// be claiming a guarantee this code cannot give. What this code does guarantee
+/// is the count, and the count is what makes the time bound follow: a slice
+/// adds at most the work already done, so the round can overrun by at most the
+/// time it had already spent, which was under budget. That is the 2x the
+/// allowance states, for any per-hash cost on any machine.
+///
+/// The injected cost rises partway through, which is the case neither estimator
+/// can see coming and the case the hosted runner produced: the estimate settles
+/// on the cheap hashes, and the slice sized from it is then paid for at the dear
+/// rate. Here the rise is 10x at hash 16; under the old ramp the slice that
+/// crossed it was 18 hashes against 9 already done, which this test rejects.
+#[test]
+fn sd643_a_slice_never_exceeds_the_work_the_round_has_already_done() {
+    use super::grind_round_with;
+
+    const CHEAP: Duration = Duration::from_millis(5);
+    const DEAR: Duration = Duration::from_millis(50);
+    const SWITCH: u64 = 16;
+    let budget = Duration::from_millis(500);
+
+    let mut slices: Vec<(u64, u64)> = Vec::new();
+    let began = Instant::now();
+    let found: Option<()> = grind_round_with(u64::MAX, began + budget, 512, |start, n| {
+        slices.push((start, n));
+        let mut cost = Duration::ZERO;
+        for h in start..start + n {
+            cost += if h < SWITCH { CHEAP } else { DEAR };
+        }
+        std::thread::sleep(cost);
+        Ok(None)
+    });
+    let took = began.elapsed();
+    assert!(found.is_none(), "the grind never succeeds");
+
+    // THE PREREQUISITE. The property is about estimating a risen cost from a
+    // cheaper one, so the round has to reach the dear hashes; a round that
+    // stopped short would pass every assertion below without testing anything.
+    let hashes: u64 = slices.iter().map(|&(_, n)| n).sum();
+    assert!(
+        hashes > SWITCH,
+        "the round did {hashes} hash(es) and the cost only rises at {SWITCH}, so no risen cost \
+         was ever estimated from a cheaper one; this test did not reach the property it is for"
+    );
+
+    // THE PROPERTY.
+    for &(start, n) in &slices {
+        assert!(
+            n <= start.max(1),
+            "a slice of {n} hash(es) began at {start}, so one slice did more work than the \
+             whole round had done before it, and the round can overrun by more than the time \
+             it had already spent: {slices:?}"
+        );
+    }
+
+    // AND THE CAP IS WHAT BOUNDED IT. Without this the loop above would also
+    // pass on a round whose slices stayed small because the time left ran out
+    // first, which proves nothing about the cap.
+    assert!(
+        slices.iter().any(|&(start, n)| n == start && start > 1),
+        "no slice was limited by the cap rather than by the time left, so the bound asserted \
+         above was never exercised: {slices:?}"
+    );
+
+    eprintln!(
+        "sd643 PASS: {} slice(s) {slices:?}, {hashes} hash(es) in {took:?} against a {budget:?} \
+         budget; the slice that met the 10x rise was bounded by the work already done",
+        slices.len()
     );
 }

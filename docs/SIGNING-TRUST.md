@@ -50,9 +50,23 @@ presence.
 
 The real replacement is a trusted-account separation: the signing half runs as a
 different account from the part that takes requests, so that opening one does
-not give you the other. That is not implemented in this build. Until it is,
-there is nothing for a participant network to fall back to, so participant
-signing fails closed.
+not give you the other.
+
+**It is built, it is not wired in, and it is Windows-only.**
+`src/win_sign_ipc.rs` implements it over a named pipe that checks the caller's
+Windows SID, and its 30 tests run and pass on hosted `windows-latest` — all 30
+in run `52297328183`, where they cover an unauthorized principal being refused, a
+nonce burnt even when authorization is declined, and a malformed SID being an
+error rather than a silent "everyone". That is the component, tested, in this
+build.
+
+What does not exist is the wiring and the Linux half. Nothing routes a send
+through it: the send queue still attributes a request to the account that made
+it, so turning the component on would change nothing, and there is no
+`SO_PEERCRED` counterpart for Linux even in design. So the sentence that matters
+is unchanged — **there is nothing for a participant network to fall back to, and
+participant signing fails closed** — but the reason is that the component is
+unwired on one platform and absent on the other, not that it was never written.
 
 ## Which networks sign, and which refuse
 

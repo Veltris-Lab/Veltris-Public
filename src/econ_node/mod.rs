@@ -2123,7 +2123,10 @@ fn open_wallet(
 /// live mining still uses SHA-256", which is true of the retired prototype and
 /// false here: `header_pow_hash` calls `veltris_hash_from_seed`.
 ///
-/// `cost` is the average measured so far. The first slice has no measurement to
+/// `cost` is the dearest per-hash figure measured so far -- see
+/// [`grind_round_with`], which takes the greater of the round's average and the
+/// slice it last paid for, because a deadline needs an upper bound on the next
+/// hash's cost and not a typical one. The first slice has no measurement to
 /// work from, so it is one hash: the probe costs at most one hash's time and
 /// every slice after it is sized from evidence.
 fn next_slice(cost: Option<Duration>, left: Duration, cap: u64, remaining: u64) -> u64 {
@@ -2188,51 +2191,62 @@ where
     let round_began = Instant::now();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        // NEVER MORE THAN TWICE THE WORK ALREADY MEASURED. `next_slice` divides
-        // the time left by the cost per hash, and after the probe that cost is
-        // a sample of ONE. A first hash that happens to be cheap -- a warm
-        // cache, a gap between two other threads -- therefore buys a slice
-        // sized for a hash that does not exist, and a slice is paid for in
-        // full: the deadline is read only between slices.
+        // NEVER MORE HASHES THAN THE ROUND HAS ALREADY DONE. `next_slice`
+        // divides the time left by the cost per hash, and that cost is an
+        // estimate of work not yet done. A slice is paid for in full -- the
+        // deadline is read only between slices -- so when the estimate is low
+        // the round overruns by however much the slice was oversized.
         //
-        // `cf152_p7` failed on hosted Windows at `a33b7b0` with a 7.53 s round
-        // against its 2 s bound, and `sd642` reproduces it deterministically in
-        // milliseconds with an injected cost -- a 1 ms probe followed by 20 ms
-        // hashes made a 100 ms round run 1.84 s. Averaging over the whole round
-        // (just below) cannot catch that one, because at slice two the probe IS
-        // the whole average.
+        // This caps the damage without needing the estimate to be right at all:
+        // whatever the cost does, one slice can add at most the work already
+        // done, so a round can exceed its budget by at most the time it had
+        // already spent when it last read the clock, which is under the budget.
+        // That is the 2x the acceptance allowance states, and it holds for any
+        // per-hash cost. It is NOT an absolute wall-clock bound: the first
+        // slice is one hash, and on hardware where a single hash costs more
+        // than the budget no schedule can bring the round inside it. `sd643`
+        // asserts the hash-count bound directly, which is the part that is a
+        // property of this code rather than of the machine.
         //
-        // Doubling bounds the damage without needing the estimate to be right:
-        // a slice can cost at most about what the round has already spent, so
-        // an estimate can never be more than one doubling out of date, and the
-        // average corrects it from there. In release on the public testnet the
-        // round is 31 hashes, so this ramps 1, 2, 4, 8, 16 and reaches the
-        // whole round in five clock reads at 48.9 ms a hash -- nothing it
-        // changes is measurable there.
+        // The ramp was 2x this at `5d2f0f7`, which allowed a round of three
+        // times its budget; `cf152_p7` then failed on hosted Windows at 7.90 s
+        // against a 4 s allowance, having failed at 7.53 s at `a33b7b0` before
+        // the ramp existed. Growth is still geometric -- 1, 2, 4, 8, 16 -- so
+        // this costs one extra read of the clock per round, not throughput: in
+        // release on the public testnet the round is 31 hashes and the ramp
+        // reaches all of it in six reads at 48.9 ms a hash.
         //
         // SAME NONCES, SAME ORDER, SAME TARGET. This moves no threshold and
         // touches neither the proof-of-work function, the difficulty policy,
         // the target, the supply nor the emission schedule: it changes only how
         // many nonces are tried between two reads of the clock.
-        let ramp = start.max(1).saturating_mul(2);
+        let ramp = start.max(1);
         let n = next_slice(cost, left, cap, max_hashes.saturating_sub(start)).min(ramp);
         if n == 0 {
             return None;
         }
+        let slice_began = Instant::now();
         match grind(start, n) {
             Ok(Some(found)) => return Some(found),
             Ok(None) => {
+                let slice = slice_began.elapsed();
                 start += n;
-                // THE AVERAGE OVER EVERY HASH OF THE ROUND, not over the last
-                // slice alone. The first slice is one hash, and one hash is a
-                // sample of one; a single unlucky probe would otherwise set the
-                // size of every slice after it. Dividing the whole round's
-                // elapsed time by the whole round's hashes lets the estimate
-                // settle as the round goes on.
+                // THE DEARER OF THE ROUND'S AVERAGE AND THE SLICE JUST PAID
+                // FOR. The average alone lags by construction: it is dragged
+                // down by every cheap hash already behind it, so a cost that
+                // has risen is sized from one that no longer applies, and the
+                // round keeps buying slices for hashes it will not get. The
+                // average alone is also the reason the first correction was not
+                // enough -- at slice two the one-hash probe IS the whole
+                // average. The last slice alone is the opposite error: one
+                // unlucky sample would set every slice after it. Taking the
+                // dearer of the two tracks a rise immediately and lets a fall
+                // settle out through the average.
                 let per = round_began.elapsed().as_nanos() / u128::from(start);
+                let last = slice.as_nanos() / u128::from(n);
                 cost = Some(Duration::from_nanos(
                     // Never zero: the next slice divides by it.
-                    u64::try_from(per).unwrap_or(u64::MAX).max(1),
+                    u64::try_from(per.max(last)).unwrap_or(u64::MAX).max(1),
                 ));
                 if Instant::now() >= deadline {
                     return None;
