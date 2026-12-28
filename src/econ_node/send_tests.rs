@@ -3043,10 +3043,19 @@ fn sl001_the_linux_queue_boundary_admits_a_request_this_process_did_not_write() 
 
     // A file this process did not produce, written straight into the queue the
     // way any same-account process could. Same shape, same directory, no API.
-    let theirs = "00112233445566778899aabbccddeeff";
+    //
+    // THE SUFFIX MATTERS AND THE FIRST VERSION OF THIS TEST GOT IT WRONG. The
+    // producer names its files `<id>.request`, `PENDING_KINDS` is
+    // `[".request", ".signed", ".result"]`, and the consumer selects by
+    // `name.ends_with(..)`. A foreign file without the suffix would simply be
+    // ignored, so writing one would have UNDERSTATED the exposure -- it would
+    // not even have been a request. The hosted run that first executed this
+    // test is what caught it; type-checking could not.
+    let theirs_id = "00112233445566778899aabbccddeeff";
+    let theirs = format!("{theirs_id}.request");
     fs::write(
-        dir.join(theirs),
-        serde_json::to_vec(&request(theirs)).unwrap(),
+        dir.join(&theirs),
+        serde_json::to_vec(&request(theirs_id)).unwrap(),
     )
     .expect(
         "0o700 grants the OWNER write access, so a same-account writer needs no \
@@ -3063,13 +3072,21 @@ fn sl001_the_linux_queue_boundary_admits_a_request_this_process_did_not_write() 
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
+    let mine_file = format!("{mine}.request");
     assert!(
-        names.contains(&mine) && names.contains(&theirs.to_string()),
+        names.contains(&mine_file) && names.contains(&theirs),
         "MEASURED: the queue holds a request the producer wrote and one it did \
          not, the boundary accepts the queue regardless, and the directory \
          entry carries no author. Found {names:?}. This is the exposure step 4 \
          designs against: the boundary establishes WHICH ACCOUNT may write, \
          never WHICH PROCESS did"
+    );
+    assert_eq!(
+        names.len(),
+        2,
+        "and exactly two, so neither was rejected, renamed or swept away: the \
+         foreign request is sitting in the queue on equal terms with the \
+         producer's. Found {names:?}"
     );
 }
 
