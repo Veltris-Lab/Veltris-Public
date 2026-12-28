@@ -920,19 +920,16 @@ jobs:
               $sid, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
             Set-Acl -Path $ws -AclObject $acl
 
-            # The output directory is pre-created by the runner and granted to
-            # the account, so the account can write the bundle without being
-            # given write access to the whole workspace. Administrators keep
-            # their own access, so the signing step can still read it.
-            $outDir = Join-Path $ws 'dist-focused'
-            New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-            $oa = Get-Acl -Path $outDir
-            $oa.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
-              $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
-            Set-Acl -Path $outDir -AclObject $oa
-
             # A TEMP it owns outright: this is the precondition the wallet
             # control actually checks, and the template's wallet is created here.
+            # THE BUNDLE GOES IN HERE TOO, and run 52192150065 is why. A
+            # pre-created dist-focused in the workspace made the packager refuse
+            # -- "dist-focused already exists; pass -Force to replace it" -- and
+            # -Force cannot help: it REMOVES and recreates the directory, which
+            # needs write access to the parent, and the account has only
+            # ReadAndExecute on the workspace by design. A directory inside the
+            # account's own TEMP it can create, replace and rewrite freely,
+            # while Administrators keep FullControl so the signing step reads it.
             $tmp = Join-Path $env:RUNNER_TEMP 'vxpack-temp'
             New-Item -ItemType Directory -Force -Path $tmp | Out-Null
             $t = Get-Acl -Path $tmp
@@ -948,6 +945,7 @@ jobs:
             if ($t.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
               throw 'the account does not own its own TEMP, which is the precondition under test.'
             }
+            $outDir = Join-Path $tmp 'dist-focused'
             Write-Host "--- $acct owns $tmp; bundle goes to $outDir"
 
             $log  = Join-Path $env:RUNNER_TEMP 'package-focused.log'
@@ -958,7 +956,7 @@ jobs:
               "set TEMP=$tmp",
               "set TMP=$tmp",
               "cd /d `"$ws`"",
-              'pwsh -NoProfile -ExecutionPolicy Bypass -File "scripts\package-testnet.ps1" -OutDir "dist-focused"'
+              "pwsh -NoProfile -ExecutionPolicy Bypass -File `"scripts\package-testnet.ps1`" -OutDir `"$outDir`""
             ) | Set-Content -Path $wrap -Encoding ascii
             # Run 52152663579: the command above was written as two string
             # literals joined by a trailing +, and PowerShell made them two
@@ -1011,8 +1009,15 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $found = @(Get-ChildItem -Path dist-focused -Recurse -Filter SHA256SUMS.txt)
-          if ($found.Count -lt 1) { Write-Error 'no manifest under dist-focused'; exit 1 }
+          # The bundle lives in the packaging account's own TEMP, not in the
+          # workspace: see the step above for why it cannot be in the workspace.
+          # Administrators keep FullControl there, so this step can read it.
+          $bundleRoot = Join-Path $env:RUNNER_TEMP 'vxpack-temp\dist-focused'
+          if (-not (Test-Path -LiteralPath $bundleRoot)) {
+            Write-Error "no bundle at $bundleRoot"; exit 1
+          }
+          $found = @(Get-ChildItem -LiteralPath $bundleRoot -Recurse -Filter SHA256SUMS.txt)
+          if ($found.Count -lt 1) { Write-Error "no manifest under $bundleRoot"; exit 1 }
           # The RELEASE manifest is the shallowest one: on Windows there is no
           # archive, so the bundle directory is the distributable and its own
           # manifest is the release manifest.
@@ -1044,13 +1049,31 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $bad = @(Get-ChildItem -Path . -Recurse -Force -Include '*.key','*.minisig2' `
-                   -ErrorAction SilentlyContinue)
+          # THE WORKSPACE IS NOT THE WHOLE PICTURE. The disposable keys are
+          # written under RUNNER_TEMP and the bundle is built there too, so a
+          # sweep of the workspace alone would have reported "no key files"
+          # while the keys sat beside the bundle. Both trees, and the bundle is
+          # removed whatever happened.
+          # The two places this job deliberately wrote are removed by name
+          # first, and THEN both trees are swept. A sweep that only reported
+          # would have nothing to say, and one that only deleted would not
+          # notice a key the packaging step had copied somewhere else.
+          foreach ($d in 'keys', 'vxpack-temp') {
+            Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP $d) `
+              -ErrorAction SilentlyContinue
+          }
+          $roots = @((Get-Location).Path, $env:RUNNER_TEMP) | Where-Object { $_ }
+          $bad = @()
+          foreach ($r in $roots) {
+            Write-Host "sweeping $r"
+            $bad += @(Get-ChildItem -LiteralPath $r -Recurse -Force `
+                        -Include '*.key','*.minisig2','*.pub' -ErrorAction SilentlyContinue)
+          }
           if ($bad.Count -gt 0) {
             $bad | ForEach-Object { Write-Host $_.FullName }
-            Write-Error 'key material left in the workspace'; exit 1
+            Write-Error 'key material left behind'; exit 1
           }
-          Write-Host 'no key files in the workspace'
+          Write-Host 'no key files in the workspace or the runner temp'
   shell-lint:
     name: shellcheck every script a participant runs
     runs-on: ubuntu-latest
