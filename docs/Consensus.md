@@ -4,10 +4,27 @@ Veltris is a proof-of-work chain with cumulative-work fork choice. This page
 describes the rules **as implemented**. Consensus rules are frozen and change only
 through the [governance process](../GOVERNANCE.md).
 
+> **Which path this page describes.** Two chains are described below, and the
+> node ships one of them. **The shipping node runs the frozen economic
+> consensus path** — a **UTXO** chain validated by `src/block_validation.rs`,
+> `src/econ_block.rs` and `src/utxo.rs`, and that is the path
+> [Consensus-Surface-Shipping](Consensus-Surface-Shipping.md) describes rule by
+> rule, with per-rule test citations in its §9. Sections headed "Legacy chain"
+> describe the **retired prototype**, which is an account-balance chain and is
+> not what a participant runs. The M-09 reconciliation of 2026-12-28 corrected
+> six statements on this page that described the prototype as though it were the
+> shipping chain; where the two differ, the shipping surface governs.
+
 ## Proof of Work
-- **Algorithm (per network):** devnet and beta run **VeltrisHash v1** (memory-hard,
-  with reduced parameters for fast iteration); **testnet runs the legacy
-  SHA-256 hash**. **Mainnet uses VeltrisHash** on the frozen economic consensus
+- **Algorithm.** **The shipping economic path uses VeltrisHash on every
+  network, the public testnet included.** `block_validation::header_pow_hash`
+  takes `VeltrisHashParams`, seeds BLAKE3 over the network magic and the
+  serialized header, and hashes with VeltrisHash; there is no SHA-256 branch in
+  it. An earlier version of this bullet said "testnet runs the legacy SHA-256
+  hash", which was true of the retired prototype and is false of the chain a
+  participant validates — the same stale claim that `veltrishash --benchmark`
+  still prints. Only the **legacy prototype** ran SHA-256 on testnet.
+  **Mainnet uses VeltrisHash** on the frozen economic consensus
   path — 16 MiB scratchpad, 2^19 iterations, genesis `nBits = 0x1F080000`
   (target 2^243) — as decided by G-01; see
   [Economic-Consensus-v1](consensus/Economic-Consensus-v1.md). The legacy mainnet
@@ -82,21 +99,50 @@ every network, so legacy devnet, beta and testnet do not enforce them.
   nothing. The last subsidy is at height 940,000 (6.25 VLTR); from height 940,001
   the subsidy is 0, and scheduled issuance equals the cap exactly. Miners still
   earn transaction fees. A block that would push issuance past the cap is
-  rejected. Query issuance at `GET /supply` and `GET /network`.
+  rejected.
+- **Querying it.** The shipping operator surface serves `/health`, `/status`
+  and `/metrics` only (`src/econ_node/observe.rs`), read-only and off by
+  default. `GET /supply` and `GET /network` were named here and **are not
+  served**; they belonged to the retired prototype.
 
 ## Blocks & transactions
-- Each non-genesis block's first transaction is a coinbase paying exactly the
-  height's reward + fees; every other transaction must verify (Ed25519) and be
-  non-coinbase.
-- Blocks commit a **Merkle root** of their transactions; SPV proofs are available
-  at `GET /tx_proof/<txid>`.
+- Each non-genesis block's first transaction is a coinbase claiming **at most**
+  the height's subsidy + fees; every other transaction must verify (Ed25519) and
+  be non-coinbase. The rule is a **ceiling, not an equality**:
+  `econ_block.rs` rejects only `coinbase_amount > subsidy + fees`, so a miner may
+  forgo fees and claim less (`forgoing_fees_is_valid_and_reduces_the_claim`). An
+  earlier version of this bullet said "paying exactly", which would make a
+  valid block invalid. A coinbase with **no** outputs is valid only where there
+  is nothing to claim — after height 940,000 in a block with no fees.
+- Blocks commit a **Merkle root over wtxids, not txids**
+  (`block_body::merkle_root_of_wtxids`). That distinction is load-bearing: the
+  odd-node rule promotes the last node unchanged rather than duplicating it, and
+  together with duplicate rejection that is what defeats CVE-2012-2459. An
+  earlier version of this bullet said "a Merkle root of their transactions",
+  which reads as txids.
+- **No SPV proof endpoint ships.** `GET /tx_proof/<txid>` was named here and is
+  not served; see the operator surface above.
 - Transaction serialization and the block hash are frozen consensus inputs.
 
 ## Block validation (on accept and on every restart)
 A block/chain is validated for: correct height and linkage (prev hash), the
 expected difficulty, intrinsic validity (hash, PoW, coinbase, signatures), no
-duplicate tx ids, the supply cap, and correct per-account nonces and balances
-(no replays, no overspends). The full chain is re-validated when loaded from disk.
+duplicate tx ids, the supply cap, and — **in the shipping chain, a correct UTXO
+state transition**: every input must name an unspent output of the parent set,
+no outpoint may be spent twice in a block, no transaction may reference a later
+one, and outputs may not exceed inputs (`src/utxo.rs`, surface §4 and §7). The
+full chain is re-validated when loaded from disk.
+
+An earlier version of this paragraph said "correct per-account nonces and
+balances". **There are no per-account nonces in the shipping chain** — the
+string does not occur in `utxo.rs` or `econ_block.rs` — and replay protection
+comes from spending an outpoint once plus the chain-id in the signature hash,
+not from a sequence number. Account nonces and balances are the **retired
+prototype's** model: `next_nonce` is defined in `src/mempool.rs` and reached
+only through `src/node.rs` and `src/rpc.rs`, the prototype's stack, and
+`src/block_body.rs` — the economic transaction format — has no nonce field at
+all. A tool that reads a `next_nonce` over RPC is talking to the prototype, not
+to the chain a participant validates.
 
 ## Fork choice & reorgs
 - The active chain is the valid chain with the greatest **cumulative work**.

@@ -1613,4 +1613,51 @@ mod tests {
             "b87eca095d3d4e5e028eb12446513e784d620979961212bd1e506ff9b8d1ef25"
         );
     }
+
+    /// M-09: THE EMPTY-BLOCK RULE WAS DOCUMENTED AS LOCKED AND ASSERTED BY
+    /// NOTHING.
+    ///
+    /// `docs/Consensus-Surface-Shipping.md` §3 lists "a block with no
+    /// transactions is rejected" with coverage **Locked**. Extending the
+    /// per-rule citation audit to §3 and §6 on 2026-12-28 found no test
+    /// anywhere in the tree that reaches either site enforcing it: `apply_block`
+    /// and `apply_block_authorized` each return `EmptyBlock` from their own
+    /// `txs.is_empty()` guard, and nothing passed an empty body to either. The
+    /// "empty coinbase" tests nearby are a different rule — a coinbase with no
+    /// *outputs*, not a body with no *transactions* — and the name is close
+    /// enough that a reader scanning for coverage would take them for this.
+    ///
+    /// BOTH SITES, because the rule is enforced twice and a coverage claim that
+    /// rests on one of them is half a claim. The authorized path wraps the error
+    /// through `BlockAuthError::State`, so this also pins that an empty body is
+    /// a state error there and not an authorization failure — the same
+    /// distinction two citations in that document got wrong.
+    #[test]
+    fn m09_an_empty_body_is_rejected_by_both_apply_paths() {
+        let parent = UtxoSet::new();
+        let empty = BlockBody {
+            transactions: Vec::new(),
+        };
+
+        assert!(
+            matches!(apply_block(&parent, &empty, 1), Err(UtxoError::EmptyBlock)),
+            "apply_block accepted a block with no transactions"
+        );
+        assert!(
+            matches!(
+                apply_block_authorized(&parent, &empty, 1, CHAIN_ID),
+                Err(BlockAuthError::State(UtxoError::EmptyBlock))
+            ),
+            "apply_block_authorized accepted a block with no transactions, or classified an \
+             empty body as something other than a state error"
+        );
+
+        // AND THE EMPTINESS IS WHAT WAS REJECTED. The same parent and the same
+        // height with one coinbase in the body is accepted, so neither
+        // rejection above can be the height or the empty UTXO set.
+        let one = BlockBody {
+            transactions: vec![coinbase(1, 10_000_000_000)],
+        };
+        apply_block(&parent, &one, 1).expect("a coinbase-only block at the same height is valid");
+    }
 }

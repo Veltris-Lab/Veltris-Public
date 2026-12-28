@@ -82,7 +82,7 @@ node's history depend on when it first saw each block.
 | Output type | `block_body.rs:36` | `OUTPUT_TYPE_P2PKH_ED25519 = 0`; 41 bytes per output | Yes | Locked | Yes |
 | Sequence | `block_body.rs:34` | `SEQUENCE_FINAL = 0xFFFF_FFFF` | Yes | Locked | Yes |
 | **Merkle root** | `block_body::merkle_root_of_wtxids` | binary tree over **wtxids** — not txids. The odd-node rule together with duplicate rejection **defeats CVE-2012-2459** | Yes | Locked | Yes |
-| Empty block | `utxo.rs` `EmptyBlock` | a block with no transactions is rejected | Yes | Locked | Yes |
+| Empty block | `utxo.rs` `EmptyBlock` | a block with no transactions is rejected, at both apply sites | Yes | Locked (`m09_an_empty_body_is_rejected_by_both_apply_paths`) -- **this row said Locked while nothing asserted it until 2026-12-28; see ?9** | Yes |
 
 ## 4. Transactions: this is a UTXO chain
 
@@ -144,7 +144,7 @@ schedule.
 | Subsidy schedule | `econ_block::block_subsidy` | `era = (height-1)/210_000`; reward `INITIAL >> era` for heights `1..=940_000`; `0` at height 0 and above `FINAL_SUBSIDY_HEIGHT` | Yes | Locked (`block_reward_halving_boundaries_are_pinned`) | Yes |
 | **Final subsidised block** | `FINAL_SUBSIDY_HEIGHT` | **940,000**, paying 6.25 VLTR | Yes | Locked | Yes |
 | **Maximum supply** | `MAX_SUPPLY_VLTR` | **40,000,000 VLTR** = 4,000,000,000,000,000 Stardust. Reached exactly: 21,000,000 + 10,500,000 + 5,250,000 + 2,625,000 + 625,000. Every halving to era 4 is an exact shift, so there is no truncation residue and no partial final subsidy | Yes | Locked (`total_emission_equals_the_supply_cap_exactly`) | Yes |
-| Fees after the subsidy | derived | miners still earn fees after height 940,000 | Yes | Indirect | Yes |
+| Fees after the subsidy | derived | miners still earn fees after height 940,000 | Yes | Locked (`after_the_subsidy_a_fee_less_block_takes_an_empty_coinbase_and_mints_nothing`, `after_the_subsidy_a_block_with_fees_must_claim_with_an_output`) | Yes |
 | Fee definition | `utxo.rs` | the fee is `Σin − Σout`; it is paid to the miner through the coinbase, not burned | Yes | Locked | Yes |
 
 An infinite halving series from these figures would sum to 42,000,000. **The
@@ -271,3 +271,69 @@ nothing and could reasonably have concluded the rule was unimplemented.
   implementation. That the implementation is the one the network should run is
   not established by any of them, and no claim of independent review is made
   here — see M-11.
+
+### §3 and §6, audited 2026-12-28 — and §9 above had not covered them
+
+The first pass of this audit covered §1, §2, §4, §5 and §7 and **said it had
+covered the document**. It had not: §3 (the body) and §6 (emission, supply and
+fees) were never in it, and the summary that followed was therefore an overclaim
+of the same kind as the two citations it corrected. Both sections are audited
+here, and every name below was resolved to a `fn` definition with a file and
+line before being written down.
+
+| Rule (§3) | Asserting test | Where |
+|---|---|---|
+| Body size limit, `MAX_BLOCK_BODY_BYTES` | `g02_c39_body_of_exactly_max_block_body_bytes_is_valid`, `g02_c39_body_one_output_over_max_block_body_bytes_is_rejected` | `econ_block.rs:941`, `:965` |
+| — the same limit, before parsing | `rejects_oversized_body_before_parsing`, `max_size_boundary_is_accepted_structurally` | `block_body.rs:757`, `:768` |
+| Canonical serialization | `reference_vectors_are_stable`; `a_non_canonical_transaction_encoding_is_refused_before_admission_and_scored` | `block_body.rs:801`; `tx_net_tests.rs:780` |
+| Transaction version `TX_VERSION` | `rejects_bad_version_and_zero_counts_and_unknown_output_type` | `block_body.rs:715` |
+| Output type `OUTPUT_TYPE_P2PKH_ED25519` | the same test, plus `regression_consensus_and_serialization_are_unchanged` | `block_body.rs:715`; `econ_wallet_tests.rs:1277` |
+| `SEQUENCE_FINAL` | `golden_authorization_vectors` — **indirect**: the value is pinned inside a frozen signature vector, not asserted on its own | `authorization.rs:777` |
+| Merkle root over **wtxids**, CVE-2012-2459 | `merkle_odd_promotes_last_unchanged_not_duplicated`, `merkle_single_is_the_leaf_hash`, `merkle_empty_is_zero`, `merkle_is_deterministic` | `block_body.rs:631`, `:624`, `:619`, `:656` |
+| Empty block rejected | `m09_an_empty_body_is_rejected_by_both_apply_paths` | `utxo.rs:1636` — **added by this audit; see below** |
+
+| Rule (§6) | Asserting test | Where |
+|---|---|---|
+| Subsidy schedule | `coinbase_reward_follows_the_frozen_schedule`, `subsidy_schedule_matches_frozen_constants` | `block_template_tests.rs:425`, `econ_block.rs:444` |
+| Final subsidised block, 940,000 | `final_block_reaches_the_cap_exactly_and_not_one_stardust_more` | `econ_block.rs:743` |
+| Maximum supply, 40,000,000 VLTR | `supply_constants_are_consistent`, `total_emission_equals_the_supply_cap_exactly` | `lib.rs:137`, `tests/consensus_lockdown.rs:298` |
+| Fees after the subsidy | `after_the_subsidy_a_fee_less_block_takes_an_empty_coinbase_and_mints_nothing`, `after_the_subsidy_a_block_with_fees_must_claim_with_an_output` | `econ_block.rs:1096`, `:1144` |
+| Fee definition, Σin − Σout | `multiple_inputs_and_outputs_fee_is_correct`, `fee_mismatch_over_claim_is_rejected_as_excessive` | `utxo.rs:934`, `econ_block.rs:643` |
+
+**Execution environments.** All but one are library-crate tests behind no `cfg`
+gate, so they ran on both platforms. The exception is
+`total_emission_equals_the_supply_cap_exactly`, which is an integration binary
+(`tests/consensus_lockdown.rs`); it executed and passed on **both** —
+`build & test (ubuntu-latest)` and `build & test (windows-latest)` of run
+`52297328183` each show `test total_emission_equals_the_supply_cap_exactly
+... ok`.
+
+### What this extension found
+
+* **One rule was documented as Locked and asserted by nothing.** "A block with
+  no transactions is rejected" is enforced at two sites — `apply_block` and
+  `apply_block_authorized` each return `EmptyBlock` from their own
+  `txs.is_empty()` guard — and no test in the tree passed an empty body to
+  either. The nearby "empty coinbase" tests are a different rule: a coinbase
+  with no *outputs*, not a body with no *transactions*, and the names are close
+  enough to be mistaken for coverage by anyone scanning. `m09_an_empty_body_is_
+  rejected_by_both_apply_paths` now covers both sites and pins that the
+  authorized path reports it as `BlockAuthError::State` rather than an
+  authorization failure. It was verified as a control: with the guard in
+  `apply_block` disabled it fails, and with it restored it passes.
+* **One coverage label was too modest.** "Fees after the subsidy" was marked
+  **Indirect**. It has two direct tests, named above. The label is corrected to
+  Locked in §6.
+* **One is genuinely indirect and now says so.** `SEQUENCE_FINAL` is pinned only
+  inside a frozen authorization vector. That is real coverage of the value and
+  not an assertion of the rule; it is recorded as indirect rather than promoted.
+
+### What this extension still does not claim
+
+Coverage is not correctness; none of it is independent review (M-11); and the
+**enforced → documented** direction remains unaudited — no systematic
+enumeration of what `block_validation.rs`, `econ_chain.rs` and `econ_block.rs`
+enforce has been subtracted from this document, so there may be further implicit
+rules. The empty-block gap was found by auditing this document's own claims, not
+by that enumeration, which is the direction that would find a rule nobody wrote
+down at all.
