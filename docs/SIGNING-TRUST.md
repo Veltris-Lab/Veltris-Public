@@ -121,3 +121,17 @@ This is tracked as a mainnet requirement; it is not a defect to be reported.
 - `SECURITY.md` — how to report a security issue.
 - `docs/release/Release-Authentication.md` — a separate subject: authenticating
   the *download*, not transactions.
+
+### For a developer reading the refusal in the source
+
+The code that produces these refusals used to cite `CYCLE-18-SIGNING-TRUST.md`
+and `CYCLE-19-SIGNING-TRUST.md`. Those two documents are real, and they hold the
+design rationale this page summarises — the three prerequisites for participant
+signing, why the send queue's attribution rule has to be inverted before it can
+be lifted, and the specification for replaying an already-signed journal while
+new signing stays disabled. **They are not in this repository.** They were
+written as deliverables of the cycle 18 and cycle 19 internal review packages
+and are preserved there, unpublished, and this page is what shipped in their
+place. If you are changing the signing boundary, this page is not enough: ask
+for those two documents, because the prerequisites in them are the conditions
+the change has to meet.
