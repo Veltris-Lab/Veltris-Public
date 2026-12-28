@@ -9241,19 +9241,39 @@ mod public_release {
             let budget = Duration::from_secs(60);
             let started = Instant::now();
             let later = started + budget;
+            let before = crate::block_template::mining_progress::attempted();
             let found = super::super::grind_round(&template, 1_000_000, later, slice, &stop);
             let took = started.elapsed();
+            let tried = crate::block_template::mining_progress::attempted().saturating_sub(before);
             // AND IF THE BUDGET IS EVER THE BINDING CONSTRAINT AGAIN, THE
             // FAILURE SAYS SO. `.expect("found")` could not tell "slicing
             // changed the result" from "this host was too slow", which is
             // exactly why the real cause stayed hidden for twelve cycles.
+            //
+            // IT NOW REPORTS THE HASH COUNT RATHER THAN ASSERTING THE CAUSE.
+            // Until 2026-12-28 this message ended "That is this host being
+            // slower than the budget, NOT slicing changing the result", which
+            // states a conclusion the run does not measure. On 2026-12-28 this
+            // case failed on hosted Linux at 60.016193663s against its 60s
+            // deadline, and the message left no way to tell a host doing fewer
+            // hashes per second from a schedule issuing fewer hashes -- the two
+            // things it claims to distinguish. A separate probe measured the
+            // slice schedule at 99,313 hashes per 6s against the previous
+            // schedule's 99,196, equal within noise, so the schedule is not
+            // the cause of that failure; but the count belongs HERE, where the
+            // next occurrence can be read without a side experiment.
             let m = found.unwrap_or_else(|| {
                 panic!(
-                    "slice {slice}: grind_round returned None. Its hash budget was 1,000,000, \
-                     which mine_template needed fewer than, so the binding constraint was the \
-                     {budget:?} deadline: this call took {took:?}. That is this host being \
-                     slower than the budget, NOT slicing changing the result -- see \
-                     evidence/42."
+                    "slice {slice}: grind_round returned None after {tried} hash(es). Its hash \
+                     budget was 1,000,000, which mine_template needed fewer than, so the \
+                     binding constraint was the {budget:?} deadline: this call took {took:?}, \
+                     i.e. {} ns per hash. COMPARE {tried} AGAINST THE OTHER SLICE SIZES IN THIS \
+                     RUN: a similar count means this host is slower than the budget, and a \
+                     markedly lower one means this slice size cost the round its work. Do not \
+                     report either without reading the figures -- see evidence/42.",
+                    took.as_nanos()
+                        .checked_div(u128::from(tried.max(1)))
+                        .unwrap_or(0)
                 )
             });
             assert_eq!(m.hash, whole.hash, "slice {slice}");
@@ -22853,11 +22873,23 @@ fn sq840_retirement_cost_at_representative_record_counts_stays_within_its_ceilin
         );
         assert!(
             cold.as_millis() < RETIRE_MS,
+            // THE OLD MESSAGE ENDED "a failure here means it is scanning
+            // again". Cycle 26 disproved that: it measured this same source
+            // four times and the cost FELL as the record count ROSE -- 7,540 ms
+            // at 1,002 tombstones under load against 2,096 and 2,173 ms at
+            // 10,002. A full scan would cost about ten times MORE at 10,002
+            // than at 1,002, not less, so those figures SUPPORT the high-water
+            // property rather than refuting it, and the variable is host load.
+            // The old wording sent cycle 26 looking for a reintroduced scan.
+            // The ceiling is unchanged; only the diagnosis is withdrawn.
             "THE FIRST RETIREMENT AFTER A START COST {} ms with {count} \
              tombstones on disk, against a ceiling of {RETIRE_MS} ms. This is \
              the figure the Cycle 23 source could not hold: it is the one \
              that reads the durable high-water record instead of every \
-             tombstone, and a failure here means it is scanning again",
+             tombstone. BEFORE CONCLUDING IT IS SCANNING AGAIN, compare this \
+             cost against a run at a HIGHER record count: a scan costs more as \
+             records rise, and cycle 26 measured this cost FALLING as they \
+             rose, which indicated host load and not a scan",
             cold.as_millis()
         );
         assert!(
