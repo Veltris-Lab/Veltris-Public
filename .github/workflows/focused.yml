@@ -831,8 +831,14 @@ jobs:
           out="$(./scripts/check-private-keys.sh "${files[@]}" 2>&1)" || code=$?
           [ "$code" -ne 0 ] ||
             { echo 'a key inside the archive screened clean' >&2; exit 1; }
-          printf '%s\n' "$out" | grep -q -i 'minisign secret key' ||
-            { echo 'refused, but not for carrying key material:' >&2
+          # `signing` is the screen's own category for a minisign or signify
+          # secret key -- scripts/check-private-keys.sh, the `signing` pattern.
+          # The first version of this control demanded the words "minisign
+          # secret key" and failed a screen that had refused the file
+          # correctly, which is S-13's mistake again: a stale control, not a
+          # broken screen.
+          printf '%s\n' "$out" | grep -q -E '^signing +.*notes\.txt$' ||
+            { echo 'refused, but not as signing key material on that file:' >&2
               printf '%s\n' "$out" >&2; exit 1; }
           echo 'PASS: a key renamed .txt inside the archive is caught in the extracted bytes'
       - name: no key material may survive this job
