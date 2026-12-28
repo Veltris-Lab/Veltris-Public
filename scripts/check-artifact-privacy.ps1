@@ -93,7 +93,28 @@ function Add-Needle([string]$Category, [string]$Value) {
     }
 }
 function Resolve-Or([string]$Path) {
-    if ($Path -and (Test-Path $Path)) { return (Resolve-Path $Path).Path }
+    if (-not $Path) { return $Path }
+    # TEST-PATH THROWS ON AN ACCESS-DENIED PATH. Not $false -- an exception,
+    # which under $ErrorActionPreference = 'Stop' ends the screen. Run
+    # 52197781521 died exactly here: the packager runs under an isolated
+    # non-elevated account, CARGO_HOME is inherited from the job and points
+    # into another account's profile, and "Access to the path
+    # 'C:\Users\runneradmin\.cargo' is denied" came back from what reads like a
+    # question that cannot fail.
+    #
+    # The literal path is a needle in its own right and MUST NOT BE LOST here:
+    # a screen that silently drops a needle because it could not canonicalise
+    # it would be weakest exactly where it runs with the least privilege, which
+    # is the configuration this project asks for. So the failure is reported and
+    # the literal form is returned.
+    try {
+        if (Test-Path -LiteralPath $Path -ErrorAction Stop) {
+            return (Resolve-Path -LiteralPath $Path -ErrorAction Stop).Path
+        }
+    } catch {
+        Write-Host ("privacy   could not canonicalise '{0}': {1}" -f $Path, $_.Exception.Message)
+        Write-Host  'privacy   the literal form is screened instead; no needle is dropped'
+    }
     return $Path
 }
 
@@ -104,7 +125,13 @@ Add-Needle 'home' (Resolve-Or $profileDir)
 Add-Needle 'checkout' $root
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path "$profileDir" '.cargo' }
 $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path "$profileDir" '.rustup' }
+# BOTH FORMS, as the home category above already does. The canonical form and
+# the form the environment actually carries can differ -- in case, in a trailing
+# separator, or because one of them could not be resolved at all -- and either
+# spelling in a shipped file is a disclosure.
+Add-Needle 'cargo-home' $cargoHome
 Add-Needle 'cargo-home' (Resolve-Or $cargoHome)
+Add-Needle 'rustup-home' $rustupHome
 Add-Needle 'rustup-home' (Resolve-Or $rustupHome)
 
 # THE ACCOUNT NAME IS MATCHED IN CONTEXT, NEVER BARE. The shell counterpart
@@ -194,8 +221,20 @@ function Count-Of([string]$Text, [string]$Needle) {
 
 $status = 0
 foreach ($a in $Artifact) {
-    if (-not (Test-Path $a -PathType Leaf)) { [Console]::Error.WriteLine("no such file: $a"); exit 2 }
-    $full = (Resolve-Path $a).Path
+    # "Does this file exist" must not be the thing that fails. Test-Path throws
+    # on an access-denied path, so on a file the account may not read this line
+    # used to end the script HERE, before the read below whose catch says, in
+    # the shell screen's own words, that the artifact was never screened. The
+    # exit code was the same, which is why this is a narrow correction and not a
+    # verdict change: an unreadable artifact has always been refused. What it
+    # could not do was SAY SO. So a denial here falls through to the read, which
+    # reports it properly; only a genuinely absent file is reported as absent.
+    $exists = $true
+    try { $exists = Test-Path -LiteralPath $a -PathType Leaf -ErrorAction Stop }
+    catch { $exists = $true }
+    if (-not $exists) { [Console]::Error.WriteLine("no such file: $a"); exit 2 }
+    $full = $a
+    try { $full = (Resolve-Path -LiteralPath $a -ErrorAction Stop).Path } catch { }
     # UNREADABLE IS NOT CLEAN, and it is not an unexplained stack trace either.
     # An unhandled ReadAllBytes throw already stops this script rather than
     # reporting a pass, which is the right outcome; this says why, with the

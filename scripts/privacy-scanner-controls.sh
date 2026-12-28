@@ -431,6 +431,140 @@ fi
 chmod 644 "$unread" 2>/dev/null || true
 rm -f "$unread"
 
+# x10 ps1 -- THE SAME PROPERTY, FOR THE SCREEN THE WINDOWS BUNDLE ACTUALLY USES.
+#
+# x10 above loops over the two shell screens and stopped there, so a property
+# named for screens in general held for the two that do not run on Windows. It
+# needs its own denial, because the one above is `chmod 000` and WINDOWS IGNORES
+# IT: on this workstation bash's own `[ -r ]` still reports the file readable
+# after chmod, so the gate above skips and nothing here would ever have fired.
+# An ACL deny is what Windows honours.
+#
+# Note MSYS_NO_PATHCONV. Git Bash rewrites an argument beginning with a slash
+# into a path, so a bare `/deny` reaches icacls as "C:/Program Files/Git/deny"
+# and it exits 87. That is what defeated the first attempt at this control, and
+# it reported "deny FAILED" as though the account lacked the right to set it.
+if [ "$have_ps" = 1 ]; then
+    mkdir -p "$dir"
+    psunread="$dir/x-unreadable-ps.txt"
+    printf 'nothing to find here\n' >"$psunread"
+    psunread_w="$(cygpath -w -- "$root/$psunread")"
+    who="$(powershell -NoProfile -Command \
+           '[System.Security.Principal.WindowsIdentity]::GetCurrent().Name' 2>/dev/null |
+           tr -d '\r')"
+    denied=0
+    if [ -n "$who" ] &&
+       MSYS_NO_PATHCONV=1 icacls "$psunread_w" /deny "$who:(R)" >/dev/null 2>&1; then
+        # The deny is only believed if the read really fails. An elevated
+        # account, or a host that ignores the ACE, must SKIP rather than have
+        # its clean verdict read as a failure.
+        probe="$(powershell -NoProfile -Command \
+                 "try { [System.IO.File]::ReadAllBytes('$psunread_w') | Out-Null; 'READABLE' }
+                  catch { 'DENIED' }" 2>/dev/null | tr -d '\r')"
+        [ "$probe" = DENIED ] && denied=1
+    fi
+    if [ "$denied" = 1 ]; then
+        out="$(powershell -NoProfile -ExecutionPolicy Bypass \
+               -File scripts/check-artifact-privacy.ps1 "$psunread_w" 2>&1)"
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            bad 'x10 ps1' 'exited 0 for a file it could not read'
+        elif printf '%s' "$out" | grep -q 'never screened'; then
+            ok 'x10 ps1' 'refused, and it says it was never screened'
+        else
+            bad 'x10 ps1' "refused for some other reason (exit $rc): $out"
+        fi
+    else
+        skip 'x10 ps1' 'the read could not be denied on this host; untestable here'
+    fi
+    MSYS_NO_PATHCONV=1 icacls "$psunread_w" /remove:d "$who" >/dev/null 2>&1 || true
+    rm -f "$psunread"
+else
+    skip 'x10 ps1' 'no PowerShell on this host'
+fi
+
+# x11 -- A NEEDLE THE SCREEN CANNOT CANONICALISE IS STILL A NEEDLE.
+#
+# `Test-Path` THROWS on an access-denied path rather than returning false, so
+# the PowerShell screen died outright in run 52197781521: the packager runs
+# under an isolated non-elevated account and CARGO_HOME, inherited from the
+# job, points into another account's profile. Two things must now hold, and
+# the second is the one that matters: the screen must survive it, AND it must
+# still look for the path it could not resolve. Dropping a needle it cannot
+# canonicalise would make the screen weakest under the least privilege, which
+# is the configuration this project deliberately uses.
+if [ "$have_ps" = 1 ]; then
+    mkdir -p "$dir"
+    x11="$dir/x11-cargo.txt"
+    # A path that cannot be resolved, carrying no real identity of any kind.
+    fake='C:\veltris-x11-not-a-real-cargo-home'
+    printf 'build cache lived at %s during this build\n' "$fake" >"$x11"
+    x11w="$(cygpath -w -- "$root/$x11")"
+    x11out="$(CARGO_HOME="$fake" powershell -NoProfile -ExecutionPolicy Bypass \
+              -File scripts/check-artifact-privacy.ps1 "$x11w" 2>&1)"
+    x11rc=$?
+    if [ "$x11rc" -eq 0 ]; then
+        bad 'x11 unresolved needle' "the screen passed a file naming its own CARGO_HOME: $x11out"
+    elif printf '%s' "$x11out" | grep -q 'cargo-home'; then
+        ok 'x11 unresolved needle' 'an unresolvable CARGO_HOME is still screened for, by category'
+    else
+        bad 'x11 unresolved needle' "refused, but not as cargo-home (exit $x11rc): $x11out"
+    fi
+
+    # And the access-denied case itself, where this began. The control builds
+    # the denial rather than hunting for a system directory that happens to
+    # have one, because which directories deny which account varies by host --
+    # three candidates were tried on the development workstation and none of
+    # them threw. If the account cannot deny itself access, the property is
+    # SKIPPED and says so: the direct validator for this case is the packaging
+    # job, where an isolated account really does meet an unreadable CARGO_HOME.
+    denied_dir="$dir/x11-denied"
+    mkdir -p "$denied_dir"
+    denied_w="$(cygpath -w -- "$root/$denied_dir")"
+    who="$(powershell -NoProfile -Command \
+           '[System.Security.Principal.WindowsIdentity]::GetCurrent().Name' 2>/dev/null |
+           tr -d '\r')"
+    # MSYS_NO_PATHCONV, for the reason given at x10 ps1: Git Bash turns a bare
+    # /deny into C:/Program Files/Git/deny and icacls exits 87. Without it this
+    # control reported that the account was not allowed to set the ACE, which
+    # was never true -- the argument never arrived.
+    denied_ok=0
+    if [ -n "$who" ] &&
+       MSYS_NO_PATHCONV=1 icacls "$denied_w" /deny "$who:(RX)" >/dev/null 2>&1; then
+        denied_ok=1
+    fi
+    if [ "$denied_ok" = 1 ]; then
+        # THE FIXTURE MUST CARRY THE DENIED PATH, not the unresolvable one from
+        # part 1. The first draft of this control screened part 1's fixture
+        # while pointing CARGO_HOME at the denied directory, so there was no
+        # needle in the file to find and the clean verdict it got back was
+        # correct -- the control was asking about a path the artifact never
+        # named. It reported that as the screen dropping a needle.
+        denied_home="$denied_w\\sub"
+        x11d="$dir/x11-denied-cargo.txt"
+        printf 'build cache lived at %s during this build\n' "$denied_home" >"$x11d"
+        x11dw="$(cygpath -w -- "$root/$x11d")"
+        probe="$(CARGO_HOME="$denied_home" powershell -NoProfile -ExecutionPolicy Bypass \
+                 -File scripts/check-artifact-privacy.ps1 "$x11dw" 2>&1)"
+        if printf '%s' "$probe" | grep -q 'Access to the path'; then
+            bad 'x11 access denied' "the screen still dies on an unreadable path: $probe"
+        elif printf '%s' "$probe" | grep -q 'cargo-home'; then
+            ok 'x11 access denied' 'a path it may not read is screened literally, not fatally'
+        else
+            bad 'x11 access denied' "the screen neither died nor kept the needle: $probe"
+        fi
+        rm -f "$x11d"
+        MSYS_NO_PATHCONV=1 icacls "$denied_w" /remove:d "$who" >/dev/null 2>&1 || true
+    else
+        skip 'x11 access denied' 'this host would not let the control deny itself access'
+    fi
+    rm -rf "$denied_dir"
+    rm -f "$x11"
+else
+    skip 'x11 unresolved needle' 'no PowerShell on this host'
+    skip 'x11 access denied' 'no PowerShell on this host'
+fi
+
 echo
 if [ "$have_ps" = 1 ]; then
     echo "controls: $pass passed, $fail failed, $skipped skipped"
