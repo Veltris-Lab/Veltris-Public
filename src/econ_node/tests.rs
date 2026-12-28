@@ -64,6 +64,113 @@ fn next_time(node: &Node) -> u64 {
     testnet::GENESIS_TIMESTAMP + 600 * (h + 1)
 }
 
+/// Join a test thread and SAY WHAT IT PANICKED ABOUT.
+///
+/// A bare `h.join().expect(..)` prints `Any { .. }` and nothing else: the payload
+/// is a `Box<dyn Any + Send>` whose `Debug` says only that it is one. Cycle 25
+/// carried this as an open defect it found and deliberately did not fix
+/// (`CODEX-REVIEW-ASSIGNMENT-CYCLE26.md` §2 item 8) -- the gate printed
+/// `scraper finished: Any { .. }` and the real cause had to be found by
+/// reading a separate panic line in the raw output. On a hosted runner there
+/// is no raw output to go back to and nobody to attach a debugger, so the
+/// message is all there is.
+///
+/// `panic!` produces a payload of exactly two types, so downcasting recovers
+/// the text in every case a test actually hits. A payload of some other type
+/// is reported as such rather than silently becoming "the thread finished".
+#[track_caller]
+fn join_reporting<T>(h: std::thread::JoinHandle<T>, what: &str) -> T {
+    match h.join() {
+        Ok(v) => v,
+        Err(p) => {
+            let msg = p
+                .downcast_ref::<&'static str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| {
+                    "a panic payload that is neither &str nor String".to_string()
+                });
+            panic!("{what} PANICKED: {msg}");
+        }
+    }
+}
+
+/// The control for [`join_reporting`]. A reporter that cannot report reads
+/// exactly like one that never had to, so both halves are exercised here:
+/// a thread that returns is joined unchanged, and a thread that panics puts
+/// its own cause in the text for each payload type a panic can carry.
+#[test]
+fn cycle25_item8_a_panicking_test_thread_now_names_its_own_cause() {
+    use std::any::Any;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let fine = std::thread::spawn(|| 7u8);
+    assert_eq!(
+        join_reporting(fine, "the fine thread"),
+        7,
+        "a thread that returns must be joined unchanged"
+    );
+
+    // Quiet: all three threads below panic on purpose and the default hook
+    // prints every one of them. Restored before anything is asserted.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+
+    // `panic!` with a bare literal carries a &'static str; with format
+    // arguments it carries a String. Both are what a test actually hits.
+    let literal = std::thread::spawn(|| panic!("a &str cause"));
+    let from_literal =
+        catch_unwind(AssertUnwindSafe(|| join_reporting(literal, "the literal thread")))
+            .expect_err("join_reporting must propagate a panicking thread");
+
+    let formatted = std::thread::spawn(|| panic!("a {} cause", "String"));
+    let from_formatted =
+        catch_unwind(AssertUnwindSafe(|| join_reporting(formatted, "the formatted thread")))
+            .expect_err("join_reporting must propagate a panicking thread");
+
+    let exotic = std::thread::spawn(|| std::panic::panic_any(42u32));
+    let from_exotic =
+        catch_unwind(AssertUnwindSafe(|| join_reporting(exotic, "the exotic thread")))
+            .expect_err("join_reporting must propagate a panicking thread");
+
+    std::panic::set_hook(previous);
+
+    let text = |p: &Box<dyn Any + Send>| -> String {
+        p.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| p.downcast_ref::<&'static str>().map(|s| (*s).to_string()))
+            .unwrap_or_else(|| String::from("<a payload this control cannot read>"))
+    };
+
+    for (label, err, cause) in [
+        ("literal", &from_literal, "a &str cause"),
+        ("formatted", &from_formatted, "a String cause"),
+    ] {
+        let got = text(err);
+        assert!(
+            got.contains(cause),
+            "the {label} thread's own cause is missing, which is the whole defect: {got:?}"
+        );
+        assert!(
+            got.contains("PANICKED") && got.contains(&format!("the {label} thread")),
+            "the report must name the thread and say it panicked: {got:?}"
+        );
+    }
+
+    // A payload that is neither is reported AS SUCH. The one thing it must
+    // never do is look like a thread that finished.
+    let got = text(&from_exotic);
+    assert!(
+        got.contains("neither &str nor String"),
+        "an unreadable payload must say so rather than pass silently: {got:?}"
+    );
+
+    println!(
+        "cycle 25 item 8 PASS: a panicking test thread now names its own cause \
+         (&str, String and an unreadable payload all reported)"
+    );
+}
+
 /// Mine `n` blocks on `node`.
 fn mine(node: &mut Node, n: usize) {
     for _ in 0..n {
@@ -643,7 +750,7 @@ fn synchronization_never_holds_the_chain_lock_across_network_io() {
         "the chain was unavailable for {worst:?} while syncing from a stalled peer"
     );
 
-    let node = worker.join().expect("the sync round finished");
+    let node = join_reporting(worker, "the sync round finished");
     let stats = node.sync_lock_stats();
     assert!(stats.holds > 0, "the round did take the lock at least once");
     assert!(
@@ -679,8 +786,8 @@ fn two_nodes_synchronizing_from_each_other_both_progress() {
         }
         b
     });
-    let a = ha.join().unwrap();
-    let b = hb.join().unwrap();
+    let a = join_reporting(ha, "the ha thread");
+    let b = join_reporting(hb, "the hb thread");
     let took = started.elapsed();
 
     assert_eq!(a.status().unwrap().height, 2);
@@ -1272,7 +1379,7 @@ fn a_peer_can_synchronize_from_a_continuously_mining_node() {
         std::thread::sleep(Duration::from_millis(20));
     }
     stop.store(true, Ordering::SeqCst);
-    let miner = mining.join().expect("the miner thread finished");
+    let miner = join_reporting(mining, "the miner thread finished");
     let total_committed = committed.load(Ordering::SeqCst);
 
     // The miner has to have mined, or there is nothing to serve and this test
@@ -1509,7 +1616,7 @@ fn taking_a_reading_does_not_hold_the_chain_lock() {
     });
     mine(&mut node, 5);
     stop.store(true, Ordering::SeqCst);
-    let served = scraper.join().expect("scraper finished");
+    let served = join_reporting(scraper, "scraper finished");
     assert!(served > 0, "the surface answered nothing while mining");
     assert_eq!(node.status().unwrap().height, 5);
     node.shutdown().unwrap();
@@ -3192,7 +3299,10 @@ fn flood_watched(
 
 fn stop_floods(stop: &Arc<AtomicBool>, floods: Vec<std::thread::JoinHandle<u64>>) -> u64 {
     stop.store(true, Ordering::Relaxed);
-    floods.into_iter().map(|f| f.join().unwrap()).sum()
+    floods
+        .into_iter()
+        .map(|f| join_reporting(f, "a flood thread"))
+        .sum()
 }
 
 /// Every pending transaction spends only what the chain or another pending
@@ -3790,7 +3900,7 @@ fn cf151_relay_and_sync_rounds_do_not_deadlock_under_floods() {
         }
     }
     stop_floods(&stop, floods);
-    let mut b = worker.join().expect("the worker must not panic");
+    let b = join_reporting(worker, "the worker must not panic");
 
     // AND THE WORK WAS REALLY DONE, not merely reported.
     assert_eq!(
@@ -3815,7 +3925,6 @@ fn cf151_relay_and_sync_rounds_do_not_deadlock_under_floods() {
          deterministic half of the split"
     );
     b.shutdown().unwrap();
-    let mut c = c;
     c.shutdown().unwrap();
 }
 
@@ -3954,7 +4063,7 @@ fn cf152_mining_under_floods_is_decided_by_progress_not_by_luck() {
 
     let watched = watch_rounds(&beats, BLOCKS, STALL);
     probe_stop.store(true, Ordering::Relaxed);
-    let samples = prober.join().expect("the prober must not panic");
+    let samples = join_reporting(prober, "the prober must not panic");
     let answered = stop_floods(&stop, floods);
     let seen = match watched {
         Ok(seen) => seen,
@@ -3962,8 +4071,7 @@ fn cf152_mining_under_floods_is_decided_by_progress_not_by_luck() {
         // long as the stall lasts. Dropping `beats` on the way out ends it.
         Err(why) => panic!("{why}"),
     };
-    let (b, produced, before) = worker.join().expect("the worker must not panic");
-    let mut b = b;
+    let (b, produced, before) = join_reporting(worker, "the worker must not panic");
 
     cf152_p1_mining_made_measurable_progress(&seen, STALL);
     cf152_p2_the_surface_answered_while_mining(&samples, ANSWER_WITHIN);
@@ -4413,7 +4521,7 @@ fn cf152_negative_controls_a_stalled_miner_and_a_silent_surface_are_both_refused
         why.contains("round 3"),
         "the stall must name the last round it saw: {why}"
     );
-    holder.join().unwrap();
+    join_reporting(holder, "the holder thread");
 
     // (2) A SURFACE THAT ACCEPTS AND NEVER ANSWERS, driven through the REAL
     //     pipeline: the same `flood_watched` the corrected test uses, the same
@@ -4453,11 +4561,11 @@ fn cf152_negative_controls_a_stalled_miner_and_a_silent_surface_are_both_refused
     };
     std::thread::sleep(Duration::from_millis(900));
     sample_stop.store(true, Ordering::Relaxed);
-    let silent_samples = sampler.join().unwrap();
+    let silent_samples = join_reporting(sampler, "the sampler thread");
     flood_stop.store(true, Ordering::Relaxed);
-    let answered_by_the_silent = traffic.join().unwrap();
+    let answered_by_the_silent = join_reporting(traffic, "the traffic thread");
     keep.store(true, Ordering::Relaxed);
-    let accepted = keeper.join().unwrap();
+    let accepted = join_reporting(keeper, "the keeper thread");
     assert!(
         accepted > 0,
         "the silent listener never accepted a connection, so the refusal below would be a \
@@ -5878,7 +5986,7 @@ fn a_send_is_refused_until_a_peer_has_really_answered_recently() {
         drop(conns);
     });
     a.sync_once().unwrap();
-    hold.join().unwrap();
+    join_reporting(hold, "the hold thread");
     assert_eq!(class(&a), "not-synchronized");
     assert!(a.last_peer_answered.is_none());
 
@@ -6081,7 +6189,7 @@ fn concurrent_requests_are_handled_four_per_round_without_sharing_a_coin() {
         })
         .collect();
     for w in writers {
-        w.join().unwrap();
+        join_reporting(w, "the w thread");
     }
 
     // THE DIAGNOSTIC IS THE POINT OF THESE THREE LINES NOW (Codex Cycle 13,
@@ -6694,7 +6802,7 @@ mod h5 {
             "{:?}",
             t.elapsed()
         );
-        assert!(pulling.join().unwrap().failed);
+        assert!(join_reporting(pulling, "the pulling thread").failed);
         node.shutdown().unwrap();
     }
 
@@ -6793,7 +6901,7 @@ mod h5 {
         assert!(wrote.is_err());
         assert!(took < Duration::from_secs(5), "{took:?}");
         drop(s);
-        held.join().unwrap();
+        join_reporting(held, "the held thread");
     }
 
     #[test]
@@ -6837,7 +6945,7 @@ mod h5 {
         // And the status view answers.
         assert!(node.status().is_ok());
         assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
-        assert!(pulling.join().unwrap().failed);
+        assert!(join_reporting(pulling, "the pulling thread").failed);
         node.shutdown().unwrap();
     }
 
@@ -6872,7 +6980,7 @@ mod h5 {
                 break;
             }
         }
-        stopper.join().unwrap();
+        join_reporting(stopper, "the stopper thread");
         // Header, body and relay sessions, each bounded: local sends and mining
         // ran within one round, and the stop request ended the loop after it.
         assert!(
@@ -9662,7 +9770,7 @@ fn a_node_waits_out_a_transient_chain_lock_holder() {
     let t0 = Instant::now();
     let waited = Node::open_with_lock_wait(cfg.clone(), None, Duration::from_secs(5));
     let took = t0.elapsed();
-    releaser.join().unwrap();
+    join_reporting(releaser, "the releaser thread");
     assert!(
         waited.is_ok(),
         "a node must wait out a reader that is letting go; it refused after {took:?}: {:?}",

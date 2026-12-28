@@ -61,6 +61,21 @@ reproduce is the one in the first row of the next section.
 | debug | `windows-latest`, EPYC 9V74 | 4 | 108.0 s, 108.2 s, 108.9 s | met, 10% margin |
 | debug | `windows-latest`, EPYC 9V74, in the full suite | 4 | 125.1 s | **exceeded** |
 | debug | `windows-latest`, EPYC 9V74 | 4 | 138.7 s, 139.4 s, 140.4 s | **exceeded** |
+| **release** | **`windows-latest`, EPYC 9V74** | **4** | **1.69 s, 1.74 s, 1.82 s** | **met, ~66x margin** |
+| debug | `windows-latest`, EPYC 9V74, same job, same hour | 4 | 123.9 s, 124.4 s, 126.8 s | **exceeded** |
+
+The last two rows are the same job of the same run, on the same runner, minutes
+apart: run 52192150065, `genesis proof-of-work cost, measured alone`. That is
+the comparison this document exists to make, and it is not an inference from two
+environments. The profile that ships finished in **1.7 seconds**; the profile
+nobody ships took **125 seconds** and exceeded the budget three times out of
+three. The ratio between them on that runner is about **71x**.
+
+Across every hosted debug measurement now recorded the figures are 108, 108,
+109, 124, 124, 125, 127, 139, 139 and 140 seconds -- a spread that **brackets
+the 120 s line**, which is why a debug figure from a hosted runner decides
+nothing in either direction. A release figure on the same runner is nowhere near
+it.
 
 The release figure is 2026-12-28, on the reference machine, three consecutive
 runs. The debug figures are from runs 52046570964, 52145838882 and 52149274433
