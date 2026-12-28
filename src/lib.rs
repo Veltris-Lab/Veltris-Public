@@ -63,6 +63,36 @@ pub mod network;
 pub mod p2p;
 pub mod pow_compare;
 pub mod proc_lock;
+/// RELEASE SIGNATURE VERIFICATION — ported unchanged from the preserved
+/// `d5095b6` restoration source on 2026-12-29, on branch
+/// `restoration/release-verify-2026-12-29`.
+///
+/// Both files are byte-identical to that source (SHA-256 verified), so the diff
+/// is reviewable against it rather than against a rewrite. The gap it fills is
+/// open in this candidate: a search of `src/` for `minisign` or
+/// `detached signature` returns nothing, so a downloader had to install
+/// minisign to authenticate a release at all, and most will not.
+///
+/// **No trusted key is embedded by this port.** `verify_manifest` takes a
+/// [`release_verify::TrustedKey`]; supplying a production one is owner-authorized
+/// release signing and is a separate, later step. Nothing here signs, publishes,
+/// or closes M-26 — a verifier nobody runs authenticates nothing.
+///
+/// The original declaration's own sentence, kept because it is exact:
+/// **"Verifies only: it contains no signing function, and no release key is
+/// trusted by this build."**
+pub mod release_verify;
+/// The cross-check against REAL minisign output. The fifteen ported tests build
+/// their own key and signature text, so they prove the verifier agrees with this
+/// crate's idea of the format — not that the format is minisign's. These verify
+/// fixtures produced by minisign 2.0.1 with two disposable keys, both destroyed
+/// after signing.
+#[cfg(test)]
+#[path = "release_verify_minisign_tests.rs"]
+mod release_verify_minisign_tests;
+#[cfg(test)]
+#[path = "release_verify_tests.rs"]
+mod release_verify_tests;
 pub mod reorg;
 pub mod rpc;
 pub mod storage_v2;
