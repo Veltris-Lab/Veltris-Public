@@ -294,7 +294,7 @@ $rewritten = 0
 # UTF-8 WITHOUT A BOM, EXPLICITLY, FOR BOTH DIRECTIONS. The first version of
 # this read with `Get-Content -Raw`, which in PowerShell 5.1 decodes using the
 # system ANSI codepage, and wrote back as UTF-8. Every rewritten document came
-# out double-encoded: `§12` in the source shipped as `Â§12`, C2 A7 becoming
+# out double-encoded: `§12` in the source shipped as `§12`, C2 A7 becoming
 # C3 82 C2 A7. The bundle built, the links worked, and the prose was damaged.
 # The shell packager never had this problem because `cat` moves bytes.
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -338,7 +338,7 @@ foreach ($f in (Get-ChildItem -Path $OutDir -Recurse -File -Filter '*.md' | Sort
         # THE NON-ASCII BYTES MUST SURVIVE THE REWRITE UNCHANGED. Replacing a
         # link substitutes ASCII for ASCII, so the number of bytes >= 0x80 in a
         # document cannot change. Double-encoding doubles them, which is how the
-        # `Â§` damage above would be caught if a future edit reintroduces it --
+        # `§` damage above would be caught if a future edit reintroduces it --
         # and a damaged document is still valid UTF-8, so decoding it proves
         # nothing. Counted before the write, against what is about to be written.
         $before = @([IO.File]::ReadAllBytes($f.FullName) | Where-Object { $_ -ge 0x80 }).Count

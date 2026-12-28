@@ -1,4 +1,4 @@
-# focused.yml â€” narrowly scoped hosted checks, run by hand only.
+# focused.yml — narrowly scoped hosted checks, run by hand only.
 #
 # WHY THIS EXISTS. The authoritative acceptance in ci.yml builds and tests
 # everything on two platforms and takes hours. Four questions from run

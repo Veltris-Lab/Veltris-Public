@@ -665,7 +665,7 @@ fn a_budget_that_fits_one_request_is_not_overspent_by_many() {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 127 M5 â€” source attribution, the kill switch, and retention
+// Phase 127 M5 — source attribution, the kill switch, and retention
 // ---------------------------------------------------------------------------
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -980,7 +980,7 @@ fn the_kill_switch_refuses_payouts_records_them_and_is_reversible() {
         refused.body
     );
 
-    // The read routes must keep answering â€” the whole point of a switch that is
+    // The read routes must keep answering — the whole point of a switch that is
     // not "stop the process".
     let status = super::server::route(&faucet, now + 1, "GET", "/status", "203.0.113.2", "");
     assert_eq!(status.code, 200);

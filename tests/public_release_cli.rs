@@ -128,8 +128,8 @@ fn with_spare_ports(path: &Path) {
 /// | `veltris-private-testnet-1` | 256 KiB | 4,096 | ~13 |
 /// | `veltris-public-testnet-1` | 16 MiB | 524,288 | **1,633** |
 ///
-/// `testnet.rs` states the intent in its own table â€” "memory-hard in shape,
-/// laptop-friendly in cost" â€” while the public testnet runs mainnet's
+/// `testnet.rs` states the intent in its own table — "memory-hard in shape,
+/// laptop-friendly in cost" — while the public testnet runs mainnet's
 /// parameters by the owner's decision of 2026-10-14. Both share
 /// `GENESIS_TARGET` of 2^248, so a block needs about 256 hashes on either: a
 /// few seconds on one, and roughly seven minutes on the other in a debug test

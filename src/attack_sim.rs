@@ -12,7 +12,7 @@
 //! faucet, push, all (default).
 //! Output: <out>/report.json and <out>/logs/<scenario>.log (default out = attack-sim).
 //!
-//! It changes no consensus, PoW, or wallet behavior â€” it only attacks.
+//! It changes no consensus, PoW, or wallet behavior — it only attacks.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -59,7 +59,7 @@ enum Outcome {
     Survived,
     /// A positive control (a valid operation that must succeed) worked.
     ControlOk,
-    /// An invalid block/tx was ACCEPTED â€” a critical consensus failure.
+    /// An invalid block/tx was ACCEPTED — a critical consensus failure.
     AcceptedInvalid(String),
     /// Node state diverged from what a correct node would hold.
     Divergence(String),
@@ -117,7 +117,7 @@ impl Harness {
             if note.is_empty() {
                 String::new()
             } else {
-                format!(" â€” {note}")
+                format!(" — {note}")
             }
         ));
         self.details.push(json!({
@@ -143,7 +143,7 @@ impl Harness {
 
     /// Run one attack, catching panics as crashes.
     ///
-    /// The expectation is "reject/survive" â€” the default for an attack that
+    /// The expectation is "reject/survive" — the default for an attack that
     /// must not work.
     fn run<F: FnOnce() -> Outcome>(&mut self, name: &str, f: F) {
         self.run_expecting(name, "reject/survive", f);
@@ -802,7 +802,7 @@ fn scenario_p2p(h: &mut Harness, rng: &mut Rng, iterations: u64) {
         ok
     };
 
-    // 1. Malformed JSON lines (fuzzed) â€” server must not crash.
+    // 1. Malformed JSON lines (fuzzed) — server must not crash.
     for i in 0..iterations {
         let a = addr.clone();
         h.run(&format!("malformed_json_{i}"), || {
@@ -1141,7 +1141,7 @@ fn scenario_connections(h: &mut Harness, _rng: &mut Rng) {
     }
 
     // 4. Single-IP saturation: with a per-IP cap below the total, one host (the
-    //    loopback source) may hold only its per-IP share â€” the rest of the total
+    //    loopback source) may hold only its per-IP share — the rest of the total
     //    allowance stays free for other hosts. This is the core per-IP defense.
     {
         let per_ip = 4usize;
@@ -1224,7 +1224,7 @@ fn scenario_rpc(h: &mut Harness, rng: &mut Rng, iterations: u64) {
         veltris::rpc::route(method, url, body, &chain, &pool, &book, &node_wallet)
     };
 
-    // 1. Malformed / oversized / fuzzed request bodies â€” never panic, never 5xx-crash.
+    // 1. Malformed / oversized / fuzzed request bodies — never panic, never 5xx-crash.
     for i in 0..iterations {
         h.run(&format!("malformed_rpc_body_{i}"), || {
             let n = rng.below(500) as usize;
@@ -1433,7 +1433,7 @@ fn scenario_wallet(h: &mut Harness, _rng: &mut Rng) {
         std::fs::write(cdir.join("chain.json"), b"@@@ not json @@@").unwrap();
         let r = Chain::load_on_network(&cdir, Network::Testnet);
         let _ = std::fs::remove_dir_all(&cdir);
-        // Either a clean error or a rebuilt genesis chain â€” never a panic.
+        // Either a clean error or a rebuilt genesis chain — never a panic.
         match r {
             Err(_) => Outcome::Rejected,
             Ok(c) if c.height() == 0 => Outcome::Rejected,
@@ -1670,7 +1670,7 @@ fn raw_send_big_line(addr: &str, total: usize) -> std::io::Result<()> {
     while sent < total {
         match s.write_all(&chunk) {
             Ok(()) => sent += chunk.len(),
-            Err(_) => break, // server closed the connection after the cap â€” expected
+            Err(_) => break, // server closed the connection after the cap — expected
         }
     }
     Ok(())
@@ -1773,8 +1773,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
 //
 // The faucet is the one service that gives away an asset on request, so these
 // attacks go through the **public HTTP surface** rather than the library API.
-// What is asserted is not that the control logic is correct â€” the library
-// tests do that â€” but that the control survives hostile input arriving the way
+// What is asserted is not that the control logic is correct — the library
+// tests do that — but that the control survives hostile input arriving the way
 // a stranger's input actually arrives.
 //
 // Every scenario is paired with a **bypass demonstration**: the same attack
@@ -1789,7 +1789,7 @@ use veltris::net_hardening::{Hardening, HardeningLimits, ServiceKind};
 /// A funded faucet on a fresh directory.
 ///
 /// Funded from the genesis allocation, which belongs to the published testnet
-/// faucet key â€” the key this binary refuses to compile in, supplied the way an
+/// faucet key — the key this binary refuses to compile in, supplied the way an
 /// operator supplies theirs: through a key file.
 fn faucet_fixture(tag: &str, tune: impl FnOnce(&mut FaucetConfig)) -> (SharedFaucet, PathBuf) {
     use veltris::econ_node::{Node, NodeConfig, WalletEncryption};
@@ -1953,7 +1953,7 @@ fn scenario_faucet(h: &mut Harness, _rng: &mut Rng) {
             }
             if last_source(&shared) != "127.0.0.1" {
                 return Outcome::AcceptedInvalid(format!(
-                    "attributed to {} â€” a header from an untrusted peer was believed",
+                    "attributed to {} — a header from an untrusted peer was believed",
                     last_source(&shared)
                 ));
             }
@@ -1974,7 +1974,7 @@ fn scenario_faucet(h: &mut Harness, _rng: &mut Rng) {
     // ---- F-1b: the same attack with the peer TRUSTED (bypass demo) --------
     //
     // Nothing changes but who is trusted. The forged header is now honoured
-    // and the second payout goes through â€” which is what proves F-1 has teeth.
+    // and the second payout goes through — which is what proves F-1 has teeth.
     {
         let (shared, dir) = faucet_fixture("f1b", |_| {});
         let (server, addr) = faucet_server(&shared, trusted.clone(), 240, 60);
@@ -2690,7 +2690,7 @@ fn scenario_faucet(h: &mut Harness, _rng: &mut Rng) {
                         "a 40-request burst against a bucket of 8 produced no refusals".into(),
                     );
                 }
-                // A different attributed client must be unaffected â€” the bucket is
+                // A different attributed client must be unaffected — the bucket is
                 // per client, not per connection.
                 let (code, _) = http_call(
                     addr,
@@ -2823,7 +2823,7 @@ fn scenario_faucet(h: &mut Harness, _rng: &mut Rng) {
     // ---- F-12: the ledger becomes unwritable ------------------------------
     //
     // The ledger is the safety mechanism: a payout that cannot be accounted
-    // for must not happen. The sharp claim is the second one â€” that no
+    // for must not happen. The sharp claim is the second one — that no
     // transaction reaches the mempool when the record could not be written.
     {
         let (shared, dir) = faucet_fixture("f12", |c| {
@@ -3426,7 +3426,7 @@ fn main() -> std::process::ExitCode {
     std::fs::create_dir_all(&logs_dir).expect("create attack-sim logs dir");
 
     println!(
-        "Veltris attack-sim â€” scenarios {scenarios:?}, seed {}, iterations {}",
+        "Veltris attack-sim — scenarios {scenarios:?}, seed {}, iterations {}",
         args.seed, args.iterations
     );
 

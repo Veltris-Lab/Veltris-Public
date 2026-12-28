@@ -17,7 +17,7 @@ thread_local! {
 }
 
 /// A directory no other run can collide with (Windows recycles pids, and these
-/// outlive the run â€” the Phase-115 lesson).
+/// outlive the run — the Phase-115 lesson).
 fn tmpdir(tag: &str) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
@@ -87,9 +87,7 @@ fn join_reporting<T>(h: std::thread::JoinHandle<T>, what: &str) -> T {
                 .downcast_ref::<&'static str>()
                 .map(|s| (*s).to_string())
                 .or_else(|| p.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| {
-                    "a panic payload that is neither &str nor String".to_string()
-                });
+                .unwrap_or_else(|| "a panic payload that is neither &str nor String".to_string());
             panic!("{what} PANICKED: {msg}");
         }
     }
@@ -119,19 +117,22 @@ fn cycle25_item8_a_panicking_test_thread_now_names_its_own_cause() {
     // `panic!` with a bare literal carries a &'static str; with format
     // arguments it carries a String. Both are what a test actually hits.
     let literal = std::thread::spawn(|| panic!("a &str cause"));
-    let from_literal =
-        catch_unwind(AssertUnwindSafe(|| join_reporting(literal, "the literal thread")))
-            .expect_err("join_reporting must propagate a panicking thread");
+    let from_literal = catch_unwind(AssertUnwindSafe(|| {
+        join_reporting(literal, "the literal thread")
+    }))
+    .expect_err("join_reporting must propagate a panicking thread");
 
     let formatted = std::thread::spawn(|| panic!("a {} cause", "String"));
-    let from_formatted =
-        catch_unwind(AssertUnwindSafe(|| join_reporting(formatted, "the formatted thread")))
-            .expect_err("join_reporting must propagate a panicking thread");
+    let from_formatted = catch_unwind(AssertUnwindSafe(|| {
+        join_reporting(formatted, "the formatted thread")
+    }))
+    .expect_err("join_reporting must propagate a panicking thread");
 
     let exotic = std::thread::spawn(|| std::panic::panic_any(42u32));
-    let from_exotic =
-        catch_unwind(AssertUnwindSafe(|| join_reporting(exotic, "the exotic thread")))
-            .expect_err("join_reporting must propagate a panicking thread");
+    let from_exotic = catch_unwind(AssertUnwindSafe(|| {
+        join_reporting(exotic, "the exotic thread")
+    }))
+    .expect_err("join_reporting must propagate a panicking thread");
 
     std::panic::set_hook(previous);
 
@@ -200,7 +201,7 @@ fn sync_to_height(node: &mut Node, height: u64, rounds: usize) {
 #[test]
 fn the_testnet_genesis_is_pinned_and_valid() {
     // The pinned nonce is the first that works, and the pinned hash is its
-    // digest â€” so every node builds a byte-identical genesis.
+    // digest — so every node builds a byte-identical genesis.
     let (nonce, hash) = testnet::grind_genesis();
     assert_eq!(nonce, testnet::GENESIS_NONCE);
     assert_eq!(hex::encode(hash), testnet::GENESIS_HASH_HEX);
@@ -391,7 +392,7 @@ fn fleet(tag: &str, n: usize) -> Vec<(Node, PathBuf)> {
         .map(|(node, _)| node.relay_addr().unwrap().to_string())
         .collect();
     // Each transport gets its own list (Phase 123). Before that the relay
-    // addresses went into `seeds`, which merged them into the one peer list â€”
+    // addresses went into `seeds`, which merged them into the one peer list —
     // and both transports then dialled both ports. That is finding F-2, written
     // into a test helper.
     for (i, (node, _)) in nodes.iter_mut().enumerate() {
@@ -641,7 +642,7 @@ fn the_index_follows_mining_and_survives_a_restart() {
     node.shutdown().unwrap();
     assert!(cfg.index_path().exists(), "the index is persisted");
 
-    // Reopened from disk, not rebuilt â€” and identical either way.
+    // Reopened from disk, not rebuilt — and identical either way.
     let node = Node::open(cfg.clone()).unwrap();
     assert_eq!(node.explorer().unwrap().commitment(), commitment);
     assert_eq!(node.status().unwrap().indexed_height, Some(3));
@@ -665,7 +666,7 @@ fn the_index_follows_mining_and_survives_a_restart() {
 /// reachable but slow.
 ///
 /// It closes on its own rather than waiting for the client's 30-second timeout,
-/// so the test finishes in seconds either way â€” what is measured is whether
+/// so the test finishes in seconds either way — what is measured is whether
 /// *this* node can still be served meanwhile, not how long the stall lasts.
 struct BlackHole {
     addr: std::net::SocketAddr,
@@ -732,7 +733,7 @@ fn synchronization_never_holds_the_chain_lock_across_network_io() {
     });
 
     // While that round is stalled on an unresponsive peer, the chain must stay
-    // available â€” this is exactly what the listener needs to answer a peer.
+    // available — this is exactly what the listener needs to answer a peer.
     // Under the old code this loop blocked for the whole round.
     std::thread::sleep(Duration::from_millis(150));
     let mut worst = Duration::ZERO;
@@ -755,7 +756,7 @@ fn synchronization_never_holds_the_chain_lock_across_network_io() {
     assert!(stats.holds > 0, "the round did take the lock at least once");
     assert!(
         stats.max_micros < 250_000,
-        "longest single hold was {}us â€” network I/O is happening under the lock",
+        "longest single hold was {}us — network I/O is happening under the lock",
         stats.max_micros
     );
     node.shutdown().unwrap();
@@ -795,7 +796,7 @@ fn two_nodes_synchronizing_from_each_other_both_progress() {
     assert_eq!(a.status().unwrap().tip, b.status().unwrap().tip);
     assert!(
         took < Duration::from_secs(20),
-        "reciprocal synchronization took {took:?} â€” it is waiting out socket timeouts"
+        "reciprocal synchronization took {took:?} — it is waiting out socket timeouts"
     );
     a.shutdown().unwrap();
     b.shutdown().unwrap();
@@ -826,7 +827,7 @@ fn a_pinned_block_port_is_never_dialled_for_relay() {
     cfg.peers = vec!["127.0.0.1:9101".to_string()];
 
     // The F-2 case: one address, an explicit port, no relay list. That port
-    // names a block listener, so relay must not dial it â€” sending relay frames
+    // names a block listener, so relay must not dial it — sending relay frames
     // there is what earned a well-behaved peer a malformed-packet score.
     assert_eq!(cfg.peers_for(Transport::Blocks), vec!["127.0.0.1:9101"]);
     assert!(cfg.peers_for(Transport::Relay).is_empty());
@@ -869,7 +870,7 @@ fn a_configuration_written_before_relay_peers_existed_still_loads() {
 #[test]
 fn a_mixed_transport_fleet_relays_without_a_single_malformed_frame() {
     let mut nodes = fleet("f2_mixed", 3);
-    // Every node has a different, OS-assigned pair of ports â€” the shape that
+    // Every node has a different, OS-assigned pair of ports — the shape that
     // produced the cross-talk. The faucet key funds the payment.
     nodes[0]
         .0
@@ -964,7 +965,7 @@ fn shutdown_is_bounded_and_releases_the_data_directory() {
     );
     assert!(
         report.elapsed_ms < 5_000,
-        "shutdown took {}ms â€” it is waiting out a socket timeout",
+        "shutdown took {}ms — it is waiting out a socket timeout",
         report.elapsed_ms
     );
     assert!(report.index_saved && report.wallet_saved);
@@ -1172,7 +1173,7 @@ fn advisories_flag_the_quiet_mistakes_without_refusing_them() {
     );
 
     // A node configured to be reachable, with a peer and hardening on, has
-    // nothing to say. The peer is a bare host â€” the ordinary case, where both
+    // nothing to say. The peer is a bare host — the ordinary case, where both
     // transports find it on their own default ports.
     let mut good = sample_config();
     good.services.bind_address = "0.0.0.0".into();
@@ -1224,7 +1225,7 @@ fn every_error_renders_as_a_sentence_not_a_debug_dump() {
 /// locked step: build a template from this chain and mempool, then grind it.
 ///
 /// This is the reference answer. `mine_once` must produce the same block, or
-/// moving the grind changed consensus-visible output â€” which is the one thing
+/// moving the grind changed consensus-visible output — which is the one thing
 /// this change may not do.
 fn reference_block(node: &Node, now: u64) -> (Vec<u8>, [u8; 32]) {
     use crate::block_template::{BlockTemplateBuilder, TemplateConfig, mine_template};
@@ -1292,7 +1293,7 @@ fn mining_holds_the_chain_lock_for_a_fraction_of_a_round() {
     assert!(stats.holds >= 10, "two holds per round: {stats:?}");
     assert!(
         Duration::from_micros(stats.total_micros) < rounds,
-        "the lock was held for {}us of a {}us mining run â€” the grind is still \
+        "the lock was held for {}us of a {}us mining run — the grind is still \
          inside it",
         stats.total_micros,
         rounds.as_micros()
@@ -1398,7 +1399,7 @@ fn a_peer_can_synchronize_from_a_continuously_mining_node() {
         advances >= owed,
         "the follower received {advances} of the {available} block(s) its peer \
          had committed when it last asked, reaching height {reached}; the miner \
-         committed {total_committed} in all â€” a starved listener leaves it at 0"
+         committed {total_committed} in all — a starved listener leaves it at 0"
     );
     // And the miner really was mining throughout, not idle.
     let mined_to = miner.status().unwrap().height;
@@ -2019,9 +2020,16 @@ fn testnet_facing_messages_are_unchanged_by_profiles() {
     };
     assert_eq!(
         format!("{payout}"),
+        // THE EM-DASH IS U+2014 AND MUST STAY THAT WAY. This assertion compares
+        // a literal against the node's own message, so a mis-encoded character
+        // here fails the test while telling the reader only that two
+        // near-identical strings differ. It was mis-encoded in 502ff04 by an
+        // edit to this file that had nothing to do with this test, and no
+        // focused run could see it: the focused workflow runs cf151, cf152,
+        // sq840 and sq841 by name, and this test only runs in a full suite.
         "payout_address is not usable on this network (WrongNetwork). It must be \
-         a veltris-private-testnet-1 address â€” run `veltris-node address` to see \
-         this node's own."
+         a veltris-private-testnet-1 address \u{2014} run `veltris-node address` to \
+         see this node's own."
     );
 }
 
@@ -2228,7 +2236,7 @@ fn an_invalid_pushed_transaction_is_never_admitted_and_its_sender_is_scored() {
     assert_eq!(
         delivery,
         Some(TxMessage::InventoryTx(vec![bad.txid()])),
-        "received â€” which is not accepted"
+        "received — which is not accepted"
     );
 
     b.relay_once().unwrap();
@@ -2863,7 +2871,7 @@ fn the_ancestry_walk_is_bounded() {
     d.shutdown().unwrap();
 }
 
-// ============ P2P-5 â€” adversarial regression (loopback, mechanism only) ============
+// ============ P2P-5 — adversarial regression (loopback, mechanism only) ============
 
 use crate::tx_net::PushedTx;
 
@@ -3240,7 +3248,13 @@ fn flood(
     seed: u8,
     stop: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<u64> {
-    flood_watched(addr, blocks, seed, stop, Arc::new(SurfaceWitness::default()))
+    flood_watched(
+        addr,
+        blocks,
+        seed,
+        stop,
+        Arc::new(SurfaceWitness::default()),
+    )
 }
 
 /// WHAT A FLOOD CLIENT CAN HONESTLY SAY ABOUT THE SURFACE: how many requests
@@ -3318,7 +3332,9 @@ fn witness_surface(
                 let mut id = [0xA1u8; 32];
                 id[..8].copy_from_slice(&n.to_le_bytes());
                 live.asked.fetch_add(1, Ordering::Relaxed);
-                if s.write_all(&encode_tx(&TxMessage::Announcement(id))).is_err() {
+                if s.write_all(&encode_tx(&TxMessage::Announcement(id)))
+                    .is_err()
+                {
                     live.closed.fetch_add(1, Ordering::Relaxed);
                     break;
                 }
@@ -4365,10 +4381,7 @@ struct Sample {
 ///
 /// Returns how many requests were answered and the longest the surface went
 /// without answering one, or says why it is unresponsive.
-fn responsiveness_verdict(
-    samples: &[Sample],
-    within: Duration,
-) -> Result<Responsiveness, String> {
+fn responsiveness_verdict(samples: &[Sample], within: Duration) -> Result<Responsiveness, String> {
     let Some(last) = samples.last().copied() else {
         return Err(
             "the surface was never sampled, so responsiveness is NOT VERIFIED and must not be \
@@ -4569,7 +4582,10 @@ fn cf152_p4_real_blocks_were_produced(
     );
     for (i, m) in produced.iter().enumerate() {
         let height = (i + 1) as u64;
-        assert_eq!(m.header.height, height, "block {height} is at the wrong height");
+        assert_eq!(
+            m.header.height, height,
+            "block {height} is at the wrong height"
+        );
         assert!(
             !m.body.transactions.is_empty(),
             "block {height} carries no coinbase"
@@ -4888,20 +4904,15 @@ fn cf152_negative_controls_a_stalled_miner_and_a_silent_surface_are_both_refused
     // failed this property on a hosted runner for a window in which the
     // clients were not sending.
     let long = STALL.as_millis() as u64 + 1_000;
-    let starved = responsiveness_verdict(
-        &[sample(5, 5, 0), sample(5, 5, long)],
-        STALL,
-    )
-    .expect("a window in which the CLIENT sent nothing must not be charged to the node");
+    let starved = responsiveness_verdict(&[sample(5, 5, 0), sample(5, 5, long)], STALL)
+        .expect("a window in which the CLIENT sent nothing must not be charged to the node");
     assert!(
         starved.silent < STALL && starved.unmeasured >= STALL,
         "a client that sent nothing must be recorded as unmeasured, not as silence: {starved:?}"
     );
-    let genuinely_silent = responsiveness_verdict(
-        &[sample(5, 5, 0), sample(5_000, 5, long)],
-        STALL,
-    )
-    .expect_err("a node asked thousands of times that answers nothing must be REFUSED");
+    let genuinely_silent =
+        responsiveness_verdict(&[sample(5, 5, 0), sample(5_000, 5, long)], STALL)
+            .expect_err("a node asked thousands of times that answers nothing must be REFUSED");
     assert!(
         genuinely_silent.contains("WENT UNRESPONSIVE"),
         "the refusal must name unresponsiveness: {genuinely_silent}"
@@ -4920,8 +4931,18 @@ fn cf152_negative_controls_a_stalled_miner_and_a_silent_surface_are_both_refused
     // reported as having found the node unresponsive.
     let refused = responsiveness_verdict(
         &[
-            Sample { asked: 1, answered: 0, closed: 1, at: Duration::ZERO },
-            Sample { asked: 839, answered: 0, closed: 60, at: Duration::from_millis(long) },
+            Sample {
+                asked: 1,
+                answered: 0,
+                closed: 1,
+                at: Duration::ZERO,
+            },
+            Sample {
+                asked: 839,
+                answered: 0,
+                closed: 60,
+                at: Duration::from_millis(long),
+            },
         ],
         STALL,
     )
@@ -4932,8 +4953,18 @@ fn cf152_negative_controls_a_stalled_miner_and_a_silent_surface_are_both_refused
     );
     let hung = responsiveness_verdict(
         &[
-            Sample { asked: 1, answered: 0, closed: 0, at: Duration::ZERO },
-            Sample { asked: 839, answered: 0, closed: 0, at: Duration::from_millis(long) },
+            Sample {
+                asked: 1,
+                answered: 0,
+                closed: 0,
+                at: Duration::ZERO,
+            },
+            Sample {
+                asked: 839,
+                answered: 0,
+                closed: 0,
+                at: Duration::from_millis(long),
+            },
         ],
         STALL,
     )
@@ -4945,8 +4976,18 @@ fn cf152_negative_controls_a_stalled_miner_and_a_silent_surface_are_both_refused
     // The same distinction inside a gap, not just at the end of the window.
     let gap_refused = responsiveness_verdict(
         &[
-            Sample { asked: 1, answered: 1, closed: 0, at: Duration::ZERO },
-            Sample { asked: 50, answered: 1, closed: 9, at: Duration::from_millis(long) },
+            Sample {
+                asked: 1,
+                answered: 1,
+                closed: 0,
+                at: Duration::ZERO,
+            },
+            Sample {
+                asked: 50,
+                answered: 1,
+                closed: 9,
+                at: Duration::from_millis(long),
+            },
         ],
         STALL,
     )
@@ -5091,7 +5132,7 @@ fn a_mixed_fleet_of_older_and_newer_nodes_converges_on_blocks_and_transactions()
     }
 }
 
-// ============ veltris-node send (local request â†’ node â†’ mempool â†’ relay) ============
+// ============ veltris-node send (local request → node → mempool → relay) ============
 
 use super::send::{self as send_req, SendRequestFile, SendResultFile, SendStatus, SignedJournal};
 
@@ -7680,9 +7721,9 @@ mod m13_policy {
         assert!(!cfg.to_toml().unwrap().contains("wallet"));
     }
 
-    /// A pre-M-13 directory whose node.toml is re-saved by the ordinary path â€”
+    /// A pre-M-13 directory whose node.toml is re-saved by the ordinary path —
     /// here `init_existing`, which writes node.toml when payout_address is
-    /// empty â€” still has no [wallet] afterwards.
+    /// empty — still has no [wallet] afterwards.
     #[test]
     fn m13_saving_a_legacy_config_never_adds_a_wallet_table() {
         let dir = initialised("m13_legacy_save", true);
@@ -7747,7 +7788,7 @@ mod m13_policy {
     }
 
     /// The legacy exception is an allowlist: mainnet is refused, and so is any
-    /// other profile that does not set the flag â€” being "not mainnet" is not
+    /// other profile that does not set the flag — being "not mainnet" is not
     /// enough.
     #[test]
     fn m13_the_legacy_exception_is_allowlisted_not_inferred() {
@@ -9976,7 +10017,7 @@ fn synchronized_is_not_a_claim_of_send_readiness() {
 // 1 start in 12 killed by a concurrent status -- in
 // evidence/70-node-sync-lock-race-reproduced.txt.
 
-/// `expect_err` without requiring `Node: Debug` â€” a started node owns
+/// `expect_err` without requiring `Node: Debug` — a started node owns
 /// listeners and threads, and nothing is gained by formatting one.
 fn must_refuse(r: Result<Node, NodeError>, what: &str) -> NodeError {
     match r {
@@ -10171,7 +10212,7 @@ fn a_node_waits_out_a_transient_chain_lock_holder() {
 }
 
 // ===========================================================================
-// CYCLE 13 â€” an answer is checked before it is believed
+// CYCLE 13 — an answer is checked before it is believed
 // ===========================================================================
 //
 // Codex, Cycle 12: "`econ_node/query.rs::read_query_result` deserializes a
@@ -11427,7 +11468,7 @@ fn sq711_recovery_does_not_contradict_a_terminal_refusal() {
 ///
 /// CYCLE 19, PRIORITY 2: "Specify whether already-signed journal replay is
 /// permitted while new signing is disabled, including its security
-/// implications." `CYCLE-19-SIGNING-TRUST.md` Â§3 is the specification; this is
+/// implications." `CYCLE-19-SIGNING-TRUST.md` §3 is the specification; this is
 /// the measurement behind it.
 ///
 /// Replay IS permitted, for the reasons in that document -- chiefly that it
@@ -12202,7 +12243,7 @@ fn sq720_the_idempotency_lifetime_covers_the_whole_replay_window() {
     //
     // The status is now `Indeterminate` rather than a terminal `Failed`,
     // because a transaction WAS signed under this id and a terminal failure
-    // means "nothing was spent". See `CYCLE-21-OPERATION-IDENTITY.md` Â§2.4.
+    // means "nothing was spent". See `CYCLE-21-OPERATION-IDENTITY.md` §2.4.
     let id_again = queue(&a, &request);
     assert_eq!(id_again, id, "the same operation ID");
     send_req::signing_reached::reset();
@@ -12256,7 +12297,7 @@ fn sq720_the_idempotency_lifetime_covers_the_whole_replay_window() {
     // protection. Cycle 22 closed the gap, so the assertion now describes a
     // node poorer than the one this crate ships, and it FAILED the cycle 22
     // acceptance run for exactly that reason -- in both gate runs, with
-    // `txid: Some(..)` and class "operation-retired". See evidence/189 Â§7.
+    // `txid: Some(..)` and class "operation-retired". See evidence/189 §7.
     //
     // THE REPLACEMENT IS STRICTLY STRONGER, AND THAT IS THE ONLY GROUND ON
     // WHICH A FAILING ASSERTION MAY BE REWRITTEN. The old assertion is
@@ -12272,15 +12313,15 @@ fn sq720_the_idempotency_lifetime_covers_the_whole_replay_window() {
     // correctly, for that design. I had exempted txid-bearing `{id}.op`
     // records from collection to make them true, which meant one file per
     // payment for the life of the node: unbounded storage, and a direct
-    // contradiction of `CYCLE-21-OPERATION-IDENTITY.md` Â§3.1. See
-    // evidence/170 Â§3. Cycle 22 delivers the same knowledge WITHOUT that
+    // contradiction of `CYCLE-21-OPERATION-IDENTITY.md` §3.1. See
+    // evidence/170 §3. Cycle 22 delivers the same knowledge WITHOUT that
     // cost: a tombstone of a few hundred bytes, bounded by
     // TOMBSTONE_TTL_SECS (86,400), MAX_TOMBSTONES (1024) and
     // MAX_TOMBSTONE_BYTES, retained while EITHER term says retain. A
     // bounded window is not an exemption, which is why the assertions can
     // come back now and could not then.
     //
-    // THE CONSEQUENCE, STATED AND NOT SLIPPED IN: Â§3.1 said an ID may be
+    // THE CONSEQUENCE, STATED AND NOT SLIPPED IN: §3.1 said an ID may be
     // reused once its records retire. It may now be reused once its records
     // retire AND its tombstone lapses. That narrowing IS Priority 1, and
     // `CYCLE-22-OPERATION-IDENTITY.md` carries it.
@@ -12937,7 +12978,7 @@ fn wl145_the_wallet_lock_serializes_every_writer_and_the_startup_sweep() {
 }
 
 // ===========================================================================
-// CYCLE 21 â€” REPRODUCTIONS OF THE SUPPLIED CYCLE 20 FINDINGS
+// CYCLE 21 — REPRODUCTIONS OF THE SUPPLIED CYCLE 20 FINDINGS
 //
 // Each test below asserts the CORRECT behaviour and therefore FAILS on the
 // frozen Cycle 20 source. That failure is the reproduction, and it is
@@ -15856,7 +15897,7 @@ mod interruption_tests {
     /// BETWEEN retiring an answer and retiring the identity record that
     /// belongs to it.
     ///
-    /// THIS IS THE ONE THAT MATTERS MOST. Everything Â§3 of
+    /// THIS IS THE ONE THAT MATTERS MOST. Everything §3 of
     /// `CYCLE-21-OPERATION-IDENTITY.md` derives rests on the pair retiring
     /// TOGETHER -- "removing them on the same pass under the same condition is
     /// what makes the two windows one window". An interruption between the two
@@ -16168,7 +16209,7 @@ mod interruption_tests {
 }
 
 // ===========================================================================
-// CYCLE 22 â€” REPRODUCTIONS OF THE SUPPLIED CYCLE 21 FINDINGS
+// CYCLE 22 — REPRODUCTIONS OF THE SUPPLIED CYCLE 21 FINDINGS
 //
 // Each test below asserts the CORRECT behaviour and therefore FAILS on the
 // frozen Cycle 21 source. That failure is the reproduction, recorded as
@@ -16188,7 +16229,7 @@ mod interruption_tests {
 /// executable again once its records retire."*
 ///
 /// WHY CYCLE 21 LEFT THIS OPEN DELIBERATELY, and why that is not a defence.
-/// `CYCLE-21-OPERATION-IDENTITY.md` Â§3.1 states that after full retirement an
+/// `CYCLE-21-OPERATION-IDENTITY.md` §3.1 states that after full retirement an
 /// ID may be reused and that this is NOT permanent exactly-once execution. So
 /// the behaviour was documented rather than hidden. It is still a lifecycle
 /// defect: the protection ends at a point no caller can observe, and what
@@ -16433,22 +16474,22 @@ fn sq750_a_retired_operation_id_cannot_execute_a_second_payment() {
 /// The first `let _` throws away the one fact the second line depends on. The
 /// module's own comment beside it says the pair must retire together and that
 /// "removing them on the same pass under the same condition is what makes the
-/// two windows one window" â€” and a discarded result means the two lines are
+/// two windows one window" — and a discarded result means the two lines are
 /// not under the same condition at all. The identity record is retired on the
 /// ASSUMPTION that the answer went.
 ///
 /// HOW THE FAILURE IS PRODUCED: WITH THE OPERATING SYSTEM, NOT A FAULT FLAG.
 /// The answer file is opened with a Windows share mode of 0, so no other
 /// handle may delete it. `Queue::remove` opens `ExistingForDelete` and that
-/// open fails. This is the real refusal a real sharing violation produces â€”
-/// an antivirus scan, a backup agent, an operator's editor â€” and it is the
+/// open fails. This is the real refusal a real sharing violation produces —
+/// an antivirus scan, a backup agent, an operator's editor — and it is the
 /// ordinary case this code has to survive, not an exotic one.
 ///
 /// WHY THE SURVIVING RECORD IS THE SAFE DIRECTION. Whatever the answer's
 /// deletion did, keeping `{id}.op` keeps the node's binding between the
 /// operation and the transaction it signed. Retiring it while the answer may
 /// still be there puts the pair into a state the module has no name for, and
-/// the next pass then retires the answer alone â€” reaching `sq750`'s state by
+/// the next pass then retires the answer alone — reaching `sq750`'s state by
 /// a second route, through a refusal nobody looked at.
 #[cfg(windows)]
 #[test]
@@ -16545,7 +16586,7 @@ fn sq753_the_identity_record_outlives_an_answer_whose_deletion_was_refused() {
     assert!(
         op_path.exists(),
         "THE IDENTITY RECORD MUST SURVIVE AN ANSWER WHOSE DELETION WAS REFUSED. \
-         The answer is still on disk â€” asserted above â€” so the pair has NOT \
+         The answer is still on disk — asserted above — so the pair has NOT \
          retired, and the record is the node's only binding from this operation \
          to the transaction it signed. `prune_send_dir` discards the result of \
          removing the answer and removes the record anyway, which is the \
@@ -16591,7 +16632,7 @@ fn sq753_the_identity_record_outlives_an_answer_whose_deletion_was_refused() {
     );
     assert!(
         !op_path.exists(),
-        "CONTROL: and the identity record retires WITH it, on the same pass â€” \
+        "CONTROL: and the identity record retires WITH it, on the same pass — \
          which is the property the module claims and the only way the two \
          windows are one window"
     );
@@ -18907,7 +18948,7 @@ fn sq784_a_refused_deletion_is_retried_by_the_sweep_and_not_by_the_pair_path() {
 /// "old-ID replay after pruning". Cycle 22's COUNT term is the thing being
 /// crossed: on that source, the 1,025th retirement evicted the first.
 ///
-/// WHY THE NUMBERS ARE ASSERTED AND NOT JUST PRINTED. Â§5 of
+/// WHY THE NUMBERS ARE ASSERTED AND NOT JUST PRINTED. §5 of
 /// `CYCLE-23-OPERATION-IDENTITY.md` states a per-tombstone size and derives a
 /// storage table from it, and a document that states a number the code has
 /// never been asked for is how a guarantee drifts away from its
@@ -19002,7 +19043,7 @@ fn sq785_high_volume_retirement_protects_the_oldest_id_and_its_cost_is_measured(
     );
     assert!(
         (100..1024).contains(&per),
-        "A TOMBSTONE IS A FEW HUNDRED BYTES, and Â§5 of the guarantee document \
+        "A TOMBSTONE IS A FEW HUNDRED BYTES, and §5 of the guarantee document \
          derives its storage table from that. Measured: {per} bytes. If this \
          fails, the table in that document is wrong and must be corrected \
          rather than the assertion widened"
@@ -19019,7 +19060,7 @@ fn sq785_high_volume_retirement_protects_the_oldest_id_and_its_cost_is_measured(
 /// rollback" and "upgrade from legacy records".
 ///
 /// THIS TEST ASSERTS A WEAKNESS. That is deliberate and it is the only
-/// honest way to hold Â§2 and Â§4.2 of `CYCLE-23-OPERATION-IDENTITY.md` to
+/// honest way to hold §2 and §4.2 of `CYCLE-23-OPERATION-IDENTITY.md` to
 /// account: both state that the guarantee is a property of ONE data
 /// directory's durable history, and a reader is entitled to know exactly what
 /// that excludes. If a later cycle closes either gap, this test fails and the
@@ -19036,7 +19077,7 @@ fn sq786_history_this_node_never_had_is_outside_the_guarantee() {
     // A Cycle 21 node retired `{id}.op` with no tombstone at all. After the
     // upgrade this node sees nothing for the id -- not a binding, not a
     // tombstone -- which is indistinguishable from an id never used, for the
-    // reason in Â§0: the record that would have told them apart is the one
+    // reason in §0: the record that would have told them apart is the one
     // that was never written.
     let (mut a, _dir) = start_node("sq786_a");
     let (b, _) = start_node("sq786_b");
@@ -19053,7 +19094,7 @@ fn sq786_history_this_node_never_had_is_outside_the_guarantee() {
         "AN ID WITH NO HISTORY ON THIS NODE IS ACCEPTED AS NEW, and it has to \
          be: refusing it would refuse every first payment this node is ever \
          asked to make. So an id a PREVIOUS build retired is admissible here, \
-         and Â§4.2 of the guarantee document says so in those words -- the \
+         and §4.2 of the guarantee document says so in those words -- the \
          guarantee begins at the identity epoch, not at the beginning of \
          time: {round:?}"
     );
@@ -19107,7 +19148,7 @@ fn sq786_history_this_node_never_had_is_outside_the_guarantee() {
         "A ROLLED-BACK DATA DIRECTORY PAYS AGAIN, and no node-side mechanism \
          can prevent it: the protection IS the durable record, so a restore \
          that removes the record removes the protection. {txid1} was the \
-         first payment. Â§2 of the guarantee document states this; this is the \
+         first payment. §2 of the guarantee document states this; this is the \
          assertion that keeps the statement true: {second:?}"
     );
     let doubled = answer(&c, &paid_id);
@@ -20590,7 +20631,7 @@ fn sq804_a_refused_answer_deletion_retries_onto_its_own_tombstone() {
 }
 
 // ===========================================================================
-// CYCLE 24 â€” PRIORITY 2. UNKNOWN SIGNING STATE MUST FAIL CLOSED
+// CYCLE 24 — PRIORITY 2. UNKNOWN SIGNING STATE MUST FAIL CLOSED
 //
 // The supplied finding is about one inference the module makes in two
 // different places, and both of them turn an ABSENCE into a MEASUREMENT:
@@ -21897,7 +21938,7 @@ fn sq820_mutation_control_the_expiry_reply_claims_non_execution_again() {
 }
 
 // ===========================================================================
-// CYCLE 24 â€” PRIORITY 3. RECORD AGREEMENT BEFORE RE-ADMISSION
+// CYCLE 24 — PRIORITY 3. RECORD AGREEMENT BEFORE RE-ADMISSION
 //
 // THE SUPPLIED FINDING, verbatim: "Codex confirmed that `finish_from_journal`
 // can re-admit a transaction before comparing the journal with the operation
@@ -22767,7 +22808,10 @@ fn sq840_retirement_cost_at_representative_record_counts_stays_within_its_ceilin
         // socket is what keeps a dial refused by the host from being read as a
         // retirement-cost failure.
         ready_deterministically(&mut a);
-        refresh_send_readiness(&mut a, &format!("scale {scale}: before the first round after a restart"));
+        refresh_send_readiness(
+            &mut a,
+            &format!("scale {scale}: before the first round after a restart"),
+        );
         let started = std::time::Instant::now();
         a.process_send_requests(clock).unwrap();
         let first_round = started.elapsed();
@@ -22827,7 +22871,7 @@ fn sq840_retirement_cost_at_representative_record_counts_stays_within_its_ceilin
         );
         assert!(
             (100..1024).contains(&per),
-            "A TOMBSTONE IS A FEW HUNDRED BYTES -- measured: {per}. Â§5 of the \
+            "A TOMBSTONE IS A FEW HUNDRED BYTES -- measured: {per}. §5 of the \
              guarantee document derives its storage table from this figure, \
              so if it fails the table is wrong and the document must be \
              corrected rather than the assertion widened"
