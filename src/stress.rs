@@ -1251,6 +1251,226 @@ mod tests {
         let _ = std::fs::remove_dir_all(&wdir);
     }
 
+    // =====================================================================
+    // SX0xx — WHY AN UNACKNOWLEDGED ACCEPTANCE POISONS THE REST OF A WALLET'S
+    // SEQUENCE. Deterministic controls for the hosted Windows failure of
+    // `repeated_runs_on_reused_wallets_are_fully_accepted` at `220b8b6`.
+    //
+    // The hosted failure was 85/100 with 13 rejected and 2 RPC errors — and
+    // 85 + 13 + 2 = 100 exactly. The rejection sample was the client one nonce
+    // BEHIND ("wrong nonce: expected 14, got 13") and the RPC sample was a
+    // RESPONSE timeout (os error 10060), not a refused connection.
+    //
+    // The mechanism is in this file, at the `match submit_tx` above:
+    //
+    //   * `Accepted`  — `nonce += 1`.
+    //   * `Rejected`  — counted, nonce NOT advanced.
+    //   * `RpcError`  — counted, nonce NOT advanced.
+    //
+    // `RpcError` is an UNKNOWN outcome, not a known failure, and treating it as
+    // "not accepted" is the whole defect. When the node accepted the
+    // transaction and only the reply was lost, the node has consumed the nonce
+    // and the client has not. Every later transaction from that wallet then
+    // carries a consumed nonce, is correctly refused, and — because `Rejected`
+    // does not advance either — the wallet NEVER RECOVERS. One lost reply
+    // latches the remainder of that wallet's work.
+    //
+    // That is why two RPC errors produced thirteen rejections: two wallets
+    // latched partway through their ten transactions, and 2 + 13 = 15 is
+    // exactly the work those two wallets had left.
+    //
+    // THESE CONTROLS INJECT NOTHING AND RETRY NOTHING. They establish the two
+    // halves of the mechanism from the node's own behaviour, with no timing
+    // dependence, so the hosted failure can be read without waiting for it to
+    // recur. SX003 shows the resynchronization primitive the client already has
+    // and does not use after an unknown outcome.
+    //
+    // No shipping economic code is involved: `nonce` is prototype-only
+    // (`mempool.rs:262`), and `block_body.rs`, the economic transaction format,
+    // has no nonce field at all.
+    // =====================================================================
+
+    /// SX001 — a consumed nonce is refused, and the refusal names the nonce the
+    /// node expects. **This is the link between the two samples in the hosted
+    /// failure**: the rejection text can only be produced by a nonce the node
+    /// has already consumed, so its presence proves the earlier submission was
+    /// accepted however the reply ended up.
+    #[test]
+    fn sx001_a_consumed_nonce_is_refused_with_the_nonce_the_node_expects() {
+        let (rpc, chain, pool, node_wallet, dir) = live_rpc();
+        mine_blocks(&chain, &pool, &node_wallet, 2);
+        let wdir = temp_dir("sx001");
+        let wallets = generate_wallets(&wdir, 2).unwrap();
+        assert_eq!(fund_all(&rpc, &wallets, "1", "0.000001", 1), 2);
+        mine_blocks(&chain, &pool, &node_wallet, 1);
+
+        let sender = &wallets[0];
+        let recipient = wallets[1].address();
+        let start = get_balance(&rpc, &sender.address()).unwrap().next_nonce;
+
+        let mut tx = Tx::new_unsigned(sender.address(), recipient.clone(), 1_000, 100, start);
+        tx.sign(sender);
+        assert!(
+            matches!(submit_tx(&rpc, &tx), TxResult::Accepted),
+            "PRECONDITION: the first send at the node's own next_nonce is accepted"
+        );
+
+        // (a) THE IDENTICAL TRANSACTION AGAIN — a retry. The node is idempotent
+        //     about this and says so in its own words.
+        let mut retry = Tx::new_unsigned(sender.address(), recipient.clone(), 1_000, 100, start);
+        retry.sign(sender);
+        let retry_reason = match submit_tx(&rpc, &retry) {
+            TxResult::Rejected(reason) => reason,
+            TxResult::Accepted => panic!(
+                "a byte-identical resubmission must not be accepted twice; if it \
+                 is, duplicate suppression has gone"
+            ),
+            TxResult::RpcError(e) => panic!(
+                "the retry could not be submitted at all ({e}); on a local \
+                 loopback node with no concurrency that is an instrument fault, \
+                 not a result"
+            ),
+        };
+        assert_eq!(
+            retry_reason, "transaction is already pending",
+            "a RETRY of the same transaction is refused as a DUPLICATE"
+        );
+
+        // (b) THE NEXT TRANSACTION AT THE STALE NONCE — not a retry. This is
+        //     what a client does when it did not advance, and it is a different
+        //     refusal.
+        let mut next_at_stale = Tx::new_unsigned(sender.address(), recipient, 2_000, 100, start);
+        next_at_stale.sign(sender);
+        let stale_reason = match submit_tx(&rpc, &next_at_stale) {
+            TxResult::Rejected(reason) => reason,
+            TxResult::Accepted => panic!(
+                "a consumed nonce must be REFUSED. If this is accepted the node \
+                 has stopped sequencing nonces and the hosted diagnosis is void"
+            ),
+            TxResult::RpcError(e) => panic!("instrument fault, not a result ({e})"),
+        };
+        assert_eq!(
+            stale_reason,
+            format!("wrong nonce: expected {}, got {}", start + 1, start),
+            "a DIFFERENT transaction at a consumed nonce is refused NAMING the \
+             nonce the node expects"
+        );
+
+        // (c) THE DISTINCTION THAT READS THE HOSTED FAILURE. The two refusals
+        //     are different texts, so the sample tells you which happened.
+        assert_ne!(
+            retry_reason, stale_reason,
+            "a retry and a stale-nonce send must be DISTINGUISHABLE from their \
+             refusal text alone"
+        );
+        // The hosted Windows failure's sample was the stale-nonce text, not the
+        // duplicate text. **So the client was not retrying an unknown-outcome
+        // request — it was sending its NEXT planned transaction while holding a
+        // nonce the node had already consumed.** That rules duplicate-retry
+        // behaviour out as the cause, from the evidence rather than by
+        // inspection, and it is why the wrong-nonce sample must not be read as
+        // an independent nonce defect: it can only arise after an ACCEPTANCE.
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&wdir);
+    }
+
+    /// SX002 — THE LATCH. A client that advances only on acceptance cannot
+    /// recover: every subsequent send at the stale nonce is refused, for as
+    /// long as it keeps sending.
+    #[test]
+    fn sx002_a_stale_nonce_fails_every_later_send_not_just_the_next_one() {
+        let (rpc, chain, pool, node_wallet, dir) = live_rpc();
+        mine_blocks(&chain, &pool, &node_wallet, 2);
+        let wdir = temp_dir("sx002");
+        let wallets = generate_wallets(&wdir, 2).unwrap();
+        assert_eq!(fund_all(&rpc, &wallets, "1", "0.000001", 1), 2);
+        mine_blocks(&chain, &pool, &node_wallet, 1);
+
+        let sender = &wallets[0];
+        let recipient = wallets[1].address();
+        let start = get_balance(&rpc, &sender.address()).unwrap().next_nonce;
+
+        let mut first = Tx::new_unsigned(sender.address(), recipient.clone(), 1_000, 100, start);
+        first.sign(sender);
+        assert!(matches!(submit_tx(&rpc, &first), TxResult::Accepted));
+
+        // Three more sends at the nonce the client would still be holding. Each
+        // is a DIFFERENT transaction — a later item of the wallet's plan — not a
+        // retry of the first. Nothing here resends an unknown-outcome request.
+        for attempt in 0..3 {
+            let mut later = Tx::new_unsigned(
+                sender.address(),
+                recipient.clone(),
+                1_000 + attempt, // a distinct transaction each time
+                100,
+                start,
+            );
+            later.sign(sender);
+            assert!(
+                matches!(submit_tx(&rpc, &later), TxResult::Rejected(_)),
+                "send {attempt} at the stale nonce must be refused. THE LATCH: \
+                 the defect is not that one transaction is lost, it is that the \
+                 wallet never recovers — which is why 2 unacknowledged \
+                 acceptances produced 13 rejections rather than 2"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&wdir);
+    }
+
+    /// SX003 — the recovery the client already has and does not use.
+    /// `next_nonce` is pending-inclusive (`chain.account_nonce(address) +
+    /// pending_sent(address)`), so re-reading it after an unknown outcome
+    /// returns a nonce that accounts for the accepted-but-unacknowledged
+    /// transaction. The client reads it ONCE per wallet, before its send loop,
+    /// and never again.
+    #[test]
+    fn sx003_rereading_next_nonce_accounts_for_a_pending_unacknowledged_send() {
+        let (rpc, chain, pool, node_wallet, dir) = live_rpc();
+        mine_blocks(&chain, &pool, &node_wallet, 2);
+        let wdir = temp_dir("sx003");
+        let wallets = generate_wallets(&wdir, 2).unwrap();
+        assert_eq!(fund_all(&rpc, &wallets, "1", "0.000001", 1), 2);
+        mine_blocks(&chain, &pool, &node_wallet, 1);
+
+        let sender = &wallets[0];
+        let recipient = wallets[1].address();
+        let before = get_balance(&rpc, &sender.address()).unwrap().next_nonce;
+
+        let mut tx = Tx::new_unsigned(sender.address(), recipient.clone(), 1_000, 100, before);
+        tx.sign(sender);
+        assert!(matches!(submit_tx(&rpc, &tx), TxResult::Accepted));
+
+        // The transaction is accepted and still UNCONFIRMED — no block mined.
+        // This is the state a client is in when the reply is lost.
+        let after = get_balance(&rpc, &sender.address()).unwrap().next_nonce;
+        assert_eq!(
+            after,
+            before + 1,
+            "next_nonce is PENDING-INCLUSIVE, so it already accounts for an \
+             accepted transaction that no block has confirmed. A client that \
+             re-read it after an unreadable outcome would resynchronize without \
+             resending anything and without needing to know whether the \
+             transaction was accepted — which is the property that makes a \
+             correction possible WITHOUT blindly retrying an unknown request"
+        );
+
+        // And a send at the re-read nonce is accepted, so the recovered value is
+        // usable and not merely different.
+        let mut next = Tx::new_unsigned(sender.address(), recipient, 1_000, 100, after);
+        next.sign(sender);
+        assert!(
+            matches!(submit_tx(&rpc, &next), TxResult::Accepted),
+            "CONTROL: the re-read nonce is the one the node wants, so recovery is \
+             a read, not a guess"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&wdir);
+    }
+
     #[test]
     fn repeated_runs_on_reused_wallets_are_fully_accepted() {
         // End-to-end regression for the 2/100 rejections: with a live
