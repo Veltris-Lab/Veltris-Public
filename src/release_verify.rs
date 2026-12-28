@@ -240,9 +240,9 @@ impl TrustedKey {
                 what: "public key",
                 detail: "no base64 line".into(),
             })?;
-        let raw = BASE64.decode(b64).map_err(|_| VerifyError::BadBase64 {
-            what: "public key",
-        })?;
+        let raw = BASE64
+            .decode(b64)
+            .map_err(|_| VerifyError::BadBase64 { what: "public key" })?;
         if raw.len() != 42 {
             return Err(VerifyError::BadLength {
                 what: "public key",
@@ -330,11 +330,12 @@ impl ReleaseSignature {
         let mut signature = [0u8; 64];
         signature.copy_from_slice(&raw[10..74]);
 
-        let graw = BASE64
-            .decode(lines[tc_index + 1].trim())
-            .map_err(|_| VerifyError::BadBase64 {
-                what: "global signature",
-            })?;
+        let graw =
+            BASE64
+                .decode(lines[tc_index + 1].trim())
+                .map_err(|_| VerifyError::BadBase64 {
+                    what: "global signature",
+                })?;
         if graw.len() != 64 {
             return Err(VerifyError::BadLength {
                 what: "global signature",
@@ -444,8 +445,8 @@ impl Manifest {
             if digest_hex.len() != 64 {
                 return Err(VerifyError::BadManifestLine { line: i + 1 });
             }
-            let bytes =
-                hex::decode(digest_hex).map_err(|_| VerifyError::BadManifestLine { line: i + 1 })?;
+            let bytes = hex::decode(digest_hex)
+                .map_err(|_| VerifyError::BadManifestLine { line: i + 1 })?;
             let mut digest = [0u8; 32];
             digest.copy_from_slice(&bytes);
             let name = rest.trim_start().trim_start_matches('*').to_string();

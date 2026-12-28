@@ -135,7 +135,10 @@ fn rv003_a_rewritten_trusted_comment_on_a_real_signature_is_refused() {
         "veltris-release 7 (disposable fixture, not a real release)",
         "veltris-release 9999 (disposable fixture, not a real release)",
     );
-    assert_ne!(tampered, SIGNATURE, "the fixture's comment was found to edit");
+    assert_ne!(
+        tampered, SIGNATURE,
+        "the fixture's comment was found to edit"
+    );
 
     let sig = ReleaseSignature::parse(&tampered).expect("still parses as a signature");
     assert_eq!(
@@ -209,8 +212,7 @@ fn rv006_a_genuine_signature_from_another_real_key_is_refused_as_the_wrong_key()
     // PRECONDITION: it is genuine. It verifies against its own key, over the
     // same manifest bytes — so RV006 refuses it for the signer, not because it
     // is broken.
-    let other_key =
-        TrustedKey::parse(OTHER_PUBLIC_KEY).expect("the second public key parses");
+    let other_key = TrustedKey::parse(OTHER_PUBLIC_KEY).expect("the second public key parses");
     verify_manifest(&other_key, &other_sig, MANIFEST).expect(
         "PRECONDITION: the second signature is GENUINE over this same manifest. \
          If this fails, RV006 proves nothing about signer selection",
@@ -314,8 +316,10 @@ fn rv008_the_ordinal_comes_from_the_real_signed_comment_and_bounds_rollback() {
         Some(ReleaseOrdinal(3)),
         true,
     )
-    .expect("CONTROL: a newer release is accepted, so RV008's refusal is the \
-             ordinal and not a blanket failure of the full path");
+    .expect(
+        "CONTROL: a newer release is accepted, so RV008's refusal is the \
+             ordinal and not a blanket failure of the full path",
+    );
 }
 
 /// RV009 — no private signing material is in the fixtures. Asserted here so that
@@ -341,7 +345,11 @@ fn rv009_the_fixtures_contain_no_private_signing_material() {
     // The signature is a signature: four lines, with a trusted comment. A secret
     // key is two lines, with none.
     let lines: Vec<&str> = SIGNATURE.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(lines.len(), 4, "a detached minisign signature has four lines");
+    assert_eq!(
+        lines.len(),
+        4,
+        "a detached minisign signature has four lines"
+    );
     assert!(
         lines.iter().any(|l| l.starts_with("trusted comment:")),
         "and one of them is the trusted comment, which a secret key never has"

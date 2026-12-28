@@ -91,16 +91,9 @@ fn release(seed: u8) -> (TrustedKey, String, Vec<u8>) {
 #[test]
 fn vqad_a_genuine_release_verifies_and_the_artifact_matches() {
     let (key, sig, manifest) = release(1);
-    let verified = verify_release_artifact(
-        &key,
-        &sig,
-        &manifest,
-        "veltris-node",
-        ARTIFACT,
-        None,
-        true,
-    )
-    .unwrap();
+    let verified =
+        verify_release_artifact(&key, &sig, &manifest, "veltris-node", ARTIFACT, None, true)
+            .unwrap();
     assert_eq!(verified.trusted_comment(), TC);
     assert_eq!(verified.ordinal(), Some(ReleaseOrdinal(7)));
     assert_eq!(verified.manifest().len(), 1);
@@ -223,9 +216,8 @@ fn vqad_a_matching_key_id_over_a_different_key_still_fails_on_the_signature() {
 #[test]
 fn vqad_an_artifact_absent_from_the_manifest_is_not_silently_accepted() {
     let (key, sig, manifest) = release(9);
-    let err =
-        verify_release_artifact(&key, &sig, &manifest, "veltris-ops", ARTIFACT, None, false)
-            .unwrap_err();
+    let err = verify_release_artifact(&key, &sig, &manifest, "veltris-ops", ARTIFACT, None, false)
+        .unwrap_err();
     assert!(matches!(err, VerifyError::NotInManifest { .. }));
 }
 
@@ -384,7 +376,10 @@ fn vqad_the_ordinal_is_read_from_anywhere_in_the_signed_comment() {
         ReleaseOrdinal::from_trusted_comment("veltris-release 0"),
         Some(ReleaseOrdinal(0))
     );
-    assert_eq!(ReleaseOrdinal::from_trusted_comment("veltris-release "), None);
+    assert_eq!(
+        ReleaseOrdinal::from_trusted_comment("veltris-release "),
+        None
+    );
     assert_eq!(
         ReleaseOrdinal::from_trusted_comment("veltris-release abc"),
         None
