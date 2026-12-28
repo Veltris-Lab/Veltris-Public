@@ -1033,17 +1033,43 @@ jobs:
           # unpacks, so it wants the inner manifest. The signing step below
           # wants the outer one. Both used to be "whichever find returned
           # first", which is readdir order and not a choice at all.
+          outer="$(cd dist-linux && pwd -P)"
           mapfile -t inner < <(find dist-linux -mindepth 2 -name SHA256SUMS.txt | sort)
           [ "${#inner[@]}" -eq 1 ] ||
             { echo "expected one bundle manifest, found ${#inner[@]}" >&2; exit 1; }
           dir="$(dirname "${inner[0]}")"
           cd "$dir"
           # Four binaries, the entry point a newcomer opens first, and the
-          # UNSIGNED notice that must be there until a signature replaces it.
+          # bundle's own manifest over the loose files.
           for f in veltris veltris-node veltris-faucet veltris-ops START-HERE.md \
-                   SHA256SUMS.txt SHA256SUMS.txt.UNSIGNED; do
+                   SHA256SUMS.txt; do
             test -e "$f" || { echo "missing from the Linux bundle: $f" >&2; exit 1; }
           done
+          # THE UNSIGNED NOTICE IS NOT A BUNDLE FILE, AND ASKING FOR IT HERE
+          # FAILED THE FIRST AUTHORITATIVE RUN AT c732c2f. There are two
+          # manifests -- the signing step below spells out the same distinction:
+          # dist-linux/SHA256SUMS.txt carries the ARCHIVE's checksum and is what
+          # a signature covers, and the bundle's own covers the loose files. The
+          # notice's own text is "SHA256SUMS.txt has no signature yet", so it
+          # belongs beside the manifest a signature would cover -- the outer one,
+          # which is where BOTH packagers write it and where both documented
+          # layouts say it goes. This step was asking them for a file that
+          # neither claims to produce.
+          test -s "$outer/SHA256SUMS.txt" ||
+            { echo "no release manifest at dist-linux/SHA256SUMS.txt" >&2; exit 1; }
+          test -s "$outer/SHA256SUMS.txt.UNSIGNED" ||
+            { echo "no UNSIGNED notice beside the release manifest" >&2; exit 1; }
+          grep -Fq 'NOT authenticated' "$outer/SHA256SUMS.txt.UNSIGNED" ||
+            { echo "the UNSIGNED notice does not say the release is unauthenticated" >&2; exit 1; }
+          # AND THE CONVERSE, so this cannot pass by finding the notice anywhere
+          # at all: it must NOT be inside the bundle. The archive is sealed
+          # before signing, so a notice packed inside it could never be removed
+          # when a signature arrived, and a signed release would ship a file
+          # saying it was not authenticated. That is why the outer location is
+          # correct, and not merely where the code happens to put it.
+          test ! -e SHA256SUMS.txt.UNSIGNED ||
+            { echo "the bundle carries an UNSIGNED notice that signing could never remove" >&2; exit 1; }
+          echo "unsigned   notice sits beside the release manifest, not inside the sealed bundle"
           test -x veltris || { echo "the launcher is not executable" >&2; exit 1; }
           sha256sum --check --quiet SHA256SUMS.txt
           echo "manifest entries: $(wc -l < SHA256SUMS.txt)"
