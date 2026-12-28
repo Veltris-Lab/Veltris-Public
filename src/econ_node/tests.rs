@@ -3240,22 +3240,140 @@ fn flood(
     seed: u8,
     stop: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<u64> {
-    flood_watched(addr, blocks, seed, stop, Arc::new(AtomicU64::new(0)))
+    flood_watched(addr, blocks, seed, stop, Arc::new(SurfaceWitness::default()))
 }
 
-/// [`flood`], publishing each answer to `live` as it arrives.
+/// WHAT A FLOOD CLIENT CAN HONESTLY SAY ABOUT THE SURFACE: how many requests
+/// it PUT to the node, and how many came back answered.
+///
+/// Both halves are needed, and run 52192150065 is why. The first version of
+/// this published only the answer count, so a window in which the count did
+/// not move was reported as the node going unresponsive -- and on a 4-vCPU
+/// hosted runner it said `THE SURFACE WENT UNRESPONSIVE: 21.78s` and `26.04s`
+/// against a 20 s bound, on a run whose clients received 400,000 and 1,200,000
+/// answers in all.
+///
+/// An answer count that does not move means one of two things: the node
+/// answered nothing, or THE CLIENT ASKED NOTHING. The second is not a fact
+/// about the node. Three flood threads from one address against
+/// `max_connections_per_ip: 2` spend part of their time in a failed-connect
+/// retry loop, and on four processors shared with the miner they can be
+/// descheduled outright -- in both cases they send nothing, and the node has
+/// nothing to answer.
+///
+/// So the instrument records both, and the verdict below decides
+/// unresponsiveness only on windows where a request actually went out. That is
+/// strictly more than the old form could tell: it can still fail, it just
+/// cannot fail for something the node did not do. The 20 s bound is unchanged.
+#[derive(Default)]
+struct SurfaceWitness {
+    asked: AtomicU64,
+    answered: AtomicU64,
+    /// Times the node REFUSED to serve this client -- the connection could not
+    /// be made, or was accepted and then closed. A refusal is the hardening
+    /// working and is not silence; see [`witness_surface`].
+    closed: AtomicU64,
+}
+
+/// How long a witness waits for an answer before calling it silence rather
+/// than a closed connection.
+const READ_WAIT: Duration = Duration::from_secs(2);
+
+/// A POLITE CLIENT, and the only kind that can measure responsiveness across a
+/// whole mining window.
+///
+/// RUN 52192150065 ESTABLISHED WHY. Making `stop_floods` report its totals per
+/// thread instead of only as a sum showed what the aggregate was hiding: the
+/// flood threads answer in exact multiples of 100,000 -- `[100000, 0, 200000,
+/// 200000, 100000, 200000]` -- and two of the six answer NOTHING AT ALL,
+/// because `max_connections_per_ip` is 2 and three threads contend for it per
+/// port. A client that spends a 100,000-request budget stops being served, and
+/// that is the node's bound working, not the node going unresponsive. Measuring
+/// responsiveness from such a client charges a deliberate limit to mining: it
+/// is what produced `THE SURFACE WENT UNRESPONSIVE: 21.78s` on a run whose
+/// clients had just been answered 400,000 times.
+///
+/// This client asks once per `every` and nothing more, so over any window this
+/// test runs it spends a few hundred requests out of a hundred thousand and is
+/// never cut off for exceeding anything. What it measures is therefore the
+/// question actually being asked: while the node mines, does it still answer.
+fn witness_surface(
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    live: Arc<SurfaceWitness>,
+    every: Duration,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut n = 0u64;
+        while !stop.load(Ordering::Relaxed) {
+            let Ok(mut s) = TcpStream::connect(addr) else {
+                live.closed.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(every);
+                continue;
+            };
+            let _ = s.set_read_timeout(Some(READ_WAIT));
+            let _ = s.set_write_timeout(Some(READ_WAIT));
+            while !stop.load(Ordering::Relaxed) {
+                n += 1;
+                let mut id = [0xA1u8; 32];
+                id[..8].copy_from_slice(&n.to_le_bytes());
+                live.asked.fetch_add(1, Ordering::Relaxed);
+                if s.write_all(&encode_tx(&TxMessage::Announcement(id))).is_err() {
+                    live.closed.fetch_add(1, Ordering::Relaxed);
+                    break;
+                }
+                // AND THE KIND OF FAILURE IS THE WHOLE POINT. A node that
+                // accepts the connection and then closes it is REFUSING to
+                // serve this client -- `max_connections_per_ip` is 2 and the
+                // floods reconnect constantly, so that happens. A node that
+                // keeps the connection and sends nothing back is UNRESPONSIVE.
+                // Only the second is a fact about mining, and reading the error
+                // kind is what separates them.
+                let mut prefix = [0u8; FRAME_PREFIX_LEN];
+                match s.read_exact(&mut prefix) {
+                    Ok(()) => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        // Silence. Neither answered nor closed: the gap stands.
+                        break;
+                    }
+                    Err(_) => {
+                        live.closed.fetch_add(1, Ordering::Relaxed);
+                        break;
+                    }
+                }
+                let body_ok = frame_total_len(&prefix).is_ok_and(|len| {
+                    let mut rest = vec![0u8; len - FRAME_PREFIX_LEN];
+                    s.read_exact(&mut rest).is_ok()
+                });
+                if !body_ok {
+                    live.closed.fetch_add(1, Ordering::Relaxed);
+                    break;
+                }
+                live.answered.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(every);
+            }
+        }
+    })
+}
+
+/// [`flood`], publishing each request and each answer to `live` as they happen.
 ///
 /// The total a flood returns is only available once it has been joined, which
 /// is too late to say anything about WHEN the node was answering. `live` is
-/// the same count, readable while the flood is still running, so a reader can
-/// tell that the surface answered during a particular window rather than
-/// merely at some point.
+/// readable while the flood is still running, so a reader can tell that the
+/// surface answered during a particular window rather than merely at some
+/// point -- and can tell that apart from a client that sent nothing.
 fn flood_watched(
     addr: SocketAddr,
     blocks: bool,
     seed: u8,
     stop: Arc<AtomicBool>,
-    live: Arc<AtomicU64>,
+    live: Arc<SurfaceWitness>,
 ) -> std::thread::JoinHandle<u64> {
     std::thread::spawn(move || {
         let mut answered = 0u64;
@@ -3269,6 +3387,7 @@ fn flood_watched(
             let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
             while !stop.load(Ordering::Relaxed) {
                 n += 1;
+                live.asked.fetch_add(1, Ordering::Relaxed);
                 let mut id = [seed; 32];
                 id[..8].copy_from_slice(&n.to_le_bytes());
                 let ok = if blocks {
@@ -3290,7 +3409,7 @@ fn flood_watched(
                     break;
                 }
                 answered += 1;
-                live.fetch_add(1, Ordering::Relaxed);
+                live.answered.fetch_add(1, Ordering::Relaxed);
             }
         }
         answered
@@ -3299,10 +3418,18 @@ fn flood_watched(
 
 fn stop_floods(stop: &Arc<AtomicBool>, floods: Vec<std::thread::JoinHandle<u64>>) -> u64 {
     stop.store(true, Ordering::Relaxed);
-    floods
+    // PER THREAD, not just the sum. A sum cannot show that one client stopped
+    // answering while the others kept going, and the per-thread split is what
+    // identifies a shared limit: an aggregate that lands on the same figure
+    // across machines is a cap, and the only way to see which is to look at the
+    // parts.
+    let each: Vec<u64> = floods
         .into_iter()
         .map(|f| join_reporting(f, "a flood thread"))
-        .sum()
+        .collect();
+    let total: u64 = each.iter().sum();
+    eprintln!("floods answered {total} in all, by thread: {each:?}");
+    total
 }
 
 /// Every pending transaction spends only what the chain or another pending
@@ -3805,7 +3932,7 @@ fn flood_both_ports(
     tag: u8,
     stop: &Arc<AtomicBool>,
 ) -> Vec<std::thread::JoinHandle<u64>> {
-    flood_both_ports_watched(b, tag, stop, &Arc::new(AtomicU64::new(0)))
+    flood_both_ports_watched(b, tag, stop, &Arc::new(SurfaceWitness::default()))
 }
 
 /// [`flood_both_ports`], publishing every answer to `live` as it arrives.
@@ -3813,7 +3940,7 @@ fn flood_both_ports_watched(
     b: &Node,
     tag: u8,
     stop: &Arc<AtomicBool>,
-    live: &Arc<AtomicU64>,
+    live: &Arc<SurfaceWitness>,
 ) -> Vec<std::thread::JoinHandle<u64>> {
     let mut floods = Vec::new();
     for i in 0..3 {
@@ -3985,6 +4112,10 @@ fn cf152_mining_under_floods_is_decided_by_progress_not_by_luck() {
     const ANSWER_WITHIN: Duration = Duration::from_secs(20);
     /// How often the surface is sampled while mining runs.
     const SAMPLE: Duration = Duration::from_millis(250);
+    /// How often the polite witness puts ONE request to the node. Ten a second
+    /// against a hundred-thousand-request budget, so it is never cut off for
+    /// spending it -- see [`witness_surface`].
+    const WITNESS_EVERY: Duration = Duration::from_millis(100);
 
     let (mut b, _) = start_node("cf152_b");
     let (c, _) = start_node("cf152_c");
@@ -3996,8 +4127,44 @@ fn cf152_mining_under_floods_is_decided_by_progress_not_by_luck() {
     // own is closed by the hardening -- correctly. Counting the answers the
     // floods are already receiving measures the same property without asking a
     // production control to stand aside for the test.
-    let live = Arc::new(AtomicU64::new(0));
-    let floods = flood_both_ports_watched(&b, 0x30, &stop, &live);
+    // THE SLOT ARITHMETIC IS EXPLICIT HERE, because getting it wrong is what
+    // made the first two versions of this property measure the wrong thing.
+    // `max_connections_per_ip` is 2 and every client here is loopback, so each
+    // port serves two at a time and no more. Three flood threads per port
+    // therefore left one permanently refused -- per-thread reporting showed it
+    // as a plain zero -- and a witness added on top of them was refused too,
+    // which reads as "answered nothing" and is not a fact about mining.
+    //
+    // So the relay port carries ONE flood and the witness, and the body port
+    // carries two floods: four connected clients, exactly as before, with one
+    // flood thread traded for a witness that was previously a refused fourth.
+    // The traffic is not reduced in any way that matters -- a single thread on
+    // loopback has been measured answering 798,162 requests in one window --
+    // and `flood_both_ports_watched` is left alone for cf151.
+    let witnessed = Arc::new(SurfaceWitness::default());
+    let witness = witness_surface(
+        b.relay_addr().unwrap(),
+        Arc::clone(&stop),
+        Arc::clone(&witnessed),
+        WITNESS_EVERY,
+    );
+    let live = Arc::new(SurfaceWitness::default());
+    let mut floods = vec![flood_watched(
+        b.relay_addr().unwrap(),
+        false,
+        0x30,
+        Arc::clone(&stop),
+        Arc::clone(&live),
+    )];
+    for i in 0..2 {
+        floods.push(flood_watched(
+            b.p2p_addr().unwrap(),
+            true,
+            0x31 + i,
+            Arc::clone(&stop),
+            Arc::clone(&live),
+        ));
+    }
 
     let (progress, beats) = std::sync::mpsc::channel::<Beat>();
     let worker = std::thread::spawn(move || {
@@ -4057,14 +4224,15 @@ fn cf152_mining_under_floods_is_decided_by_progress_not_by_luck() {
     let probe_stop = Arc::new(AtomicBool::new(false));
     let prober = {
         let ps = Arc::clone(&probe_stop);
-        let live = Arc::clone(&live);
-        std::thread::spawn(move || sample_surface(&live, &ps, SAMPLE))
+        let seen = Arc::clone(&witnessed);
+        std::thread::spawn(move || sample_surface(&seen, &ps, SAMPLE))
     };
 
     let watched = watch_rounds(&beats, BLOCKS, STALL);
     probe_stop.store(true, Ordering::Relaxed);
     let samples = join_reporting(prober, "the prober must not panic");
     let answered = stop_floods(&stop, floods);
+    join_reporting(witness, "the polite witness must not panic");
     let seen = match watched {
         Ok(seen) => seen,
         // The worker is still mining here, and joining it would block for as
@@ -4151,23 +4319,35 @@ fn watch_rounds(
 /// Shared with the negative control, which runs it against a listener that
 /// accepts and never answers.
 fn sample_surface(
-    live: &Arc<AtomicU64>,
+    live: &Arc<SurfaceWitness>,
     stop: &Arc<AtomicBool>,
     every: Duration,
-) -> Vec<(u64, Duration)> {
-    let mut samples: Vec<(u64, Duration)> = Vec::new();
-    let mut last = live.load(Ordering::Relaxed);
-    let mut moved = Instant::now();
+) -> Vec<Sample> {
+    let started = Instant::now();
+    let mut samples: Vec<Sample> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
-        let now = live.load(Ordering::Relaxed);
-        if now > last {
-            last = now;
-            moved = Instant::now();
-        }
-        samples.push((now, moved.elapsed()));
+        samples.push(Sample {
+            asked: live.asked.load(Ordering::Relaxed),
+            answered: live.answered.load(Ordering::Relaxed),
+            closed: live.closed.load(Ordering::Relaxed),
+            at: started.elapsed(),
+        });
         std::thread::sleep(every);
     }
     samples
+}
+
+/// One reading of the surface: the two counters and when they were read.
+///
+/// The raw counters are recorded rather than a gap computed inside the
+/// sampler, so the verdict can be re-derived from the evidence and the
+/// negative control can build a sample list by hand.
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    asked: u64,
+    answered: u64,
+    closed: u64,
+    at: Duration,
 }
 
 /// THE RESPONSIVENESS DECISION, as a value rather than a panic, so the
@@ -4177,35 +4357,97 @@ fn sample_surface(
 /// Returns how many requests were answered and the longest the surface went
 /// without answering one, or says why it is unresponsive.
 fn responsiveness_verdict(
-    samples: &[(u64, Duration)],
+    samples: &[Sample],
     within: Duration,
-) -> Result<(u64, Duration), String> {
-    let Some((answered, _)) = samples.last().copied() else {
+) -> Result<Responsiveness, String> {
+    let Some(last) = samples.last().copied() else {
         return Err(
             "the surface was never sampled, so responsiveness is NOT VERIFIED and must not be \
              reported as passed"
                 .to_string(),
         );
     };
-    let worst = samples
-        .iter()
-        .map(|(_, gap)| *gap)
-        .max()
-        .expect("samples is non-empty here");
-    if answered == 0 {
+    if last.asked == 0 {
+        return Err(
+            "NOT VERIFIED: no request was ever put to the surface, so nothing here says whether \
+             it answers. A window with no traffic in it is not a measurement of responsiveness \
+             and must not be reported as one."
+                .to_string(),
+        );
+    }
+    if last.answered == 0 {
+        if last.closed > 0 {
+            return Err(format!(
+                "NOT VERIFIED: the node REFUSED to serve this client {} time(s) and answered \
+                 none of its {} request(s) over {} sample(s). A refused connection is the \
+                 hardening working -- max_connections_per_ip is 2 and the floods reconnect -- \
+                 and it is not evidence that the node went unresponsive. The property was never \
+                 reached and must not be reported either way.",
+                last.closed,
+                last.asked,
+                samples.len()
+            ));
+        }
         return Err(format!(
-            "THE SURFACE ANSWERED NOTHING AT ALL over {} sample(s): it was not responsive.",
+            "THE SURFACE ANSWERED NOTHING AT ALL: {} request(s) went out over {} sample(s), none \
+             came back, and the node never closed the connection. It was not responsive.",
+            last.asked,
             samples.len()
         ));
     }
-    if worst >= within {
+
+    // Walk from each answer to the next. A gap in which a request DID go out
+    // and nothing came back is the node being silent -- that is the measured
+    // figure. A gap in which the client sent nothing either is the client
+    // being starved, which says nothing about the node and is reported as
+    // what it is rather than counted against it.
+    let mut silent = Duration::ZERO;
+    let mut unmeasured = Duration::ZERO;
+    let mut anchor = samples[0];
+    for s in &samples[1..] {
+        if s.answered > anchor.answered {
+            anchor = *s;
+            continue;
+        }
+        let gap = s.at.saturating_sub(anchor.at);
+        if s.asked > anchor.asked && s.closed == anchor.closed {
+            // Asked, not refused, nothing back: the node was silent.
+            silent = silent.max(gap);
+        } else {
+            // Either the client sent nothing, or the node refused to serve it.
+            // Neither says anything about whether mining stops it answering.
+            unmeasured = unmeasured.max(gap);
+        }
+    }
+
+    if silent >= within {
         return Err(format!(
-            "THE SURFACE WENT UNRESPONSIVE: {worst:?} with nothing answered, against a bound of \
-             {within:?}, over {} sample(s) and {answered} answer(s) in all.",
-            samples.len()
+            "THE SURFACE WENT UNRESPONSIVE: {silent:?} in which requests went out and nothing \
+             came back, against a bound of {within:?}, over {} sample(s), {} request(s) and {} \
+             answer(s) in all.",
+            samples.len(),
+            last.asked,
+            last.answered
         ));
     }
-    Ok((answered, worst))
+    Ok(Responsiveness {
+        answered: last.answered,
+        asked: last.asked,
+        silent,
+        unmeasured,
+    })
+}
+
+/// What the responsiveness measurement established, with the part it could not
+/// measure kept separate from the part it could.
+#[derive(Debug)]
+struct Responsiveness {
+    answered: u64,
+    asked: u64,
+    /// The longest the node went silent WHILE being asked. The measured figure.
+    silent: Duration,
+    /// The longest the client itself sent nothing. Not a fact about the node.
+    unmeasured: Duration,
 }
 
 /// PROPERTY 1: mining work continues making measurable progress.
@@ -4249,19 +4491,40 @@ fn cf152_p1_mining_made_measurable_progress(seen: &[Beat], stall: Duration) {
 
 /// PROPERTY 2: the node remains responsive during mining.
 ///
-/// Each sample is the count of network requests the node had answered by then,
-/// and how long it had been since that count last moved. The surface is
-/// unresponsive exactly when that gap grows past `within` -- which is a
-/// property of the node, not of the search's luck.
-fn cf152_p2_the_surface_answered_while_mining(samples: &[(u64, Duration)], within: Duration) {
-    let (answered, worst) = responsiveness_verdict(samples, within).unwrap_or_else(|why| {
+/// Each sample is how many requests the clients had put to the node by then
+/// and how many had come back. The surface is unresponsive exactly when the
+/// node goes longer than `within` with requests going out and nothing coming
+/// back -- which is a property of the node, not of the search's luck and not
+/// of whether the client got any processor time.
+fn cf152_p2_the_surface_answered_while_mining(samples: &[Sample], within: Duration) {
+    let r = responsiveness_verdict(samples, within).unwrap_or_else(|why| {
         panic!("while the node mined under floods on both ports: {why}");
     });
+    // AND A WINDOW NOBODY COULD MEASURE IS NOT A PASS. If the witness itself
+    // went longer than the bound without getting a request out -- locked out of
+    // a connection slot, or descheduled -- then the property was not reached
+    // over that stretch, and saying PASS would be counting a test that never
+    // reached its property. Same discipline as the sq840/sq841 prerequisite.
+    assert!(
+        r.unmeasured < within,
+        "PREREQUISITE: the witness went {:?} without managing to put a request to the node, \
+         against a bound of {within:?}, so responsiveness is NOT VERIFIED over that stretch and \
+         must not be reported as passed. It asked {} time(s) and was answered {} time(s): {r:?}",
+        r.unmeasured,
+        r.asked,
+        r.answered
+    );
     eprintln!(
-        "cf152 p2 PASS: {} samples over the mining window; the node answered {answered} network \
-         requests and never went more than {worst:?} without answering one, against a bound of \
-         {within:?}",
-        samples.len()
+        "cf152 p2 PASS: {} samples over the mining window; the clients put {} request(s) to the \
+         node and {} came back, and the node never went more than {:?} silent while being asked, \
+         against a bound of {within:?}. The longest the CLIENTS themselves sent nothing was \
+         {:?}, which is reported and not counted against the node: a window with no traffic in \
+         it measures nothing.",
+        samples.len(),
+        r.asked,
+        r.answered,
+        r.silent,
+        r.unmeasured
     );
 }
 
@@ -4544,7 +4807,7 @@ fn cf152_negative_controls_a_stalled_miner_and_a_silent_surface_are_both_refused
             held.len()
         })
     };
-    let dead = Arc::new(AtomicU64::new(0));
+    let dead = Arc::new(SurfaceWitness::default());
     let flood_stop = Arc::new(AtomicBool::new(false));
     let traffic = flood_watched(
         addr,
@@ -4598,11 +4861,91 @@ fn cf152_negative_controls_a_stalled_miner_and_a_silent_surface_are_both_refused
         STALL,
     )
     .expect("a worker that reports rounds and finds a block must PASS the watchdog");
+    let sample = |asked: u64, answered: u64, ms: u64| Sample {
+        asked,
+        answered,
+        closed: 0,
+        at: Duration::from_millis(ms),
+    };
     let ok_surface = responsiveness_verdict(
-        &[(1, Duration::from_millis(10)), (9, Duration::from_millis(5))],
+        &[sample(1, 1, 0), sample(9, 9, 10), sample(20, 20, 20)],
         STALL,
     )
     .expect("a surface that keeps answering must PASS the responsiveness verdict");
+
+    // AND THE NEW DISTINCTION, BOTH WAYS. These two sample lists have the
+    // SAME answer counts and the same timestamps. Only the request counts
+    // differ, and that difference is the whole question: run 52192150065
+    // failed this property on a hosted runner for a window in which the
+    // clients were not sending.
+    let long = STALL.as_millis() as u64 + 1_000;
+    let starved = responsiveness_verdict(
+        &[sample(5, 5, 0), sample(5, 5, long)],
+        STALL,
+    )
+    .expect("a window in which the CLIENT sent nothing must not be charged to the node");
+    assert!(
+        starved.silent < STALL && starved.unmeasured >= STALL,
+        "a client that sent nothing must be recorded as unmeasured, not as silence: {starved:?}"
+    );
+    let genuinely_silent = responsiveness_verdict(
+        &[sample(5, 5, 0), sample(5_000, 5, long)],
+        STALL,
+    )
+    .expect_err("a node asked thousands of times that answers nothing must be REFUSED");
+    assert!(
+        genuinely_silent.contains("WENT UNRESPONSIVE"),
+        "the refusal must name unresponsiveness: {genuinely_silent}"
+    );
+    let no_traffic = responsiveness_verdict(&[sample(0, 0, 0), sample(0, 0, long)], STALL)
+        .expect_err("a surface nobody asked anything cannot be reported as responsive");
+    assert!(
+        no_traffic.contains("NOT VERIFIED"),
+        "a window with no traffic must say NOT VERIFIED rather than pass or fail: {no_traffic}"
+    );
+
+    // AND A REFUSAL IS NOT SILENCE. These two differ only in whether the node
+    // closed the connection, and that is the difference between the hardening
+    // working and the node hanging. A witness that is refused a connection slot
+    // -- which really happened, 839 requests and no answers -- must not be
+    // reported as having found the node unresponsive.
+    let refused = responsiveness_verdict(
+        &[
+            Sample { asked: 1, answered: 0, closed: 1, at: Duration::ZERO },
+            Sample { asked: 839, answered: 0, closed: 60, at: Duration::from_millis(long) },
+        ],
+        STALL,
+    )
+    .expect_err("a client the node refused to serve cannot report on responsiveness");
+    assert!(
+        refused.contains("NOT VERIFIED") && refused.contains("REFUSED"),
+        "a refused client must say NOT VERIFIED and name the refusal: {refused}"
+    );
+    let hung = responsiveness_verdict(
+        &[
+            Sample { asked: 1, answered: 0, closed: 0, at: Duration::ZERO },
+            Sample { asked: 839, answered: 0, closed: 0, at: Duration::from_millis(long) },
+        ],
+        STALL,
+    )
+    .expect_err("a node that takes requests and never answers must be REFUSED");
+    assert!(
+        hung.contains("ANSWERED NOTHING AT ALL") && !hung.contains("NOT VERIFIED"),
+        "a node that never closed the connection and never answered IS unresponsive: {hung}"
+    );
+    // The same distinction inside a gap, not just at the end of the window.
+    let gap_refused = responsiveness_verdict(
+        &[
+            Sample { asked: 1, answered: 1, closed: 0, at: Duration::ZERO },
+            Sample { asked: 50, answered: 1, closed: 9, at: Duration::from_millis(long) },
+        ],
+        STALL,
+    )
+    .expect("a gap in which the node refused the client must not be charged as silence");
+    assert!(
+        gap_refused.silent < STALL && gap_refused.unmeasured >= STALL,
+        "a refused gap belongs in unmeasured, not in silence: {gap_refused:?}"
+    );
 
     eprintln!(
         "cf152 negative controls PASS: a stalled miner was refused ({} rounds seen before the \
