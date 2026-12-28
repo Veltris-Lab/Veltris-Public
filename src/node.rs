@@ -1376,7 +1376,44 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+/// What this binary is, printed before it does anything.
+///
+/// ADDED 2026-12-28, on owner authorization, for finding S-39. The finding was
+/// not that this program is insecure for what it is — it is a local-development
+/// prototype and says so in `src/explorer.rs`'s header. The finding was that
+/// **nothing it printed said so**, while `veltris-node` sat beside it in
+/// `target/release` with nothing to tell the two apart. A builder who followed
+/// "build from source" got both and no way to know which one was the real
+/// client.
+///
+/// Written to stderr so it cannot be mistaken for program output, and printed
+/// unconditionally — before argument parsing, so that even a run that fails on
+/// its own arguments has already said what it is.
+///
+/// This is a notice. It changes no behaviour, no security restriction and
+/// nothing in the economic stack.
+fn print_retired_prototype_notice() {
+    eprintln!("------------------------------------------------------------");
+    eprintln!("RETIRED PROTOTYPE. This is NOT the supported Veltris node.");
+    eprintln!();
+    eprintln!("  * This executable belongs to the retired Veltris prototype.");
+    eprintln!("  * The supported economic node is `veltris-node`. This program");
+    eprintln!("    is not it, shares no chain state with it, and is not used by");
+    eprintln!("    the Veltris public testnet.");
+    eprintln!("  * It uses a separate LEGACY wallet format (a JSON file), which");
+    eprintln!("    is not the supported encrypted wallet and is not protected by");
+    eprintln!("    the wallet security boundary.");
+    eprintln!("  * If its legacy explorer is explicitly enabled with");
+    eprintln!("    --explorer-port, that explorer serves an UNAUTHENTICATED");
+    eprintln!("    local wallet-spending form which signs with this program's");
+    eprintln!("    legacy wallet. There is no authentication on it of any kind.");
+    eprintln!("  * Do NOT use this as a wallet service and do NOT expose it");
+    eprintln!("    outside this machine. It is for local development only.");
+    eprintln!("------------------------------------------------------------");
+}
+
 fn main() -> ExitCode {
+    print_retired_prototype_notice();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

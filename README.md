@@ -242,6 +242,42 @@ scripts/        release build, privacy check, documentation check, public snapsh
 tests/, fuzz/   integration tests and fuzzing
 ```
 
+### Which binaries are supported, and which are retired
+
+**`cargo build` produces more binaries than the release contains.** The release
+bundle ships four; the source tree builds those four plus a number of retired
+prototype programs that predate the current economic stack. **They are not
+interchangeable, they share no chain state, and only the first group is
+supported.**
+
+| Binary | Status |
+| --- | --- |
+| `veltris` | **Supported.** The launcher |
+| `veltris-node` | **Supported.** The economic node — this is the testnet client |
+| `veltris-faucet` | **Supported** |
+| `veltris-ops` | **Supported** |
+| `node`, `pool`, `miner`, `devnet`, `wallet_gen`, `stress`, and the other `src/*.rs` binaries | **RETIRED PROTOTYPE. Not supported, not in the release bundle, and not for use against any Veltris network** |
+
+The retired programs are kept because open review findings are written against
+them and their evidence must be preserved. They are **local-development
+artefacts**:
+
+* They use a **separate legacy wallet format** — a JSON file — which is not the
+  supported encrypted wallet and is not protected by the wallet security
+  boundary.
+* `node --explorer-port <port>` starts a legacy HTML explorer that serves an
+  **unauthenticated local wallet-spending form**, signing with that legacy
+  wallet. It binds loopback and has no authentication of any kind. **It must not
+  be used as a wallet service and must not be exposed outside the machine it
+  runs on.**
+* They cannot reach the economic wallet, the economic chain, or the Veltris
+  public testnet: no code path exists from the prototype stack to any of them.
+
+**`node` prints a notice to standard error on startup saying all of this.** The
+other retired binaries do not yet print one — do not treat the absence of a
+notice as a sign that a program is supported. **If you built from source and are
+not sure which program to run, run `veltris-node`.**
+
 ## Documentation
 
 Start at the **[documentation index](docs/README.md)**.
