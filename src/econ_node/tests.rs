@@ -27021,3 +27021,73 @@ fn sd641_a_slow_hash_still_yields_within_its_round() {
          replaced was 512"
     );
 }
+
+/// SD642: one cheap hash must not size the rest of the round.
+///
+/// FOUND BY A REAL FAILURE, NOT BY READING THE CODE. `cf152_p7` failed on
+/// hosted Windows at `a33b7b0` with "an unsuccessful mining round took
+/// 7.5310401s against a 2s bound". `sd641` passes because it injects a CONSTANT
+/// cost, so the one-hash probe measures the same hash every later slice gets.
+/// Nothing injected a cost that VARIES, and the whole estimate rests on that
+/// probe: `next_slice` sizes slice two as `left / cost` from a sample of one.
+///
+/// A fast probe therefore buys an oversized slice, and a slice is paid for in
+/// full -- the deadline is read only between slices. `grind_round_with` already
+/// averages over the whole round instead of the last slice, and the comment
+/// there names this risk, but averaging cannot help slice two: at that point
+/// the one probe IS the whole average.
+///
+/// The private testnet is where it bites, which is also what `cf152_p7` runs
+/// on. Its 256 KiB scratchpad is below the 8 MiB spec minimum, so the round
+/// keeps the flat 200,000 and the 512 cap is live -- the `next_slice` doc
+/// records about 9.8 s for such a slice in a debug binary, and the figure the
+/// hosted run measured sits inside that.
+///
+/// The cost is injected, so this reproduces in milliseconds on any machine and
+/// does not depend on how loaded the runner is. THAT IS DELIBERATE: a hosted
+/// failure that only reproduces when a machine is busy would be evidence of
+/// contention, and contention was not established. This shows the schedule
+/// itself admits the overrun.
+#[test]
+fn sd642_a_cheap_first_hash_does_not_oversize_the_rest_of_the_round() {
+    use super::grind_round_with;
+
+    // The probe is cheap and everything after it is not. Nothing here is
+    // adversarial: a first hash that lands while the cache is warm, or between
+    // two other threads' slices, is ordinary on a shared machine.
+    const PROBE: Duration = Duration::from_millis(1);
+    const REAL: Duration = Duration::from_millis(20);
+    let budget = Duration::from_millis(100);
+    let attempted = AtomicU64::new(0);
+
+    let began = Instant::now();
+    let found: Option<()> = grind_round_with(u64::MAX, began + budget, 512, |start, n| {
+        attempted.fetch_add(n, Ordering::Relaxed);
+        // Hash 0 is the probe; every later hash costs the real amount.
+        let cheap = u32::from(start == 0);
+        let dear = u32::try_from(n).unwrap() - cheap;
+        std::thread::sleep(PROBE * cheap + REAL * dear);
+        Ok(None)
+    });
+    let took = began.elapsed();
+
+    assert!(found.is_none(), "the grind never succeeds");
+
+    // THE PROPERTY, and the same allowance `sd641` uses: the budget plus the
+    // slice that crosses it. Sized from the 1 ms probe, slice two was 99 hashes
+    // at 20 ms -- about 1.98 s against a 100 ms round, which is the shape of
+    // the 7.53 s the hosted run measured against its 2 s round.
+    assert!(
+        took < budget * 4,
+        "a {budget:?} round took {took:?} because one cheap hash sized the next \
+         slice; the run loop waited that long for status, send, sync and shutdown"
+    );
+
+    // And it still did the work the time allowed. A round that yields by
+    // refusing to hash would satisfy a timing bound and mine nothing.
+    let n = attempted.load(Ordering::Relaxed);
+    assert!(
+        (2..=24).contains(&n),
+        "100ms at 20ms a hash is about 5 hashes, plus the ramp's own slack; got {n}"
+    );
+}

@@ -2188,7 +2188,34 @@ where
     let round_began = Instant::now();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        let n = next_slice(cost, left, cap, max_hashes.saturating_sub(start));
+        // NEVER MORE THAN TWICE THE WORK ALREADY MEASURED. `next_slice` divides
+        // the time left by the cost per hash, and after the probe that cost is
+        // a sample of ONE. A first hash that happens to be cheap -- a warm
+        // cache, a gap between two other threads -- therefore buys a slice
+        // sized for a hash that does not exist, and a slice is paid for in
+        // full: the deadline is read only between slices.
+        //
+        // `cf152_p7` failed on hosted Windows at `a33b7b0` with a 7.53 s round
+        // against its 2 s bound, and `sd642` reproduces it deterministically in
+        // milliseconds with an injected cost -- a 1 ms probe followed by 20 ms
+        // hashes made a 100 ms round run 1.84 s. Averaging over the whole round
+        // (just below) cannot catch that one, because at slice two the probe IS
+        // the whole average.
+        //
+        // Doubling bounds the damage without needing the estimate to be right:
+        // a slice can cost at most about what the round has already spent, so
+        // an estimate can never be more than one doubling out of date, and the
+        // average corrects it from there. In release on the public testnet the
+        // round is 31 hashes, so this ramps 1, 2, 4, 8, 16 and reaches the
+        // whole round in five clock reads at 48.9 ms a hash -- nothing it
+        // changes is measurable there.
+        //
+        // SAME NONCES, SAME ORDER, SAME TARGET. This moves no threshold and
+        // touches neither the proof-of-work function, the difficulty policy,
+        // the target, the supply nor the emission schedule: it changes only how
+        // many nonces are tried between two reads of the clock.
+        let ramp = start.max(1).saturating_mul(2);
+        let n = next_slice(cost, left, cap, max_hashes.saturating_sub(start)).min(ramp);
         if n == 0 {
             return None;
         }

@@ -111,8 +111,8 @@ inputs, outpoints and a UTXO set. Every rule below is enforced by
 | Scheme | `authorization.rs` | **Ed25519** over the sighash, P2PKH over the public-key hash | Yes | Yes |
 | **Replay protection across networks** | `authorization.rs:190` | the **`chain_id` is hashed into the sighash** — `h.update(&chain_id.to_le_bytes())`. A transaction signed for one network cannot be replayed on another | Yes | Yes |
 | Sighash commitment | `authorization.rs:171` | binds the chain id, the transaction version, **all** inputs, the spent amount and the spent public-key hash | Yes | Yes |
-| Every input authorized | `BlockAuthError::FullTransactionAuthorization` | every non-coinbase input must carry a valid signature | Yes | Yes |
-| No unauthorized state change | `BlockAuthError::NonSignatureStateTransition` | a state transition that is not a signature-authorized spend is refused | Yes | Yes |
+| Every input authorized | `BlockAuthError::Authorization { tx_index, input_index, source }` | every non-coinbase input must carry a valid signature, and the failure names which input of which transaction failed and how | Yes | Yes |
+| No unauthorized state change | `ValidationLevel::FullTransactionAuthorization` with `unverified_inputs == 0` | `apply_block` alone reports `NonSignatureStateTransition` and leaves `unverified_inputs` at the number of spent inputs; only `apply_block_authorized` drives it to `0`. A caller cannot mistake one for the other | Yes | Yes |
 
 **Finding L-2 ("no chain-id/network separator") does not apply to this chain.**
 It is closed by `authorization.rs:190`. It remains open against the prototype's
@@ -174,13 +174,100 @@ Stated so this document is not read as more complete than it is.
   not enumerated.
 * **The P2P protocol surface** — `body_p2p.rs`, `tx_p2p.rs`, handshake and
   version negotiation for the economic stack.
-* **Per-rule test citations.** §1, §2, §4, §5 and §7 above name sources and
-  behaviour but, with the exceptions marked, do not cite a specific regression
-  test per row. The prototype surface's 49 citations were verified to exist and
-  to have passed on both platforms; **no equivalent audit of this document's
-  coverage has been done**, and claiming one would repeat the error this
-  document exists to correct.
+* ~~**Per-rule test citations.**~~ **Done — see §9.** Every rule in §1, §2, §4,
+  §5 and §7 now names at least one test that asserts it, each verified to exist
+  and to have run. The audit also corrected two citations in §4; see §9.
 
 Nothing in this document changes consensus code, and no consensus value here
 was chosen to match a document. Where the code and the old document disagreed,
 the code is what shipped and the document was wrong.
+
+## 9. Per-rule test coverage (audited 2026-12-28)
+
+What this section is: for every rule in §1, §2, §4, §5 and §7, the test(s) that
+actually assert it. It closes the gap §8 used to record.
+
+**How it was produced, so the method can be checked.** Each rule's error variant
+or source symbol was matched across `src/` and `tests/`, and every hit was
+attributed to the nearest enclosing function carrying `#[test]`. So a rule's
+count is the number of test functions that mention its machinery — not a claim
+that each asserts the rule as its subject. Counts are a floor, and a large count
+usually means the symbol is also used in fixtures.
+
+**Execution environment.** Every test below lives in the library crate, not
+behind `#[cfg(unix)]`, `#[cfg(windows)]` or `#[cfg(cuda)]`, so all of them run
+on both platforms. The run of record is `52222698311`, where the library binary
+reported **2,568 passed / 0 failed on ubuntu-latest** and **2,655 passed / 0
+failed on windows-latest**. No rule below rests on a test that ran on one
+platform only, and none rests on a CUDA or otherwise unexecuted test.
+
+| § | Rule | Tests | Named asserting test(s) |
+|---|---|---|---|
+| 1.1 | Height | 1 | `coinbase_not_first_and_multiple_and_wrong_height` |
+| 1.2 | Linkage | 92 | `a_genesis_with_invalid_pow_is_rejected`, `a_heavier_chain_reorganization_converges` |
+| 1.3 | Timestamp R1 (MTP) | 21 | `c1_mtp_lower_bound_and_asert_nbits_are_still_enforced_on_admission` |
+| 1.4 | Timestamp R2 (drift) | 15 | `c1_main_chain_header_at_the_drift_limit_is_accepted_and_one_second_past_is_deferred`, `c1_side_branch_header_at_the_drift_limit_is_accepted_and_one_second_past_is_deferred`, `c1_a_persisted_header_is_replayed_without_the_clock` |
+| 1.5 | nBits canonical | 40 | `canonical_encoding_is_injective`, `canonical_round_trips_match_reference` |
+| 1.6 | nBits expected (ASERT) | 16 | `asert_adjustment_is_enforced`, `anchor_reproduces_anchor_target_on_schedule`, `clamps_at_min_target` |
+| 1.7 | Header hash | 29 | `a_private_testnet_genesis_is_not_a_public_testnet_block` |
+| 1.8 | Proof of work | 26 | `a_hash_above_the_target_is_rejected_even_when_it_is_the_true_hash` |
+| 1.post | Chain work | 13 | `checked_block_work_enforces_domain`, `cumulative_exact_maximum_boundary`, `cumulative_associative_without_overflow` |
+| 2 | Target / threshold / hash / ASERT | — | the same tests as 1.5–1.8; §2 restates §1 in PoW terms and adds no rule |
+| 4 | Double spend within a block | 1 | `duplicate_input_in_one_transaction` |
+| 4 | Spending what does not exist | 1 | `missing_input` |
+| 4 | Double spend across blocks | 1 | `duplicate_spend_across_transactions` |
+| 4 | In-block ordering | 1 | `forward_reference_is_rejected` |
+| 4 | Amount range | 3 | `output_sum_overflow_and_amount_above_max`, `zero_value_output_is_dust_rejected` |
+| 4 | Money creation | 4 | `outputs_greater_than_inputs`, `money_creation_in_ordinary_tx_is_a_state_error` |
+| 4 | Arithmetic safety | 2 | `input_sum_overflow`, `invalid_fee_accounting_is_rejected` |
+| 4 | Locktime | 1 | `unsatisfied_locktime_with_nonfinal_sequence` |
+| 4 | Outpoint uniqueness | 1 | `overwrite_existing_utxo` |
+| 4 | Undo consistency | 1 | `malformed_undo_and_wrong_state_are_rejected` |
+| 4a | Scheme (Ed25519 / P2PKH) | — | `authorized_pubkey_hash_mismatch_is_classified_not_collapsed` |
+| 4a | Replay across networks | — | `authorized_wrong_chain_id_is_rejected_as_replay` |
+| 4a | Sighash commitment | — | `signatures_do_not_change_txid_but_change_wtxid` |
+| 4a | Every input authorized | — | `authorized_bad_signature_is_rejected_atomically` |
+| 4a | No unauthorized state change | — | `authorized_state_error_stays_a_state_error` |
+| 5 | Coinbase required and first | 1 | `coinbase_not_first_and_multiple_and_wrong_height` |
+| 5 | Exactly one | 1 | `coinbase_not_first_and_multiple_and_wrong_height` |
+| 5 | Height commitment | 1 | `coinbase_not_first_and_multiple_and_wrong_height` |
+| 5 | Coinbase maturity | 7 | `coinbase_maturity_is_enforced_by_the_frozen_rule`, `a_mature_coinbase_can_be_spent` |
+| 5 | Coinbase recipient — **unconstrained** | 1 | `m09_the_coinbase_recipient_is_unconstrained_and_only_the_amount_is_capped` |
+| 7 | Transition function | — | `authorized_valid_block_accepts_and_matches_the_unsigned_transition` |
+| 7 | Undo data | 1 | `failure_leaves_parent_unchanged`, `a_disconnected_block_is_reversed_exactly` |
+| 7 | Validate before apply | — | `an_invalid_block_and_a_stale_template_are_distinguished` |
+| 7 | Startup replay | — | `a_disconnect_and_reconnect_restores_the_exact_balance` |
+| 7 | Fork choice | 148 | `a_heavier_chain_reorganization_converges`, `a_heavier_competing_branch_pushed_by_an_outbound_node_reorganizes_the_network` |
+
+### Two citations this audit corrected
+
+§4's Authorization table named `BlockAuthError::FullTransactionAuthorization`
+and `BlockAuthError::NonSignatureStateTransition`. **Neither is a variant of
+that enum.** `BlockAuthError` has exactly two: `State(UtxoError)` and
+`Authorization { tx_index, input_index, source }`. The two names belong to
+`ValidationLevel`, a report of which level of validation was performed, not an
+error raised on rejection.
+
+Both rules are enforced and asserted — `authorized_bad_signature_is_rejected_atomically`
+and `authorized_state_error_stays_a_state_error` — so the defect was in the
+citation, not in the chain. **The document was corrected; no code was changed**,
+which is the rule this document exists to apply in the other direction too.
+
+It is also the kind of error worth naming rather than quietly fixing: a reader
+checking authorization by searching for the cited variant would have found
+nothing and could reasonably have concluded the rule was unimplemented.
+
+### What the audit does not claim
+
+* **Four rules rest on one test function.** Height, coinbase-required-and-first,
+  exactly-one-coinbase and height-commitment are all asserted by
+  `coinbase_not_first_and_multiple_and_wrong_height`. It does assert all four,
+  but one function is a single point of failure for four consensus rules, and a
+  future edit that narrows it would silently uncover three others.
+* **A count is not a depth.** Nine more rules are asserted by exactly one test
+  each. Each was confirmed to assert its rule as its subject; none has a second,
+  independent test.
+* **Coverage is not correctness.** These tests pass against the shipping
+  implementation. That the implementation is the one the network should run is
+  not established by any of them, and no claim of independent review is made
+  here — see M-11.
