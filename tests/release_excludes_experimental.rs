@@ -191,3 +191,40 @@ fn the_release_scripts_build_with_locked_dependencies() {
          ones. If this fails again, fix the script, not the assertion"
     );
 }
+
+#[test]
+fn both_packagers_record_the_pinned_toolchain_and_not_a_path_probe() {
+    // The same parity shape as the test above, found the same way: the shell
+    // packager reads the pinned channel out of rust-toolchain.toml, with its
+    // own reason written beside it -- "the pinned toolchain, not whatever rustc
+    // is on this PATH ... a probe would make the manifest depend on the
+    // packager's shell". The PowerShell packager ran `rustc --version`.
+    //
+    // THAT IS WEAKER PROVENANCE, NOT STRONGER. A probe reports the compiler on
+    // the packaging shell's PATH, which need not be the toolchain rustup built
+    // the binaries with; whenever they differ the manifest names a compiler
+    // that did not build the bundle, and a false provenance claim is worse than
+    // an absent one. It also threw outright under the isolated non-elevated
+    // packaging account, where the toolchain lives in another profile -- but
+    // that was how this was noticed, not what was wrong with it.
+    for rel in ["scripts/package-testnet.sh", "scripts/package-testnet.ps1"] {
+        let src = read(rel);
+        assert!(
+            src.contains("rust-toolchain.toml"),
+            "{rel} must take the toolchain from the pin in rust-toolchain.toml"
+        );
+        // Mentioning rustc in a comment is fine; invoking it is not.
+        for probe in ["& rustc", "$(rustc", "`rustc ", "rustc --version"] {
+            let invoked = src.lines().any(|l| {
+                let code = l.split_once('#').map_or(l, |(before, _)| before);
+                code.contains(probe)
+            });
+            assert!(
+                !invoked,
+                "{rel} invokes rustc ({probe}). The manifest must state the \
+                 pinned channel, not whatever compiler is on the packaging \
+                 shell's PATH. If this fails again, fix the script"
+            );
+        }
+    }
+}

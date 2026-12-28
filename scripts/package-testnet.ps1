@@ -511,6 +511,25 @@ nothing in this repository generates one.
 }
 
 # ---- manifest -------------------------------------------------------------
+# The pinned channel, read the way package-testnet.sh reads it. 'unknown' only
+# if rust-toolchain.toml is missing or unreadable, which is itself a problem --
+# so it is said on the console as well as recorded in the manifest, rather than
+# appearing as a quiet string a reader could skim past.
+$pinnedToolchain = 'unknown'
+$pinPath = Join-Path $root 'rust-toolchain.toml'
+try {
+    $pinText = Get-Content -LiteralPath $pinPath -Raw -ErrorAction Stop
+    if ($pinText -match '(?m)^\s*channel\s*=\s*"([^"]+)"') { $pinnedToolchain = $Matches[1] }
+}
+catch { }
+if ($pinnedToolchain -eq 'unknown') {
+    Write-Host "TOOLCHAIN  rust-toolchain.toml gave no pinned channel; the manifest will say"
+    Write-Host "           'unknown' rather than name a compiler this bundle cannot vouch for."
+}
+else {
+    Write-Host "toolchain  pinned channel $pinnedToolchain, from rust-toolchain.toml"
+}
+
 $commit = (& git -C $root rev-parse HEAD 2>$null)
 if ($LASTEXITCODE -ne 0 -or -not $commit) { $commit = 'unknown' }
 $dirty = (& git -C $root status --porcelain 2>$null)
@@ -520,7 +539,19 @@ $manifest = [ordered]@{
     network         = $bundleNetwork
     commit          = $commit.Trim()
     tree_clean      = [string]::IsNullOrWhiteSpace(($dirty -join ''))
-    built_by        = "$((& rustc --version) -join '')"
+    # THE PIN, NOT WHATEVER RUSTC IS ON THIS PATH -- package-testnet.sh's own
+    # reasoning, and this script did not follow it: it ran `rustc --version`,
+    # which reports the packager's shell rather than the toolchain the binaries
+    # were built with. Those differ whenever PATH does, and a manifest stating a
+    # compiler that did not build the binaries is a FALSE provenance claim,
+    # which is worse than an absent one. rustup builds with the pin; the pin is
+    # in the repository; so the pin is what the manifest records, under the
+    # same field name the shell packager uses.
+    #
+    # The probe also threw outright under the isolated non-elevated packaging
+    # account, where rustc is not on PATH because the toolchain lives in
+    # another profile -- but that was the symptom, not the defect.
+    rust_toolchain_pinned = $pinnedToolchain
     built_on        = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     host_os         = [System.Environment]::OSVersion.VersionString
     binaries        = $binaries
