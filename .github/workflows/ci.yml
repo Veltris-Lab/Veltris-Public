@@ -1104,13 +1104,45 @@ jobs:
           echo "release manifest covers the distributable bytes: ${arcs[0]}"
           keys="$(mktemp -d)"
           trap 'rm -rf "$keys"' EXIT
-          # -E: Ed25519. Without it minisign 2.x makes an SLH-DSA key whose
-          # signature the published verify command cannot even find.
+          # ASK THE BINARY WHICH MINISIGN THIS IS; DO NOT ASSUME WHAT apt
+          # SHIPPED. This step passed `-E` unconditionally and apt's minisign
+          # 0.12 answered `invalid option -- 'E'` and exited 2, which failed the
+          # second authoritative run at a2ea23f. The two versions need OPPOSITE
+          # invocations for the same outcome:
+          #   0.x / 1.x -- `-G` is already Ed25519 and `-E` does not exist;
+          #   2.x       -- `-G` defaults to SLH-DSA, whose signature the
+          #                published verify command cannot even find, so `-E`
+          #                is required.
+          # Either way the key must be Ed25519, which is what
+          # docs/release/Release-Authentication.md tells a downloader to verify
+          # with. focused.yml's shell signing job has detected this correctly all
+          # along; this job hardcoded the Windows path's flags instead.
           # -W: no password, so none is typed, prompted for or stored anywhere.
-          minisign -G -W -E -p "$keys/ci.pub" -s "$keys/ci.key"
+          ver="$(minisign -v 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)"
+          ed=()
+          if [ "${ver%%.*}" -ge 2 ] 2>/dev/null; then
+            ed=(-E)
+            echo "minisign $ver: -G defaults to SLH-DSA, so -E is required"
+          else
+            echo "minisign $ver: -G is already Ed25519 and -E does not exist"
+          fi
+          minisign -G -W "${ed[@]}" -p "$keys/ci.pub" -s "$keys/ci.key"
           pub="$(tail -1 "$keys/ci.pub")"
           other_pub="$keys/other.pub"
-          minisign -G -W -E -p "$other_pub" -s "$keys/other.key"
+          minisign -G -W "${ed[@]}" -p "$other_pub" -s "$keys/other.key"
+          # And a cheap check that the key is the algorithm the downloader's
+          # command expects. A minisign public key base64-encodes a two-byte
+          # algorithm tag first, and Ed25519's tag is 'Ed' (0x45 0x64), which
+          # base64 always renders as the prefix 'RW' -- that much is arithmetic,
+          # not a guess. It is deliberately NOT the proof that signing works:
+          # the proof is the downloader-side `minisign -V` in the steps just
+          # below, which fails outright if the pair is wrong. This line only
+          # catches a wrong key EARLY, with a message that says what happened.
+          case "$pub" in
+            RW*) echo "key algorithm: Ed25519, as the published procedure expects" ;;
+            *) echo "the generated key is not Ed25519; a downloader could not verify it" >&2
+               exit 1 ;;
+          esac
 
           ./scripts/sign-release.sh --dir "$dir" \
               --secret-key "$keys/ci.key" --public-key "$keys/ci.pub"
