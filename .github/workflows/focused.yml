@@ -1,4 +1,4 @@
-# focused.yml — narrowly scoped hosted checks, run by hand only.
+# focused.yml â€” narrowly scoped hosted checks, run by hand only.
 #
 # WHY THIS EXISTS. The authoritative acceptance in ci.yml builds and tests
 # everything on two platforms and takes hours. Four questions from run
@@ -603,6 +603,238 @@ jobs:
             { echo "the release is not signed after the controls" >&2; exit 1; }
           ( cd "$dir" && minisign -V -P "$pub" -m SHA256SUMS.txt )
           echo "PASS: the shell signing path survived every control"
+      - name: no key material may survive this job
+        if: always()
+        run: |
+          set -eu
+          found="$(find . \( -name '*.key' -o -name '*.minisig2' \) -print | head -20)"
+          if [ -n "$found" ]; then
+            echo "key material left in the workspace:" >&2; echo "$found" >&2; exit 1
+          fi
+          echo "no key files in the workspace"
+  # 9: does the DOCUMENTED verification catch a file added, deleted or changed
+  #    in the final distributable archive -- the bytes someone downloads, not an
+  #    intermediate staging directory?
+  archive-authentication:
+    name: the final archive, tampered with seven ways
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: minisign
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+          minisign -v
+      - name: authenticate a real archive, then break it
+        run: |
+          set -eu
+          work="$(mktemp -d)"
+          trap 'chmod -R u+rwX "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
+          name='veltris-testnet-linux-x86_64'
+          arc="$name.tar.gz"
+          stage="$work/$name"
+          pubdir="$work/publish"
+          mkdir -p "$stage/deploy"
+          printf 'not a real binary\n' >"$stage/veltris-node"
+          printf 'read me first\n'     >"$stage/START-HERE.md"
+          printf 'deploy helper\n'     >"$stage/deploy/run.sh"
+
+          keys="$work/keys"
+          mkdir -p "$keys"
+          # Disposable, passwordless, generated here and never printed. The
+          # version table is in docs/release/Release-Authentication.md.
+          ver="$(minisign -v 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)"
+          ed=()
+          if [ "${ver%%.*}" -ge 2 ] 2>/dev/null; then ed=(-E); fi
+          minisign -G -W "${ed[@]}" -p "$keys/ci.pub" -s "$keys/ci.key"
+          pub="$(tail -1 "$keys/ci.pub")"
+
+          # ---- the publisher's side -------------------------------------
+          # The bundle's own manifest, inside the archive, is what step 3 of
+          # the document checks after unpacking.
+          bundle_manifest() {
+            ( cd "$stage" && find . -type f ! -name 'SHA256SUMS.txt*' -print0 |
+                sort -z | xargs -0 sha256sum | sed 's#  \./#  #' >SHA256SUMS.txt )
+          }
+          # The archive, and the archive-level manifest beside it. This is the
+          # distinction the directive is about: SHA256SUMS.txt here covers the
+          # ARCHIVE, so it covers every byte inside it, added files included.
+          repack() {
+            mkdir -p "$pubdir"
+            tar -czf "$pubdir/$arc" -C "$work" "$name"
+          }
+          remanifest() {
+            ( cd "$pubdir" && sha256sum "$arc" >"$arc.sha256" &&
+                sha256sum "$arc" >SHA256SUMS.txt )
+          }
+          # The shipped script does the signing, so this control covers the
+          # screen and the signature the release process actually uses.
+          sign() {
+            ./scripts/sign-release.sh --dir "$pubdir" --force \
+              --secret-key "$keys/ci.key" --public-key "$keys/ci.pub" >/dev/null
+          }
+
+          # ---- the downloader's side: the DOCUMENTED procedure ------------
+          # docs/release/Verifying-Downloads.md, step by step, as written.
+          step1() {  # the archive, against both checksum files
+            ( cd "$pubdir" && sha256sum -c --status "$arc.sha256" &&
+                sha256sum -c --status SHA256SUMS.txt )
+          }
+          step2() {  # the signature on the manifest
+            ( cd "$pubdir" && minisign -V -P "$pub" -m SHA256SUMS.txt ) >/dev/null 2>&1
+          }
+          step3() {  # the unpacked files, against the bundle's own manifest
+            rm -rf "$work/x"
+            mkdir -p "$work/x"
+            tar -xzf "$pubdir/$arc" -C "$work/x" 2>/dev/null || return 1
+            ( cd "$work/x/$name" && sha256sum -c --status SHA256SUMS.txt )
+          }
+          say() { if [ "$1" -eq 0 ]; then printf pass; else printf fail; fi; }
+          # A control states what EACH step must say, so "detected" always
+          # names the step that detected it. `want` of `-` means not asserted.
+          check() {  # label  want1 want2 want3
+            local label="$1" w1="$2" w2="$3" w3="$4" r1=0 r2=0 r3=0 bad=0
+            step1 || r1=1
+            step2 || r2=1
+            step3 || r3=1
+            local got="step1=$(say $r1) step2=$(say $r2) step3=$(say $r3)"
+            [ "$w1" = '-' ] || [ "$w1" = "$(say $r1)" ] || bad=1
+            [ "$w2" = '-' ] || [ "$w2" = "$(say $r2)" ] || bad=1
+            [ "$w3" = '-' ] || [ "$w3" = "$(say $r3)" ] || bad=1
+            if [ "$bad" -ne 0 ]; then
+              echo "$label: wanted step1=$w1 step2=$w2 step3=$w3, got $got" >&2
+              exit 1
+            fi
+            echo "PASS: $label -- $got"
+          }
+
+          # 0. A CLEAN, AUTHENTICATED ARCHIVE PASSES EVERY STEP. Without this
+          #    the refusals below could be a procedure that refuses anything.
+          bundle_manifest
+          repack
+          remanifest
+          sign
+          test -e "$pubdir/SHA256SUMS.txt.minisig" || { echo 'not signed' >&2; exit 1; }
+          test ! -e "$pubdir/SHA256SUMS.txt.UNSIGNED" ||
+            { echo 'a signed release still carries the UNSIGNED notice' >&2; exit 1; }
+          check 'a clean authenticated archive' pass pass pass
+
+          # 1. A FILE CHANGED INSIDE THE ARCHIVE.
+          printf 'tampered\n' >>"$stage/veltris-node"
+          repack
+          check 'a file CHANGED inside the archive' fail pass fail
+          printf 'not a real binary\n' >"$stage/veltris-node"
+          repack; remanifest; sign
+
+          # 2. A FILE ADDED INSIDE THE ARCHIVE. Step 3 walks the manifest, so it
+          #    says nothing about a file the manifest does not name -- which the
+          #    document states in as many words. Step 1 is what catches it,
+          #    because the archive's own checksum covers everything inside.
+          printf 'payload\n' >"$stage/extra.sh"
+          repack
+          check 'a file ADDED inside the archive' fail pass pass
+          grep -q 'cannot detect a file that was added' docs/release/Verifying-Downloads.md ||
+            { echo 'the document no longer states the step-3 limitation' >&2; exit 1; }
+          echo 'PASS: step 3 does not catch an added file, and the document says so'
+          rm -f "$stage/extra.sh"
+          repack; remanifest; sign
+
+          # 3. A FILE DELETED FROM INSIDE THE ARCHIVE.
+          mv "$stage/START-HERE.md" "$work/held.md"
+          repack
+          check 'a file DELETED from inside the archive' fail pass fail
+          mv "$work/held.md" "$stage/START-HERE.md"
+          repack; remanifest; sign
+
+          # 4. THE ARCHIVE'S OWN BYTES, changed without repacking. Step 3 is
+          #    NOT asserted here: gzip may ignore a byte appended after the
+          #    stream, so whether unpacking even fails is a property of gzip
+          #    and not of this procedure. Step 1 is what must catch it, and
+          #    what step 3 actually did is printed either way.
+          printf '\0' >>"$pubdir/$arc"
+          check 'the archive BYTES changed' fail pass -
+          repack; remanifest; sign
+
+          # 5. THE MANIFEST REWRITTEN TO MATCH A TAMPERED ARCHIVE. Step 1 is
+          #    then satisfied and only the signature is left to notice.
+          printf 'tampered\n' >>"$stage/veltris-node"
+          repack
+          remanifest
+          check 'manifest rewritten to match a tampered archive' pass fail fail
+          printf 'not a real binary\n' >"$stage/veltris-node"
+          repack; remanifest; sign
+
+          # 6. THE SIGNATURE ITSELF REPLACED.
+          minisign -G -W "${ed[@]}" -p "$keys/evil.pub" -s "$keys/evil.key"
+          minisign -S -s "$keys/evil.key" -m "$pubdir/SHA256SUMS.txt" >/dev/null
+          check 'the signature replaced with another key' pass fail pass
+          sign
+
+          # 7. A FILE ADDED BESIDE THE ARCHIVE. NOT DETECTED, and this control
+          #    records it as a stated limitation rather than a pass: nothing in
+          #    the manifest or the signature speaks about files the publisher
+          #    never listed.
+          printf 'install me\n' >"$pubdir/setup.sh"
+          check 'a file added BESIDE the archive (expected: not detected)' pass pass pass
+          echo 'RECORDED: a file added beside the archive is not detected by any step.'
+          echo '          The manifest covers the archive; it cannot speak about a'
+          echo '          file nobody published. Install from the archive only.'
+          rm -f "$pubdir/setup.sh"
+
+          echo
+          echo 'PASS: every mutation of the final distributable archive is caught by'
+          echo '      the documented procedure, and the one that is not is stated.'
+      - name: the EXTRACTED package is screened, not the staging directory
+        run: |
+          set -eu
+          work="$(mktemp -d)"
+          trap 'chmod -R u+rwX "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
+          name='veltris-testnet-linux-x86_64'
+          stage="$work/$name"
+          mkdir -p "$stage/deploy"
+          printf 'not a real binary\n' >"$stage/veltris-node"
+          printf 'read me first\n'     >"$stage/START-HERE.md"
+          printf 'deploy helper\n'     >"$stage/deploy/run.sh"
+          tar -czf "$work/$name.tar.gz" -C "$work" "$name"
+
+          # SCREEN WHAT A PARTICIPANT ACTUALLY UNPACKS. A clean staging
+          # directory says nothing about the archive: the archive is what was
+          # published, and extracting it is the only way to screen its bytes.
+          x="$work/x"
+          mkdir -p "$x"
+          tar -xzf "$work/$name.tar.gz" -C "$x"
+          mapfile -t files < <(find "$x" -type f -print | sort)
+          echo "screening ${#files[@]} extracted file(s)"
+          [ "${#files[@]}" -gt 0 ] || { echo 'nothing was extracted' >&2; exit 1; }
+          ./scripts/check-private-keys.sh "${files[@]}"
+          ./scripts/check-artifact-privacy.sh --exceptions scripts/privacy-exceptions.tsv \
+            "${files[@]}"
+          echo 'PASS: the extracted package screens clean'
+
+          # AND THE SCREEN MUST FAIL ON THE EXTRACTED BYTES when the archive
+          # carries key material -- otherwise the pass above means nothing.
+          keys="$work/keys"
+          mkdir -p "$keys"
+          ver="$(minisign -v 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)"
+          ed=()
+          if [ "${ver%%.*}" -ge 2 ] 2>/dev/null; then ed=(-E); fi
+          minisign -G -W "${ed[@]}" -p "$keys/t.pub" -s "$keys/t.key"
+          cp "$keys/t.key" "$stage/deploy/notes.txt"
+          rm -f "$work/$name.tar.gz"
+          tar -czf "$work/$name.tar.gz" -C "$work" "$name"
+          rm -rf "$x"
+          mkdir -p "$x"
+          tar -xzf "$work/$name.tar.gz" -C "$x"
+          mapfile -t files < <(find "$x" -type f -print | sort)
+          code=0
+          out="$(./scripts/check-private-keys.sh "${files[@]}" 2>&1)" || code=$?
+          [ "$code" -ne 0 ] ||
+            { echo 'a key inside the archive screened clean' >&2; exit 1; }
+          printf '%s\n' "$out" | grep -q -i 'minisign secret key' ||
+            { echo 'refused, but not for carrying key material:' >&2
+              printf '%s\n' "$out" >&2; exit 1; }
+          echo 'PASS: a key renamed .txt inside the archive is caught in the extracted bytes'
       - name: no key material may survive this job
         if: always()
         run: |

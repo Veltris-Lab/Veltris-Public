@@ -28,7 +28,7 @@ It must print `OK`.
 
 **Check it against `SHA256SUMS.txt`, not only the `.sha256` file.** Both carry the
 same checksum for the archive, but `SHA256SUMS.txt` is the file a signature
-covers (step 4), so it is the one whose checksum can be traced to the publisher.
+covers (step 2), so it is the one whose checksum can be traced to the publisher.
 A `.sha256` beside a download can be replaced by whoever replaced the download.
 
 ```bash
@@ -42,7 +42,36 @@ $want, $file = (Get-Content SHA256SUMS.txt) -split '\s+', 2
 if ((Get-FileHash $file.Trim() -Algorithm SHA256).Hash.ToLower() -eq $want) { "OK $file" }
 ```
 
-## 2. Check the unpacked files
+## 2. Check the signature on the manifest, if there is one
+
+This is the only step that says anything about *who* published the archive, and
+it is the reason step 1 checks `SHA256SUMS.txt` rather than the `.sha256` file
+alone. Which case you are in is visible beside the manifest:
+
+| beside `SHA256SUMS.txt` | what it means |
+|---|---|
+| `SHA256SUMS.txt.minisig` and no `UNSIGNED` | authenticated: run the command below |
+| `SHA256SUMS.txt.UNSIGNED` | unsigned, and saying so in as many words |
+| neither | **treat it as unsigned** |
+
+```bash
+minisign -V -P <the published public key> -m SHA256SUMS.txt
+```
+
+It must print `Signature and comment signature verified`. The public key is
+given inline in the release notes, not downloaded beside the archive: a key
+fetched from where the archive was fetched is no better than the archive.
+
+The `UNSIGNED` notice is itself listed in `SHA256SUMS.txt`, so deleting it to
+make a bundle look signed leaves the manifest failing its own check in step 1.
+
+**Veltris releases are not yet signed with a production key.** Published bundles
+carry the `UNSIGNED` notice today; see
+[Release-Authentication.md](Release-Authentication.md). Until that changes, step
+1 shows only that the files are what was published, and trust rests on the
+repository itself.
+
+## 3. Check the unpacked files
 
 After unpacking, every file can be checked against `SHA256SUMS.txt`:
 
@@ -68,7 +97,7 @@ file it does not. That is why step 1 matters: the archive's own checksum covers
 everything inside it, so an added file changes the archive and is caught there.
 Check the archive, not only the unpacked files.
 
-## 3. Check the version
+## 4. Check the version
 
 ```bash
 ./veltris-node version
@@ -79,25 +108,13 @@ hash. These must match the release notes.
 
 ## What this does not prove
 
-- **Who published it.** A checksum published next to the file only shows the
-  file was not damaged or swapped *after* publication. Whoever can replace the
-  download can replace the checksum file next to it. Releases are not yet
-  cryptographically signed; until they are, trust rests on the repository itself.
-  Signing is tracked in `docs/release/Release-Authentication.md` in the
-  repository.
-
-  **How to tell which you have.** An unsigned bundle carries
-  `SHA256SUMS.txt.UNSIGNED` beside the manifest, saying so in as many words. An
-  authenticated one carries `SHA256SUMS.txt.minisig` and no `UNSIGNED` file, and
-  is verified with the published key given inline:
-
-  ```
-  minisign -V -P <the published public key> -m SHA256SUMS.txt
-  ```
-
-  If a bundle has neither file, treat it as unsigned: the notice is listed in
-  `SHA256SUMS.txt` itself, so removing it leaves the manifest failing its own
-  check.
+- **Who published it, when the bundle is unsigned.** A checksum published next
+  to the file only shows the file was not damaged or swapped *after*
+  publication. Whoever can replace the download can replace the checksum file
+  next to it. Step 2 is what closes that gap, and it can only close it for a
+  bundle that carries a signature — which published releases do not yet. Until
+  they do, trust rests on the repository itself. See
+  [Release-Authentication.md](Release-Authentication.md).
 - **That the binary matches the source.** For that, build it yourself: the
   builds are reproducible, so `scripts/build-release.ps1` or
   `scripts/build-release.sh` on the same commit and toolchain produces the same
