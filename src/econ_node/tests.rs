@@ -3357,6 +3357,15 @@ fn witness_surface(
                 live.answered.fetch_add(1, Ordering::Relaxed);
                 std::thread::sleep(every);
             }
+            // EVERY EXIT FROM THE INNER LOOP WAITS BEFORE RECONNECTING. Each
+            // of the breaks above leaves this connection for a new one, and
+            // without this a refused witness would reconnect in a tight loop,
+            // burning a core on a four-processor runner and perturbing the very
+            // thing it is here to measure -- which is the mistake this property
+            // has already made once, in the other direction.
+            if !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(every);
+            }
         }
     })
 }
