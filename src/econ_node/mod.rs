@@ -60,6 +60,17 @@ pub mod public_testnet;
 pub mod push;
 pub mod query;
 pub mod send;
+/// THE INVERTED ATTRIBUTION RULE -- participant-signing step 5, on branch
+/// `signing/linux-attribution-2026-12-28`.
+///
+/// **Deliberately not called from anywhere.** It is implemented and controlled
+/// so that the correction can be reviewed before anyone decides whether to adopt
+/// it; wiring it into the send path would be the security-boundary change that
+/// is explicitly NOT authorized without subsequent acceptance. The `allow` is
+/// therefore the accurate state of this module, not an oversight -- read its
+/// header before changing either.
+#[allow(dead_code)]
+pub mod send_attribution;
 pub mod sync;
 pub mod testnet;
 pub mod wallet_policy;

@@ -2984,3 +2984,152 @@ fn sq756_mutation_control_spent_outputs_settle_at_any_depth() {
          fail for a reason that is not the defect"
     );
 }
+
+// ===========================================================================
+// SL0xx -- THE LINUX SAME-ACCOUNT EXPOSURE, MEASURED (participant-signing
+// step 3, authorized 2026-12-28).
+//
+// These do not fix anything. They establish, by execution rather than by
+// reading the source, exactly what the Linux queue boundary does and does not
+// settle -- because the directive's step 3 is to "measure the Linux
+// same-account exposure INSTEAD OF INFERRING IT", and because this project has
+// twice recorded a cause it never measured.
+//
+// What the boundary is. On Unix, `queue_boundary` checks four things and
+// returns `Ok(None)`: that the path is a directory, by `symlink_metadata` so a
+// link is not followed; that `m.uid()` equals `geteuid()`; and that
+// `mode & 0o022` is zero. The queue is created `0o700` and its files `0o600`.
+//
+// What that settles: NO OTHER ACCOUNT CAN WRITE INTO IT. The kernel enforces
+// that, and SL002 proves the check is not a no-op.
+//
+// What it does not settle, and cannot: WHICH PROCESS under this account wrote
+// a request. `0o700` grants the owner write access, and a Unix directory mode
+// draws no line between two processes of the same uid. SL001 demonstrates it.
+//
+// This is the same limit the Codex Cycle 14 review stated for Windows -- "a
+// matching file can establish account-level access but cannot establish that
+// the lock-holding process authored it" -- reaching the same conclusion on the
+// other platform for a different reason: there, because a token names an
+// account; here, because a mode bit names an account.
+// ===========================================================================
+
+/// SL001 -- THE MEASUREMENT. A request this process did not write is admitted,
+/// and nothing in the boundary can tell the two apart.
+///
+/// The second writer here is `fs::write` rather than a second OS process. That
+/// is a deliberate and stated limitation: a genuine second process under the
+/// same account requires a provisioned account and is step 6, which needs the
+/// owner. What this test establishes is the part that does not need one --
+/// that the boundary's verdict does not depend on who wrote the file, because
+/// it never looks.
+#[cfg(unix)]
+#[test]
+fn sl001_the_linux_queue_boundary_admits_a_request_this_process_did_not_write() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data = scratch("sl001");
+    let mine = new_request_id();
+    queue_request(&data, &request(&mine)).expect("the producer's own request is queued");
+
+    let dir = send_dir(&data);
+    let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        mode, 0o700,
+        "PRECONDITION: the queue is owner-only, so no other ACCOUNT can write \
+         into it. If this is not 0o700 the rest of this test measures the wrong \
+         thing"
+    );
+
+    // A file this process did not produce, written straight into the queue the
+    // way any same-account process could. Same shape, same directory, no API.
+    let theirs = "00112233445566778899aabbccddeeff";
+    fs::write(
+        dir.join(theirs),
+        serde_json::to_vec(&request(theirs)).unwrap(),
+    )
+    .expect(
+        "0o700 grants the OWNER write access, so a same-account writer needs no \
+         privilege and no API -- if this failed, the exposure would not exist",
+    );
+
+    // The boundary still says the queue is trustworthy.
+    super::queue_boundary(&dir)
+        .expect("the queue is still judged trustworthy with a foreign request in it");
+
+    // And both files are there, indistinguishable to the consumer.
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert!(
+        names.contains(&mine) && names.contains(&theirs.to_string()),
+        "MEASURED: the queue holds a request the producer wrote and one it did \
+         not, the boundary accepts the queue regardless, and the directory \
+         entry carries no author. Found {names:?}. This is the exposure step 4 \
+         designs against: the boundary establishes WHICH ACCOUNT may write, \
+         never WHICH PROCESS did"
+    );
+}
+
+/// SL002 -- THE NEGATIVE CONTROL. The check refuses a queue another account
+/// could write to, so SL001 is not measuring a boundary that accepts anything.
+#[cfg(unix)]
+#[test]
+fn sl002_a_queue_another_account_could_write_to_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data = scratch("sl002");
+    queue_request(&data, &request(&new_request_id())).unwrap();
+    let dir = send_dir(&data);
+
+    // Group-writable, then world-writable. Both are "another account may write".
+    for bad in [0o770, 0o777, 0o702] {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(bad)).unwrap();
+        let why = super::queue_boundary(&dir).expect_err(&format!(
+            "mode {bad:o} lets an account other than this one write into the \
+             queue and MUST be refused"
+        ));
+        assert!(
+            why.contains("mode"),
+            "the refusal must say which of the checks failed, because an \
+             operator told only \"not private\" has nowhere to go -- got {why:?}"
+        );
+    }
+
+    // And back to 0o700 it is accepted again, so the refusals above are the
+    // mode and not something else this test did to the directory.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    super::queue_boundary(&dir)
+        .expect("CONTROL: 0o700 is accepted, so SL002's refusals were the mode");
+}
+
+/// SL003 -- there is no author to ask for. Recorded as a test so that adding
+/// one later breaks it, rather than leaving the absence as a comment.
+#[cfg(unix)]
+#[test]
+fn sl003_the_request_carries_no_authorization_evidence_at_all() {
+    let r = request(&new_request_id());
+    let json = serde_json::to_value(&r).unwrap();
+    let fields: Vec<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+
+    for absent in [
+        "signature",
+        "authorization",
+        "auth",
+        "principal",
+        "uid",
+        "pid",
+        "token",
+    ] {
+        assert!(
+            !fields.contains(&absent),
+            "`SendRequestFile` has gained a {absent:?} field. That is the gap \
+             the Codex Cycle 14 review named -- \"`SendRequestFile` has no \
+             signature field despite the comment that says a request signature \
+             admits it\" -- so if this now exists, the attribution rule and \
+             this test both need rewriting, deliberately. Fields: {fields:?}"
+        );
+    }
+}
