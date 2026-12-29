@@ -117,11 +117,20 @@ jobs:
           # 15 ported + 10 cross-checks against real minisign output. The count
           # is asserted because this tree has produced a zero-test false
           # positive before: a filter that matches nothing exits 0.
-          grep -qE 'test result: ok\. 25 passed; 0 failed; 0 ignored' rv.log || {
+          # EXACTLY ONE IGNORED, AND IT IS NAMED. The first version of this gate
+          # demanded `0 ignored` and failed a run in which all 25 passed,
+          # because rv011 is deliberately ignored -- it needs a real tar. The
+          # count is still asserted rather than loosened: pinning `1 ignored`
+          # and naming it means a second test quietly becoming ignored fails
+          # here, which is the thing worth catching.
+          grep -qE 'test result: ok\. 25 passed; 0 failed; 1 ignored' rv.log || {
             echo "::error::the release-verify tests did not all run and pass."
             grep -E 'test result:' rv.log || echo '(no test result line at all)'
             exit 1
           }
+          grep -q 'rv011_extracted_files_match_the_inner_checksums \.\.\. ignored' rv.log || {
+            echo "::error::rv011 is not the ignored test. Something else is being skipped."
+            exit 1; }
           # And by name, so a rename cannot quietly drop one while the count
           # still reads right.
           for t in rv001_a_real_minisign_signature_over_a_real_manifest_verifies \
