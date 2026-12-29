@@ -230,6 +230,161 @@ fn invalid_input_is_refused_before_anything_is_queued() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// The whole `/status` body, or `None` if the surface is not answering.
+fn status_body(observe: u16) -> Option<String> {
+    let mut s = TcpStream::connect(("127.0.0.1", observe)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    s.write_all(b"GET /status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .ok()?;
+    let mut body = String::new();
+    s.read_to_string(&mut body).ok()?;
+    Some(body)
+}
+
+/// One unsigned field out of a `/status` body.
+fn status_u64(body: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\":");
+    let at = body.find(&needle)? + needle.len();
+    body[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()
+}
+
+/// SD645 — THE PREREQUISITE OF THE RELAY TEST BELOW, MEASURED ON ITS OWN.
+///
+/// `a_running_node_answers_send_with_the_right_exit_codes_and_relays_it` has
+/// failed three times on hosted Linux, always the same way: `A never became
+/// ready: not-synchronized: no peer has answered within 300s`. That is A never
+/// hearing from B — a prerequisite — and not the exit codes or the relay the
+/// test exists to check. With the two tangled together the run could not say
+/// which had failed, so the property was recorded NOT VERIFIED rather than
+/// failed, and stayed that way.
+///
+/// This separates them. It stands up the same two nodes, with A dialling B and
+/// nobody dialling A, and asks A's own `/status` whether a connection was ever
+/// established, printing the timeline either way.
+///
+/// THE 60-SECOND DEADLINE IS THE RELAY TEST'S OWN AND IS NOT RAISED HERE. The
+/// point is to find out what happens inside that window, not to widen it until
+/// something does. Note that the node's staleness horizon is 300s while the
+/// test's patience is 60s; that gap is recorded, not closed, because closing it
+/// by raising the deadline would be manipulating a threshold to obtain a clean
+/// run.
+///
+/// A failure here means the relay property is NOT VERIFIED on this host. It
+/// does not mean the property is broken, and it must not be reported as though
+/// it were.
+#[test]
+fn sd645_two_nodes_on_this_host_peer_before_the_relay_test_is_judged() {
+    let root = scratch("peerprereq");
+    let (a, b) = (root.join("a"), root.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let p = free_ports(6);
+    // Exactly the relay test's topology: A dials B; nobody dials A.
+    init(&b, p[0], p[1], p[2], &[]);
+    init(&a, p[3], p[4], p[5], &[(p[0], p[1])]);
+    let mut running = Running {
+        children: Vec::new(),
+        root: root.clone(),
+    };
+    running.children.push(start(&b));
+    running.children.push(start(&a));
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let began = Instant::now();
+    let mut timeline: Vec<String> = Vec::new();
+    let mut peered = false;
+    let mut surface_ever_answered = false;
+    while Instant::now() < deadline {
+        match status_body(p[5]) {
+            None => timeline.push(format!(
+                "{:>5.1}s A/status: no answer",
+                began.elapsed().as_secs_f64()
+            )),
+            Some(body) => {
+                surface_ever_answered = true;
+                let conns = status_u64(&body, "connections");
+                let pulls = status_u64(&body, "header_pulls_answered");
+                let last = status_u64(&body, "last_peer_answered_secs");
+                let sync = body.contains("\"synchronized\":true");
+                timeline.push(format!(
+                    "{:>5.1}s connections={:?} header_pulls_answered={:?} \
+                     last_peer_answered_secs={:?} synchronized={}",
+                    began.elapsed().as_secs_f64(),
+                    conns,
+                    pulls,
+                    last,
+                    sync
+                ));
+                // READINESS IS WHAT `send` ACTUALLY REQUIRES, AND IT IS NOT THE
+                // CONNECTION COUNT. The first version of this probe asserted
+                // `connections >= 1` and failed on a host where peering plainly
+                // worked: `connections` read 0 for the whole window while
+                // `header_pulls_answered` climbed 1, 3, 5, 7, 9 and
+                // `last_peer_answered_secs` read 0. That is the known `conns 0`
+                // observation, and this is the measurement that settles it --
+                // the counter is not a usable liveness signal, and anyone
+                // diagnosing this finding from it is misled.
+                //
+                // So the prerequisite is the node's own `synchronized`, which
+                // is the exact condition `send` tests before it will spend.
+                if sync {
+                    peered = true;
+                    break;
+                }
+                let _ = conns;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1000));
+    }
+
+    // Printed on success too: a run that peers at 2s and one that peers at 58s
+    // are different facts, and only one of them is comfortable.
+    println!("SD645 timeline (A's own /status, observe port {}):", p[5]);
+    for line in &timeline {
+        println!("SD645   {line}");
+    }
+    println!("SD645 peered={peered} surface_ever_answered={surface_ever_answered}");
+
+    assert!(
+        surface_ever_answered,
+        "A's observe surface never answered /status at all within 60s, so nothing was measured \
+         about peering. This is a PREREQUISITE failure of the prerequisite probe itself -- check \
+         that observe is enabled in the test's config before reading anything into the relay \
+         test's result.\nTimeline:\n{}",
+        timeline.join("\n")
+    );
+    assert!(
+        peered,
+        "PREREQUISITE NOT MET: A never reported `synchronized` within 60s, which is exactly why \
+         a_running_node_answers_send_with_the_right_exit_codes_and_relays_it reports `no peer \
+         has answered within 300s`. THE RELAY PROPERTY IS THEREFORE NOT VERIFIED ON THIS HOST -- \
+         it is not failed, and must not be reported as failed. Do not raise the deadline and do \
+         not remove the readiness refusal; the refusal is the node correctly declining to spend \
+         against a stale view. Read `header_pulls_answered` and `last_peer_answered_secs` in the \
+         timeline before `connections`, which reads 0 even when peering works.\nTimeline:\n{}",
+        timeline.join("\n")
+    );
+    // RECORDED, NOT ASSERTED. `connections` reading 0 throughout a window in
+    // which the node pulled headers and declared itself synchronized is a
+    // reporting defect worth keeping in evidence, but it is not this test's
+    // property and failing on it would block the relay check for a counter.
+    let last_conns = timeline
+        .last()
+        .map(|l| l.contains("connections=Some(0)"))
+        .unwrap_or(false);
+    if peered && last_conns {
+        println!(
+            "SD645 NOTE: A reported synchronized while connections=0. The connection counter is \
+             not a liveness signal; do not diagnose this finding from it."
+        );
+    }
+}
+
 #[test]
 fn a_running_node_answers_send_with_the_right_exit_codes_and_relays_it() {
     let root = scratch("live");

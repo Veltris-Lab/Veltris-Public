@@ -9183,6 +9183,86 @@ mod public_release {
 
     // ---------------- the mining round's time bound ----------------
 
+    /// Pick a template that needs more than one hash, so slicing is exercised,
+    /// and no more than `max_hashes`, so a time budget is never the binding
+    /// constraint. Returns it with its MEASURED cost, or `None` when no
+    /// candidate qualifies.
+    ///
+    /// Factored out of `a_mining_round_stops_at_its_deadline_…` on 2026-12-29
+    /// so the bound can be exercised with a bound that nothing can satisfy;
+    /// otherwise the only evidence that the bound is enforced is the passing of
+    /// the test it was added to, which is the weakest kind.
+    fn select_bounded_template(
+        node: &Node,
+        builder: &crate::block_template::BlockTemplateBuilder,
+        stop: &std::sync::atomic::AtomicBool,
+        max_hashes: u64,
+    ) -> Option<(crate::block_template::BlockTemplate, u64)> {
+        use crate::block_template::mine_template;
+        for i in 0..64u64 {
+            let candidate = {
+                let chain = node.chain().lock().unwrap();
+                let pool = node.mempool().lock().unwrap();
+                builder
+                    .build(&chain, &pool, testnet::GENESIS_TIMESTAMP + 600 + i)
+                    .unwrap()
+            };
+            if mine_template(&candidate, 0, 1, stop).is_ok() {
+                continue;
+            }
+            let before = crate::block_template::mining_progress::attempted();
+            if mine_template(&candidate, 0, max_hashes, stop).is_ok() {
+                let cost =
+                    crate::block_template::mining_progress::attempted().saturating_sub(before);
+                return Some((candidate, cost));
+            }
+        }
+        None
+    }
+
+    /// SD644 — the bound in `a_mining_round_stops_at_its_deadline_…` is
+    /// enforced, and its prerequisite branch is reachable.
+    ///
+    /// The positive half selects under the real bound and asserts the measured
+    /// cost sits inside it. The negative half asks for a template needing more
+    /// than one hash and at most one hash, which nothing can satisfy, and
+    /// asserts selection returns `None` rather than handing back an unmeasured
+    /// template — so a future change that stopped enforcing the bound would
+    /// fail here instead of returning as an intermittent a year later.
+    #[test]
+    fn sd644_the_round_test_uses_only_a_template_whose_cost_it_has_measured() {
+        use crate::block_template::{BlockTemplateBuilder, TemplateConfig};
+        use std::sync::atomic::AtomicBool;
+
+        let (node, _dir) = start_node("bounded_template");
+        let payout = *node.payout_address();
+        let builder = BlockTemplateBuilder::new(TemplateConfig {
+            payout_pkh: payout.pkh(),
+            payout_output_type: payout.output_type(),
+            ..TemplateConfig::default()
+        });
+        let stop = AtomicBool::new(false);
+
+        // POSITIVE: under the real bound a template is found, and its cost is
+        // inside the bound rather than merely asserted to be.
+        let (_t, cost) = select_bounded_template(&node, &builder, &stop, 250)
+            .expect("a template needing between 2 and 250 hashes exists among 64 candidates");
+        assert!(
+            cost > 1 && cost <= 250,
+            "selection returned a template costing {cost} hashes, outside the bound it was given"
+        );
+
+        // NEGATIVE: an unsatisfiable bound must yield nothing. If this ever
+        // returns a template, the bound is decorative and the deadline is load
+        // bearing again.
+        assert!(
+            select_bounded_template(&node, &builder, &stop, 1).is_none(),
+            "a bound of one hash cannot be met by a template that needs more than one hash, so \
+             selection must refuse rather than return an unmeasured template"
+        );
+        drop(node);
+    }
+
     #[test]
     fn a_mining_round_stops_at_its_deadline_and_otherwise_finds_the_same_block() {
         use crate::block_template::{BlockTemplateBuilder, TemplateConfig, mine_template};
@@ -9196,17 +9276,46 @@ mod public_release {
             ..TemplateConfig::default()
         });
         let stop = AtomicBool::new(false);
-        // A template whose first nonce is not a solution.
-        let template = (0..64)
-            .map(|i| {
-                let chain = node.chain().lock().unwrap();
-                let pool = node.mempool().lock().unwrap();
-                builder
-                    .build(&chain, &pool, testnet::GENESIS_TIMESTAMP + 600 + i)
-                    .unwrap()
-            })
-            .find(|t| mine_template(t, 0, 1, &stop).is_err())
-            .expect("a template that needs more than one hash");
+
+        // THE PREREQUISITE IS NOW BOUNDED AND MEASURED, WHICH IS THE S-37
+        // CORRECTION. Until 2026-12-29 this picked the first template whose
+        // first nonce was not a solution -- `needs more than one hash` and
+        // nothing more. The payout address is a freshly generated key, so the
+        // coinbase, and therefore the number of hashes to a solution, is drawn
+        // afresh on every run. A probe of 64 templates measured that draw at 5
+        // to 1,335 hashes, mean about 250, and it is geometric: UNBOUNDED
+        // ABOVE. The budget below buys a few hundred to a few thousand hashes
+        // in a debug binary, so a run that drew a long template failed, and it
+        // failed at `slice 1` for no reason other than that slice 1 runs first.
+        //
+        // That is a prerequisite nobody had established, not a defect in
+        // slicing. Hosted Linux drew one on 2026-12-28 and spent 60.016193663s
+        // on it. The fix is to bound the DRAW, not to raise the deadline:
+        // selection now requires more than one hash, so slicing is still
+        // exercised, and no more than `MAX_TEMPLATE_HASHES`, so the deadline is
+        // never the binding constraint. The 60-second budget, the slice sizes
+        // and every assertion are unchanged.
+        //
+        // Each rejected candidate costs at most `MAX_TEMPLATE_HASHES`, so the
+        // search is cheaper than the old worst case as well as bounded.
+        const MAX_TEMPLATE_HASHES: u64 = 250;
+        let selected = select_bounded_template(&node, &builder, &stop, MAX_TEMPLATE_HASHES);
+        // A PREREQUISITE FAILURE SAYS SO, rather than arriving later disguised
+        // as a slicing failure. With a mean draw near 250 and 64 candidates,
+        // reaching this is not a plausible chance event -- it would mean the
+        // difficulty or the template builder had changed.
+        let (template, template_cost) = selected.expect(
+            "PREREQUISITE NOT MET, and this is not a failure of slicing: none of 64 candidate \
+             templates needed more than one hash and at most MAX_TEMPLATE_HASHES. Do not raise \
+             the deadline or the bound to get past this -- at the measured mean draw of about \
+             250 hashes it should be unreachable, so investigate the difficulty policy or the \
+             template builder",
+        );
+        assert!(
+            template_cost > 1 && template_cost <= MAX_TEMPLATE_HASHES,
+            "the selected template needs {template_cost} hashes, outside the bound this test \
+             establishes for itself"
+        );
         let whole = mine_template(&template, 0, 1_000_000, &stop).unwrap();
 
         // Past its deadline: one slice, then it gives the loop back.
@@ -9262,15 +9371,25 @@ mod public_release {
             // schedule's 99,196, equal within noise, so the schedule is not
             // the cause of that failure; but the count belongs HERE, where the
             // next occurrence can be read without a side experiment.
+            // AND THE TWO CAUSES ARE NOW TOLD APART BY MEASUREMENT, not by
+            // comparing slice sizes after the fact. The solution's nonce index
+            // is known: `template_cost`. So a `None` has exactly two readings,
+            // and `tried` decides which.
             let m = found.unwrap_or_else(|| {
+                let classification = if tried >= template_cost {
+                    "PROPERTY FAILURE: this call tried at least as many hashes as the solution \
+                     needs and still did not find it, so slicing changed the result. This is the \
+                     defect the test exists to catch"
+                } else {
+                    "PREREQUISITE / ENVIRONMENT: the deadline stopped this call BEFORE it \
+                     reached the nonce that solves the template, so nothing is established about \
+                     slicing. Do not raise the deadline to clear it -- establish why this host \
+                     needs more than the budget for a bounded number of hashes"
+                };
                 panic!(
-                    "slice {slice}: grind_round returned None after {tried} hash(es). Its hash \
-                     budget was 1,000,000, which mine_template needed fewer than, so the \
-                     binding constraint was the {budget:?} deadline: this call took {took:?}, \
-                     i.e. {} ns per hash. COMPARE {tried} AGAINST THE OTHER SLICE SIZES IN THIS \
-                     RUN: a similar count means this host is slower than the budget, and a \
-                     markedly lower one means this slice size cost the round its work. Do not \
-                     report either without reading the figures -- see evidence/42.",
+                    "slice {slice}: grind_round returned None after {tried} hash(es), against a \
+                     template MEASURED to need {template_cost}. This call took {took:?} of its \
+                     {budget:?} budget, i.e. {} ns per hash. {classification}.",
                     took.as_nanos()
                         .checked_div(u128::from(tried.max(1)))
                         .unwrap_or(0)
