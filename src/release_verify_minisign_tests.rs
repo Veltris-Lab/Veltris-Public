@@ -58,6 +58,41 @@ const OTHER_PUBLIC_KEY: &str =
 const OTHER_SIGNATURE: &str =
     include_str!("../tests/fixtures/release-verify/SHA256SUMS.txt.other-signer.minisig");
 
+/// A THIRD disposable key and a REAL `.tar.gz`, for the end-to-end procedure.
+/// The archive is built the same way `scripts/package-testnet.sh` builds one --
+/// `tar --format=gnu --sort=name --mtime=@0` then `gzip -n` -- so the bytes
+/// being authenticated are the shape a release actually ships. Its secret key
+/// was destroyed after signing as well.
+const E2E_PUBLIC_KEY: &str =
+    include_str!("../tests/fixtures/release-verify/e2e/release-public-key.txt");
+const E2E_SIGNATURE: &str =
+    include_str!("../tests/fixtures/release-verify/e2e/SHA256SUMS.txt.minisig");
+const E2E_OUTER_MANIFEST: &[u8] =
+    include_bytes!("../tests/fixtures/release-verify/e2e/SHA256SUMS.txt");
+const E2E_INNER_MANIFEST: &[u8] =
+    include_bytes!("../tests/fixtures/release-verify/e2e/SHA256SUMS.inner");
+const E2E_ARCHIVE: &[u8] = include_bytes!(
+    "../tests/fixtures/release-verify/e2e/veltris-testnet-fixture-linux-x86_64.tar.gz"
+);
+const E2E_ARCHIVE_NAME: &str = "veltris-testnet-fixture-linux-x86_64.tar.gz";
+
+/// Rebuild a signature with the first characters of its base64 line replaced.
+///
+/// POSITIONAL, NOT A LITERAL MATCH, and the first version of these tests got
+/// that wrong. They corrupted the signature with `replacen("RUR", …)`, which
+/// works only for keys whose id happens to encode that way: the e2e fixture's
+/// line begins `RUQ`, so the replacement matched nothing, the string was left
+/// untouched, and the assertion that it must be refused failed. Both prefixes
+/// are prehashed Ed25519 -- the third base64 character carries part of the key
+/// id, not the algorithm -- so a literal prefix was never the right handle.
+fn with_sig_line_prefix(sig: &str, prefix: &str) -> String {
+    let mut lines: Vec<String> = sig.lines().map(str::to_string).collect();
+    assert!(lines.len() >= 2, "a signature has a base64 line to mutate");
+    let rest: String = lines[1].chars().skip(prefix.chars().count()).collect();
+    lines[1] = format!("{prefix}{rest}");
+    lines.join("\n")
+}
+
 fn trusted() -> TrustedKey {
     TrustedKey::parse(PUBLIC_KEY).expect("the fixture public key is a minisign public key")
 }
@@ -254,7 +289,7 @@ fn rv007_malformed_signature_text_fails_closed_by_class() {
     );
 
     // Corrupt base64 in the content signature.
-    let corrupt = SIGNATURE.replacen("RUR", "!!!", 1);
+    let corrupt = with_sig_line_prefix(SIGNATURE, "!!!");
     assert!(
         ReleaseSignature::parse(&corrupt).is_err(),
         "undecodable base64 is refused rather than being padded or ignored"
@@ -353,5 +388,248 @@ fn rv009_the_fixtures_contain_no_private_signing_material() {
     assert!(
         lines.iter().any(|l| l.starts_with("trusted comment:")),
         "and one of them is the trusted comment, which a secret key never has"
+    );
+}
+
+// =====================================================================
+// THE INTENDED END-TO-END RELEASE-VERIFICATION PROCEDURE.
+//
+// RV001-RV009 check the module against real minisign output a piece at a time.
+// These check the PROCEDURE a downloader is meant to follow, in order, against
+// a real .tar.gz: trusted key, manifest signature, archive against the
+// authenticated manifest, extracted files against the inner checksums, and a
+// refusal at each step where one belongs.
+//
+// Step 4 needs real extraction, so it lives in rv011, which the focused job
+// runs after `tar -xzf`. Everything that does not need extraction is here, so
+// most of the procedure is checked on any host with no external tool at all.
+// =====================================================================
+
+/// RV010 — steps 1, 2, 3 and every refusal, on a real archive.
+#[test]
+fn rv010_the_release_verification_procedure_end_to_end() {
+    // STEP 1 — SELECT THE TRUSTED PUBLIC KEY. A release ships beside a key;
+    // the key a verifier trusts has to come from somewhere else, and in this
+    // build it comes from the caller. Nothing is embedded.
+    let key = TrustedKey::parse(E2E_PUBLIC_KEY).expect("the release public key parses");
+
+    // STEP 2 — VERIFY THE MANIFEST'S SIGNATURE.
+    let sig = ReleaseSignature::parse(E2E_SIGNATURE).expect("the detached signature parses");
+    assert_eq!(
+        sig.key_id(),
+        key.key_id(),
+        "the signature names the key being trusted, so step 3 is not about some other key"
+    );
+    let verified = verify_manifest(&key, &sig, E2E_OUTER_MANIFEST)
+        .expect("a genuine signature over the real outer manifest must verify");
+    assert_eq!(
+        verified.ordinal(),
+        Some(ReleaseOrdinal(7)),
+        "the release ordinal is read from the comment minisign SIGNED"
+    );
+
+    // STEP 3 — VERIFY THE ARCHIVE AGAINST THE AUTHENTICATED MANIFEST. The
+    // compressed bytes, exactly as downloaded, before anything is unpacked --
+    // which is the only order that is safe, because unpacking an unverified
+    // archive is itself an action.
+    verified
+        .check_artifact(E2E_ARCHIVE_NAME, E2E_ARCHIVE)
+        .expect("the archive matches the digest the signed manifest gives for it");
+    assert_eq!(
+        verified.manifest().len(),
+        1,
+        "the outer manifest names exactly the archive"
+    );
+
+    // --- REFUSAL: THE WRONG SIGNER. Genuine signature, untrusted key.
+    let other = TrustedKey::parse(OTHER_PUBLIC_KEY).unwrap();
+    assert_ne!(other.key_id(), key.key_id());
+    match verify_manifest(&other, &sig, E2E_OUTER_MANIFEST).unwrap_err() {
+        VerifyError::WrongKey { .. } => {}
+        e => {
+            panic!("a signature from a key the verifier does not trust must be WrongKey, not {e:?}")
+        }
+    }
+
+    // --- REFUSAL: CHANGED ARCHIVE CONTENTS. One bit of the compressed bytes.
+    let mut tampered = E2E_ARCHIVE.to_vec();
+    tampered[E2E_ARCHIVE.len() / 2] ^= 0x01;
+    assert!(
+        matches!(
+            verified.check_artifact(E2E_ARCHIVE_NAME, &tampered),
+            Err(VerifyError::DigestMismatch { .. })
+        ),
+        "a changed archive is a DIGEST MISMATCH, not a signature error: the download was \
+         corrupted or substituted, and saying `signature invalid` would send the user looking \
+         in the wrong place"
+    );
+
+    // --- REFUSAL: AN ARCHIVE THE MANIFEST DOES NOT NAME. Signing a manifest
+    // authenticates what it lists and nothing else, so an extra file shipped
+    // beside a genuine release is refused rather than ignored.
+    assert!(
+        matches!(
+            verified.check_artifact("veltris-node-extra.tar.gz", E2E_ARCHIVE),
+            Err(VerifyError::NotInManifest { .. })
+        ),
+        "a file absent from the signed manifest is unauthenticated and must be refused by name"
+    );
+
+    // --- REFUSAL: MISSING, MALFORMED AND UNSUPPORTED AUTHENTICATION MATERIAL.
+    assert!(
+        ReleaseSignature::parse("").is_err(),
+        "missing: no signature at all is refused, not treated as nothing-to-check"
+    );
+    assert!(
+        ReleaseSignature::parse(&E2E_SIGNATURE.lines().take(2).collect::<Vec<_>>().join("\n"))
+            .is_err(),
+        "malformed: a signature with no trusted comment and no global signature is refused \
+         rather than verified for its content half alone"
+    );
+    assert!(
+        ReleaseSignature::parse(&with_sig_line_prefix(E2E_SIGNATURE, "!!!")).is_err(),
+        "malformed: undecodable base64 is refused, never padded or skipped"
+    );
+    assert!(
+        TrustedKey::parse("untrusted comment: a comment and no key").is_err(),
+        "missing: a key file with no key is refused"
+    );
+    // Unsupported algorithm: `RWR`/`RUR` is Ed25519. minisign 2.0 makes an
+    // SLH-DSA key by default, and signing with one is precisely how this
+    // project once published a signature no documented command could check.
+    let unsupported = with_sig_line_prefix(E2E_SIGNATURE, "SUQ");
+    assert!(
+        ReleaseSignature::parse(&unsupported)
+            .map(|s| verify_manifest(&key, &s, E2E_OUTER_MANIFEST).is_err())
+            .unwrap_or(true),
+        "unsupported: a signature whose algorithm is not Ed25519 must not verify"
+    );
+
+    // --- REFUSAL: ALTERED AUTHENTICATED METADATA. The trusted comment carries
+    // the release ordinal, so an editable one would make rollback protection
+    // decorative. It is covered by the global signature.
+    let relabelled = E2E_SIGNATURE.replace("veltris-release 7", "veltris-release 9999");
+    assert_ne!(relabelled, E2E_SIGNATURE, "the comment was found to edit");
+    assert_eq!(
+        verify_manifest(
+            &key,
+            &ReleaseSignature::parse(&relabelled).expect("still parses"),
+            E2E_OUTER_MANIFEST,
+        )
+        .unwrap_err(),
+        VerifyError::TrustedCommentSignatureInvalid,
+        "altered release metadata is refused by the GLOBAL signature, and refused by its own \
+         variant so the report can say the content was genuine and its description was not"
+    );
+
+    // --- REFUSAL: A GENUINE BUT OLDER RELEASE.
+    assert!(
+        matches!(
+            verify_release_artifact(
+                &key,
+                E2E_SIGNATURE,
+                E2E_OUTER_MANIFEST,
+                E2E_ARCHIVE_NAME,
+                E2E_ARCHIVE,
+                Some(ReleaseOrdinal(9)),
+                true,
+            ),
+            Err(VerifyError::Rollback {
+                accepted: 9,
+                offered: 7
+            })
+        ),
+        "an attacker who cannot forge a signature can still serve a real release from before a \
+         fix, so a lower ordinal is refused"
+    );
+    // CONTROL: the same call against an older accepted ordinal succeeds, so the
+    // refusal above is the ordinal and not a blanket failure of the full path.
+    verify_release_artifact(
+        &key,
+        E2E_SIGNATURE,
+        E2E_OUTER_MANIFEST,
+        E2E_ARCHIVE_NAME,
+        E2E_ARCHIVE,
+        Some(ReleaseOrdinal(3)),
+        true,
+    )
+    .expect("the whole procedure in one call, for a newer release");
+
+    // The inner manifest parses and names both payload files. Checking the
+    // EXTRACTED bytes against it is rv011, which needs a real tar.
+    let inner = crate::release_verify::Manifest::parse(
+        &String::from_utf8(E2E_INNER_MANIFEST.to_vec()).unwrap(),
+    )
+    .expect("the inner checksum file is a coreutils manifest");
+    assert_eq!(
+        inner.len(),
+        2,
+        "the inner manifest names both payload files"
+    );
+    assert!(inner.digest("veltris-node").is_some());
+    assert!(inner.digest("START-HERE.md").is_some());
+}
+
+/// RV011 — STEP 4, the extracted files against the inner checksums.
+///
+/// `#[ignore]`d because it needs an unpacked archive on disk, which this crate
+/// has no dependency to produce: there is no tar or gzip crate in Cargo.toml
+/// and adding one to authenticate a release would be a dependency decision, not
+/// a test. The focused job runs `tar -xzf` into `target/rv-extract` and then
+/// runs this with `--ignored`.
+///
+/// THE ARCHIVE MUST BE AUTHENTICATED BEFORE IT IS UNPACKED, and the job does it
+/// in that order: rv010 verifies the compressed bytes, then extraction happens.
+/// Unpacking first and checking afterwards would have already run the risk.
+#[test]
+#[ignore]
+fn rv011_extracted_files_match_the_inner_checksums() {
+    let dir = std::path::Path::new("target/rv-extract");
+    assert!(
+        dir.is_dir(),
+        "target/rv-extract does not exist. This test is driven by the focused job, which \
+         extracts the archive there AFTER rv010 has authenticated it. Run it by hand with: \
+         mkdir -p target/rv-extract && tar -xzf \
+         tests/fixtures/release-verify/e2e/{E2E_ARCHIVE_NAME} -C target/rv-extract"
+    );
+
+    let inner = crate::release_verify::Manifest::parse(
+        &String::from_utf8(E2E_INNER_MANIFEST.to_vec()).unwrap(),
+    )
+    .expect("the inner checksum file parses");
+
+    // Every name the inner manifest lists must be present and must match. A
+    // missing file is as much a failure as a changed one.
+    let mut checked = 0usize;
+    for name in inner.names() {
+        let path = dir.join(name);
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| {
+            panic!("{name} is named in the inner manifest but could not be read from {path:?}: {e}")
+        });
+        let want = inner.digest(name).expect("just listed");
+        let got: [u8; 32] = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(&bytes).into()
+        };
+        assert_eq!(
+            got, want,
+            "{name}: the extracted file does not match the digest the inner manifest gives"
+        );
+        checked += 1;
+    }
+    assert_eq!(
+        checked, 2,
+        "both payload files were checked; a manifest that silently listed none would otherwise \
+         pass this test with nothing verified"
+    );
+
+    // The inner manifest does not list itself, so its own authenticity comes
+    // from the archive digest in the SIGNED outer manifest and from nowhere
+    // else. Said out loud because it is the easy thing to get wrong: checking
+    // files against a checksum file that shipped with them proves only that
+    // they arrived together.
+    assert!(
+        inner.digest("SHA256SUMS.inner").is_none(),
+        "the inner manifest must not claim to authenticate itself"
     );
 }

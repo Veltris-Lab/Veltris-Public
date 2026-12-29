@@ -1,0 +1,18 @@
+# SIGNED BYTES ARE NOT TEXT, AND GIT MUST NOT TOUCH THEM.
+#
+# Added 2026-12-29 after six release-verify tests failed on a branch switch
+# that changed nothing in them. `core.autocrlf` is true in this repository, so
+# checking these files out rewrote SHA256SUMS.txt from LF to CRLF -- and a
+# manifest's line endings are part of what the detached signature covers. The
+# verifier refused it, correctly, and the failure looked like a broken test.
+#
+# THIS IS NOT ONLY A FIXTURE PROBLEM. A real release manifest committed to a
+# repository with autocrlf on would fail verification for every downloader
+# whose checkout rewrote it, and the obvious "fix" -- regenerate the signature
+# -- would quietly bless whatever the normalisation produced.
+#
+# Note that the key and signature files are genuinely CRLF: that is how the
+# Windows minisign build writes them, and it is part of their authentic bytes.
+# The manifests are genuinely LF, from sha256sum. Neither should be converted
+# to the other, which is exactly what `-text` guarantees.
+* -text

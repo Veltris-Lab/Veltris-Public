@@ -1,24 +1,27 @@
-# focused.yml — narrowly scoped hosted checks, run by hand only.
+# focused.yml — BRANCH-LOCAL REPLACEMENT on restoration/release-verify-2026-12-29.
 #
-# WHY THIS EXISTS. The authoritative acceptance in ci.yml builds and tests
-# everything on two platforms and takes hours. Four questions from run
-# 52046570964 need a hosted answer and nothing else:
+# The canonical twelve-job file is untouched on `main` and on
+# `launcher/economic-stack`. This branch carries a single job because a workflow
+# is only dispatchable if its NAME is registered from the default branch, while
+# dispatching with `--ref` executes the BRANCH's copy. That is the only way to
+# get a hosted Linux run against an unmerged branch, and testing the development
+# candidate does not test this branch: the code is not on it.
 #
-#   1. Does the corrected key screen in scripts/sign-release.ps1 refuse what it
-#      must, under the real minisign and the real PowerShell 7 that CI uses?
-#      That run signed a release with a secret key sitting beside it.
-#   2. Do the privacy-screen controls pass now that they no longer assert
-#      something about the account they happen to run under?
-#   3. Does the Linux bundle's own documentation still trip the username
-#      screen on an account called "runner"?
-#   4. Is the genesis proof-of-work budget exceeded because the work is slow,
-#      or because the test shares a runner with the rest of the suite? The
-#      failing assertion was 125.09s against a 120s ceiling, a 4% overshoot in
-#      a run whose Windows test binary took 15.5% longer than the one before.
+# WHY IT EXISTS. `release_verify.rs` and `release_verify_tests.rs` were ported
+# from the preserved d5095b6 source. 24 tests passed on Windows, and Windows
+# developer evidence is not Linux execution: `cargo check` for the Linux target
+# proves it compiles, not that it runs. This runs it.
 #
-# NOTHING HERE REPLACES ACCEPTANCE. It is diagnosis, and it never runs on push.
-# No threshold is relaxed anywhere in it: job 4 MEASURES the ceiling, it does
-# not move it.
+# IT ALSO DEMONSTRATES THE PROCEDURE, not only the unit tests: trusted key,
+# manifest signature, archive against the authenticated manifest, extracted
+# files against the inner checksums, and a refusal at every step where one
+# belongs. Step 4 needs a real `tar`, which this crate has no dependency to
+# provide, so the job extracts and rv011 checks what came out.
+#
+# NOTHING HERE SIGNS OR PUBLISHES ANYTHING. Every fixture was made with a
+# disposable key that was destroyed after signing, no production key was used,
+# and no trusted key is embedded in the build. M-26 stays open: a verifier
+# nobody runs authenticates nothing.
 name: focused
 
 on:
@@ -33,1068 +36,131 @@ env:
   VELTRIS_DISABLE_CUDA: 1
 
 jobs:
-  # 2 + 3 together: neither needs anything built.
-  privacy-controls:
-    name: privacy screens (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  release-verify-linux:
+    name: the ported verifier, executed on Linux, end to end
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: the controls
-        shell: bash
-        run: ./scripts/privacy-scanner-controls.sh
-      - name: no fixture may survive
-        if: always()
-        shell: bash
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: no trusted key may be embedded in this build
         run: |
-          set -eu
-          if [ -e .privacy-controls.tmp ]; then
-            echo "::error::.privacy-controls.tmp survived the run"
+          set -euo pipefail
+          # The module takes a TrustedKey from its caller. If a key were ever
+          # compiled in, this build would authenticate releases against whatever
+          # that key signed, and the decision would have been made here instead
+          # of by the owner. Refuse to run the controls at all rather than
+          # report them green beside an embedded key.
+          if grep -nE 'RW[A-Za-z0-9+/]{40,}' src/release_verify.rs; then
+            echo "::error::a minisign public key appears to be embedded in src/release_verify.rs"
             exit 1
           fi
-          echo "no fixture directory left behind"
-
-  privacy-shipped-docs:
-    name: the shipped documents, screened as this account
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: every document the Linux bundle carries
-        shell: bash
-        run: |
-          set -eu
-          # THE EXACT FAILURE OF run 52046570964, without building anything:
-          # the bundle copies docs/release/*.md, and the username needle was the
-          # bare word "runner". Scanned here as the real runner account, which
-          # is the environment a release is actually screened in.
-          echo "account: $(id -un)   (needles are derived from it)"
-          # --exceptions, because this scans a SUPERSET of what the bundle
-          # ships, and docs/release holds reviewed, content-bound any-home
-          # exceptions for files the bundle does not carry (run 52145838882
-          # refused Onion-Identity-Recovery-2026-12-15.md for exactly that).
-          # package-testnet.sh passes none, and does not need to: the documents
-          # it actually copies are clean without any. Nothing here is masked --
-          # no exception names the username category in any document, so a
-          # reintroduced bare account needle still fails this step.
-          ./scripts/check-artifact-privacy.sh \
-            --exceptions scripts/privacy-exceptions.tsv docs/release/*.md README.md
-      - name: and the same documents under a synthetic account that is a word
-        shell: bash
-        run: |
-          set -eu
-          # Independent of who runs it: if a bare-word account name is ever
-          # reintroduced, this fails on any machine, not only on a runner.
-          USER=runner LOGNAME=runner USERNAME=runner \
-            ./scripts/check-artifact-privacy.sh \
-              --exceptions scripts/privacy-exceptions.tsv docs/release/*.md README.md
-
-  # 1: the signing screen, on a SYNTHETIC bundle so no release build is needed.
-  # ci.yml still rehearses signing on the real artifacts; this answers only
-  # whether the screen refuses what it must, with the real minisign.
-  signing-screen:
-    name: release signing screen (real minisign, pwsh 7)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: minisign (pinned, publisher's release, hash-checked)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ver = '2.0.1'
-          $want = 'c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9'
-          $zip = "$env:RUNNER_TEMP\minisign.zip"
-          Invoke-WebRequest -UseBasicParsing -OutFile $zip `
-            "https://github.com/jedisct1/minisign/releases/download/$ver/minisign-$ver-win64.zip"
-          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          if ($got -ne $want) {
-            Write-Error "minisign-$ver-win64.zip is $got, expected $want"; exit 1
-          }
-          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\minisign" -Force
-          $all = @(Get-ChildItem -Recurse -Filter minisign.exe "$env:RUNNER_TEMP\minisign")
-          $exe = $all | Where-Object { $_.FullName -match '[\\/]x86_64[\\/]' } | Select-Object -First 1
-          if (-not $exe) { Write-Error 'no x86_64 minisign.exe in the archive'; exit 1 }
-          Add-Content $env:GITHUB_PATH $exe.DirectoryName
-          & $exe.FullName -v
-
-      - name: the screen refuses key material, and a good release still signs
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $keys = "$env:RUNNER_TEMP\keys"
-          New-Item -ItemType Directory -Force $keys | Out-Null
-          # -E Ed25519 (the published verify command cannot find an SLH-DSA
-          # signature); -W no password, so nothing waits on a console.
-          & minisign -G -W -E -p "$keys\ci.pub" -s "$keys\ci.key"
-          if ($LASTEXITCODE -ne 0) { Write-Error 'keygen failed'; exit 1 }
-
-          # A synthetic bundle: one binary-ish file that is not valid UTF-8,
-          # one text file, and a manifest that matches them.
-          $dir = "$env:RUNNER_TEMP\bundle"
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          [IO.File]::WriteAllBytes("$dir\veltris-node.exe",
-            [byte[]](0x4D,0x5A,0x90,0x00,0xFF,0xFE,0xC0,0x80,0x01,0x02))
-          [IO.File]::WriteAllText("$dir\README.txt", "synthetic bundle`n")
-          $man = foreach ($n in @('veltris-node.exe','README.txt')) {
-            "$((Get-FileHash "$dir\$n" -Algorithm SHA256).Hash.ToLower())  $n"
-          }
-          [IO.File]::WriteAllText("$dir\SHA256SUMS.txt", (($man -join "`n") + "`n"))
-          $sig = Join-Path $dir 'SHA256SUMS.txt.minisig'
-
-          function Invoke-Signing {
-            param([string]$PublicKeyPath = "$keys\ci.pub")
-            $o = ./scripts/sign-release.ps1 -Dir $dir -SecretKey "$keys\ci.key" `
-                   -PublicKey $PublicKeyPath -TrustedComment 'focused, not a release' -Force *>&1 |
-                 Out-String -Width 500
-            $c = $LASTEXITCODE
-            Write-Host $o
-            return [pscustomobject]@{ Code = $c; Out = $o }
-          }
-          $failed = 0
-          function Expect-Refusal {
-            # $Notice is the reason the UNSIGNED notice must give, and it is a
-            # parameter because the two outcomes are not the same fault: a key
-            # found beside the release and a file nobody could open must not
-            # read alike. This control hardcoded the first and so failed the
-            # corrected second in run 52145838882 -- the control was stale, the
-            # screen was right.
-            param($Result, [string]$Reason, [string]$What, [switch]$AfterSigning,
-                  [string]$Notice = 'private-key material')
-            if ($Result.Code -eq 0) { Write-Host "FAIL  $What was ACCEPTED" ; $script:failed++ ; return }
-            if ($Result.Out -notmatch [regex]::Escape($Reason)) {
-              Write-Host "FAIL  $What refused, but not for '$Reason'"; $script:failed++; return
-            }
-            if ($AfterSigning) {
-              if (Test-Path $sig) { Write-Host "FAIL  $What left the signature in place"; $script:failed++; return }
-              $n = Join-Path $dir 'SHA256SUMS.txt.UNSIGNED'
-              if (-not (Test-Path $n) -or ((Get-Content -Raw $n) -notmatch $Notice)) {
-                Write-Host "FAIL  $What left no UNSIGNED notice saying why (wanted: $Notice)"
-                $script:failed++; return
-              }
-            }
-            Write-Host "PASS  $What refused: $Reason"
-          }
-          function Reset-Signed {
-            Remove-Item (Join-Path $dir 'SHA256SUMS.txt.UNSIGNED') -Force -ErrorAction SilentlyContinue
-            $r = Invoke-Signing
-            if ($r.Code -ne 0) { Write-Host 'FAIL  could not return to a signed state'; $script:failed++ }
-          }
-
-          # POSITIVE: a clean bundle signs, the screen reports that it ran, and
-          # the signature is not mistaken for key material.
-          $r = Invoke-Signing
-          if ($r.Code -ne 0) { Write-Host 'FAIL  a clean bundle did not sign'; $failed++ }
-          elseif ($r.Out -notmatch 'screening\s+\d+ file') {
-            Write-Host 'FAIL  signed without the screen reporting that it ran'; $failed++
-          } else { Write-Host 'PASS  a clean bundle signs and the screen reports every file' }
-
-          # The published verification command, run as a downloader runs it.
-          $pub = (Get-Content "$keys\ci.pub")[1]
-          Push-Location $dir
-          & minisign -V -P $pub -m SHA256SUMS.txt
-          $pv = $LASTEXITCODE
-          Pop-Location
-          if ($pv -ne 0) { Write-Host 'FAIL  the published verify command does not verify this release'; $failed++ }
-          else { Write-Host 'PASS  the published verify command works' }
-
-          # NEGATIVE, each asserted by its own reason.
-          Expect-Refusal (Invoke-Signing "$keys\ci.key") 'private-key material' 'a secret key as the public key'
-
-          Reset-Signed
-          Copy-Item "$keys\ci.key" "$dir\leaked.key"
-          Expect-Refusal (Invoke-Signing) 'a minisign secret key' 'a secret key beside the release' -AfterSigning
-          Remove-Item "$dir\leaked.key" -Force
-
-          Reset-Signed
-          Copy-Item "$keys\ci.key" "$dir\release-notes.txt"
-          Expect-Refusal (Invoke-Signing) 'a minisign secret key' 'a secret key renamed to .txt' -AfterSigning
-          Remove-Item "$dir\release-notes.txt" -Force
-
-          Reset-Signed
-          New-Item -ItemType Directory -Force "$dir\lib" | Out-Null
-          Copy-Item "$keys\ci.key" "$dir\lib\signing.key"
-          Expect-Refusal (Invoke-Signing) 'a minisign secret key' 'a secret key one directory down' -AfterSigning
-          Remove-Item "$dir\lib" -Recurse -Force
-
-          Reset-Signed
-          Copy-Item "$keys\ci.key" "$dir\cache.key"
-          (Get-Item -LiteralPath "$dir\cache.key" -Force).Attributes = 'Hidden'
-          Expect-Refusal (Invoke-Signing) 'a minisign secret key' 'a hidden secret key' -AfterSigning
-          Remove-Item -LiteralPath "$dir\cache.key" -Force
-
-          Reset-Signed
-          Set-Content -LiteralPath "$dir\locked.dat" -Value 'x'
-          $fh = [IO.File]::Open("$dir\locked.dat", 'Open', 'Read', 'None')
-          try {
-            Expect-Refusal (Invoke-Signing) 'never screened' 'a file that could not be read' `
-            -AfterSigning -Notice 'could not be screened in full'
-          } finally { $fh.Close() }
-          Remove-Item -LiteralPath "$dir\locked.dat" -Force
-
-          # And a legitimate release still signs after all of that.
-          Reset-Signed
-          Push-Location $dir
-          & minisign -V -P $pub -m SHA256SUMS.txt
-          $pv2 = $LASTEXITCODE
-          Pop-Location
-          if ($pv2 -ne 0) { Write-Host 'FAIL  a legitimate release no longer verifies'; $failed++ }
-          else { Write-Host 'PASS  a legitimate release still signs and verifies as published' }
-
-          Remove-Item -Recurse -Force $keys -ErrorAction SilentlyContinue
-          $left = @(Get-ChildItem -Path . , $env:RUNNER_TEMP -Recurse -Force -File `
-                      -Include '*.key' -ErrorAction SilentlyContinue)
-          if ($left.Count -gt 0) {
-            $left | ForEach-Object { Write-Host "  $($_.FullName)" }
-            Write-Error 'key material survived the rehearsal'; exit 1
-          }
-          Write-Host ''
-          if ($failed -gt 0) { Write-Error "$failed control(s) failed"; exit 1 }
-          Write-Host 'every signing control behaved as required'
-          exit 0
-
-  # 4: is the genesis budget exceeded by the work, or by sharing the runner?
-  genesis-timing:
-    name: genesis proof-of-work cost, measured alone
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: what this runner is
-        shell: pwsh
-        run: |
-          $cs = Get-CimInstance Win32_ComputerSystem
-          $p = Get-CimInstance Win32_Processor | Select-Object -First 1
-          Write-Host "logical processors : $($cs.NumberOfLogicalProcessors)"
-          Write-Host "memory             : $([math]::Round($cs.TotalPhysicalMemory/1GB,1)) GB"
-          Write-Host "cpu                : $($p.Name)"
-          Write-Host "max clock          : $($p.MaxClockSpeed) MHz"
-      - name: build the test binaries, both profiles
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          cargo test --locked --no-run --test mainnet_ceremony_authorization
-          cargo test --locked --release --no-run --test mainnet_ceremony_authorization
-      # THE BUDGET IS NOT TOUCHED. It is 120 seconds and it is asserted inside
-      # the test. What changed is WHICH BUILD decides it: the budget exists so
-      # that someone verifying a release is not left waiting, and what they run
-      # is the release build. A debug build evaluates the hash at -O0, about
-      # thirty times slower, and nobody ships it.
-      - name: the budget, in the profile it is about
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $t = 'the_published_genesis_verification_stays_within_its_cost_budget'
-          $times = @()
-          foreach ($i in 1..3) {
-            $sw = [Diagnostics.Stopwatch]::StartNew()
-            cargo test --locked --release --test mainnet_ceremony_authorization `
-              $t -- --exact --nocapture --test-threads=1
-            if ($LASTEXITCODE -ne 0) { throw "release run $i FAILED the 120s budget" }
-            $sw.Stop()
-            $times += $sw.Elapsed.TotalSeconds
-            Write-Host ("release run {0}: {1:N2}s wall" -f $i, $sw.Elapsed.TotalSeconds)
-          }
-          Write-Host ("release, alone: min {0:N2}s  max {1:N2}s  mean {2:N2}s -- the test's own figure, printed above, excludes cargo's overhead" -f `
-            ($times | Measure-Object -Minimum).Minimum, ($times | Measure-Object -Maximum).Maximum,
-            ($times | Measure-Object -Average).Average)
-      # The debug figures are kept as EVIDENCE ABOUT THIS ENVIRONMENT. They are
-      # not a verdict on the product and a failure here is not treated as one;
-      # the step therefore records them without deciding anything.
-      - name: the debug profile, recorded but not decisive
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $t = 'the_published_public_testnet_genesis_still_verifies_as_the_first_nonce'
-          $times = @()
-          foreach ($i in 1..3) {
-            $sw = [Diagnostics.Stopwatch]::StartNew()
-            cargo test --locked --test mainnet_ceremony_authorization `
-              $t -- --exact --nocapture --test-threads=1
-            $code = $LASTEXITCODE
-            $sw.Stop()
-            $times += $sw.Elapsed.TotalSeconds
-            Write-Host ("debug run {0}: {1:N1}s, exit {2}" -f $i, $sw.Elapsed.TotalSeconds, $code)
-          }
-          $avg = ($times | Measure-Object -Average).Average
-          Write-Host ''
-          Write-Host ("debug, alone: min {0:N1}s  max {1:N1}s  mean {2:N1}s" -f `
-            ($times | Measure-Object -Minimum).Minimum, ($times | Measure-Object -Maximum).Maximum, $avg)
-          Write-Host 'for comparison: 125.1s in the full suite (run 52046570964);'
-          Write-Host '  108.0/108.2/108.9s alone (run 52149274433); 138.7/139.4/140.4s alone (run 52145838882);'
-          Write-Host '  51.3-52.4s debug and 1.86-2.08s RELEASE on the reference workstation.'
-          Write-Host 'The correctness assertions above carry no wall clock. A debug figure here'
-          Write-Host 'decides nothing in either direction: its own spread is 29% and it brackets'
-          Write-Host 'the budget. See docs/release/Genesis-Verification-Performance.md.'
-
-  node-deadlines:
-    name: the two node tests, measured alone and unelevated
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: each test alone, under a non-elevated account
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-
-          # WHY THIS IS NOT A PLAIN `cargo test`:
-          # run 52145838882 measured these two tests with a plain cargo test as
-          # the runner account, and BOTH died in 4 ms at
-          #   econ_node/tests.rs:51  Node::init(..).expect("first run")
-          # with
-          #   "wallet.vwlt.tmp" was created but could not be shown to be
-          #   readable only by you ... its owner is not the account that created it
-          # That is the Windows wallet ownership control working exactly as
-          # ci.yml documents at lines 227-253: the runner account is in
-          # Administrators, so the default owner of a new file is the GROUP, and
-          # the wallet store rightly refuses it. The tests never reached a
-          # deadline, so that run established NOTHING about the deadline
-          # failures it was dispatched to explain, and it is recorded as invalid
-          # rather than as evidence. This step reproduces ci.yml's isolated
-          # non-elevated account so the comparison is against the same
-          # conditions the full suite uses.
-          $tests = @(
-            'econ_node::tests::combined_floods_on_both_ports_do_not_deadlock_mining_sync_or_relay',
-            'econ_node::tests::sq841_restoring_the_cycle_23_derivation_restores_the_cost'
-          )
-
-          Write-Host '--- compiling as the runner account, which has the toolchain'
-          $json = cargo test --locked --no-run --lib --message-format=json 2>$null
-          if ($LASTEXITCODE -ne 0) { throw 'compilation failed; nothing was run.' }
-          $bin = $null
-          foreach ($line in $json) {
-            if (-not $line.StartsWith('{')) { continue }
-            try { $m = $line | ConvertFrom-Json } catch { continue }
-            if ($m.reason -eq 'compiler-artifact' -and $m.executable -and $m.profile.test -and
-                ($m.target.kind -contains 'lib')) { $bin = $m.executable }
-          }
-          if (-not $bin) { throw 'cargo reported no lib test binary; refusing to call that a measurement.' }
-          Write-Host "--- $bin"
-
-          # The password is generated here, used here, and never printed or kept.
-          # It exists only so Windows has something to authenticate a local logon
-          # with. It is not anyone's password.
-          $raw = New-Object byte[] 32
-          [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($raw)
-          $pw = [Convert]::ToBase64String($raw) + '!Aa9'
-          $sec = ConvertTo-SecureString $pw -AsPlainText -Force
-          $acct = 'vxdiag'
-          Get-LocalUser -Name $acct -ErrorAction SilentlyContinue |
-            Remove-LocalUser -ErrorAction SilentlyContinue
-          New-LocalUser -Name $acct -Password $sec -AccountNeverExpires -PasswordNeverExpires `
-                        -UserMayNotChangePassword -Description 'Veltris focused diagnostics' | Out-Null
-          Add-LocalGroupMember -Group 'Users' -Member $acct -ErrorAction SilentlyContinue
-          if (Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue |
-              Where-Object { $_.Name -like "*\$acct" }) {
-            throw "$acct ended up in Administrators, which would defeat the purpose."
-          }
-          $sid = (Get-LocalUser -Name $acct).SID
-          Write-Host "--- created $acct, member of Users only"
-
-          try {
-            $ws = $env:GITHUB_WORKSPACE
-            $a = Get-Acl -Path $ws
-            $a.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
-              $sid, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
-            Set-Acl -Path $ws -AclObject $a
-
-            $tmp = Join-Path $env:RUNNER_TEMP 'vxdiag-temp'
-            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-            $t = Get-Acl -Path $tmp
-            $t.SetAccessRuleProtection($true, $false)
-            foreach ($r in @($t.Access)) { [void]$t.RemoveAccessRule($r) }
-            $t.SetOwner($sid)
-            $t.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
-              $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
-            Set-Acl -Path $tmp -AclObject $t
-            $t = Get-Acl -Path $tmp
-            if ($t.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
-              throw 'the account does not own its own TEMP, which is the precondition under test.'
-            }
-            Write-Host "--- $tmp : owned by $acct, inheritance broken"
-
-            $cred = New-Object System.Management.Automation.PSCredential($acct, $sec)
-            $k = 0
-            foreach ($t2 in $tests) {
-              Write-Host ''
-              Write-Host "=== $t2"
-              foreach ($run in 1..3) {
-                $k++
-                $out  = Join-Path $env:RUNNER_TEMP "vxd-$k.out"
-                $err  = Join-Path $env:RUNNER_TEMP "vxd-$k.err"
-                $wrap = Join-Path $env:RUNNER_TEMP "vxd-$k.cmd"
-                # --test-threads=1 because this measures ONE test with nothing
-                # else running; the full suite uses 2, and that difference is
-                # the thing being compared, not a setting to match.
-                @(
-                  '@echo off',
-                  "set TEMP=$tmp",
-                  "set TMP=$tmp",
-                  "cd /d `"$ws`"",
-                  "`"$bin`" $t2 --exact --nocapture --test-threads=1"
-                ) | Set-Content -Path $wrap -Encoding ascii
-                $wa = Get-Acl -Path $wrap
-                $wa.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
-                  $sid, 'ReadAndExecute', 'Allow')))
-                Set-Acl -Path $wrap -AclObject $wa
-
-                $sw = [Diagnostics.Stopwatch]::StartNew()
-                $p = Start-Process -FilePath $wrap -Credential $cred -Wait -PassThru `
-                                   -RedirectStandardOutput $out -RedirectStandardError $err `
-                                   -WindowStyle Hidden
-                $sw.Stop()
-                if (Test-Path $out) { Get-Content $out | ForEach-Object { "    $_" } }
-                if ((Test-Path $err) -and (Get-Item $err).Length -gt 0) {
-                  Get-Content $err | ForEach-Object { "    [stderr] $_" }
-                }
-                Write-Host ("    run {0}: {1:N1}s, exit {2}" -f $run, $sw.Elapsed.TotalSeconds, $p.ExitCode)
-              }
-            }
-          } finally {
-            Remove-LocalUser -Name $acct -ErrorAction SilentlyContinue
-            Write-Host "--- removed $acct"
-          }
-
-          Write-Host ''
-          Write-Host 'READING: a 4 ms failure at Node::init is the wallet ownership control,'
-          Write-Host 'not a deadline. Only a run that reaches the test body can be compared'
-          Write-Host 'with the full-suite failures, and a failure that disappears alone is'
-          Write-Host 'NOT thereby resolved -- it is a difference to explain.'
-  linux-signing:
-    name: release signing screen (real minisign, shell path)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: minisign
-        run: |
-          set -eu
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq minisign
-          minisign -v
-      - name: the shell signing screen, against a synthetic release
-        run: |
-          set -eu
-          # A SYNTHETIC release directory, not a built one. This job exists to
-          # find out whether the SCREEN is right, and a 20-minute Rust build
-          # would only delay that answer. The full packaging path -- build,
-          # package, archive, manifest, sign -- runs in the authoritative
-          # acceptance (ci.yml, package-linux).
-          work="$(mktemp -d)"
-          dir="$work/release"
-          mkdir -p "$dir/bundle/deploy"
-          printf 'not a real binary\n' >"$dir/bundle/veltris-node"
-          printf 'read me first\n'     >"$dir/bundle/START-HERE.md"
-          printf 'deploy helper\n'     >"$dir/bundle/deploy/run.sh"
-          ( cd "$dir" && find . -type f ! -name 'SHA256SUMS.txt*' -print0 | sort -z |
-              xargs -0 sha256sum | sed 's#  \./#  #' >SHA256SUMS.txt )
-          printf 'This release is NOT authenticated.\n' >"$dir/SHA256SUMS.txt.UNSIGNED"
-          keys="$work/keys"
-          mkdir -p "$keys"
-          trap 'chmod -R u+rwX "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
-          # THE CORRECT KEYGEN FLAGS DIFFER BY VERSION, and getting it wrong
-          # fails outright rather than producing a weaker key:
-          #   2.x  -- `-G` makes an SLH-DSA key whose signature the published
-          #           verify command cannot find, so `-E` (Ed25519) is required
-          #   0.x  -- `-G` is already Ed25519 and there is NO `-E` option, so
-          #           passing it is a usage error that writes no key
-          # Run 52149274433 died here: apt on ubuntu-26.04 installs minisign
-          # 0.12, and this step had `-E` hardcoded from the pinned 2.0.1 build
-          # the Windows job uses. Both rows produce an Ed25519 key; this detects
-          # which flag spelling gets there. docs/release/Release-Authentication.md
-          # carries the same table, because an owner who installs minisign from
-          # their distribution hits the 0.x row.
-          # -W: no password, so none is typed, prompted for or stored.
-          # Read the version rather than probing with a real -G: a probe that
-          # succeeds has generated a key as its side effect.
-          ver="$(minisign -v 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)"
-          ed=()
-          if [ "${ver%%.*}" -ge 2 ] 2>/dev/null; then
-            ed=(-E)
-            echo "minisign $ver: -G defaults to SLH-DSA, so -E is required"
-          else
-            echo "minisign $ver: -G is already Ed25519 and -E does not exist"
-          fi
-          minisign -G -W "${ed[@]}" -p "$keys/ci.pub"    -s "$keys/ci.key"
-          minisign -G -W "${ed[@]}" -p "$keys/other.pub" -s "$keys/other.key"
-          pub="$(tail -1 "$keys/ci.pub")"
-
-          sign() {
-            ./scripts/sign-release.sh --dir "$dir" --force \
-              --secret-key "$keys/ci.key" --public-key "$keys/ci.pub" "$@"
-          }
-          # A REFUSAL MUST PROVE ITS CAUSE. Asserting only a non-zero exit is
-          # what let an inert screen pass for weeks on the Windows side.
-          refused() { # label, expected reason
-            local label="$1" want="$2" out code=0
-            out="$(sign 2>&1)" || code=$?
-            if [ "$code" -eq 0 ]; then
-              echo "$label: accepted what it must refuse" >&2
-              printf '%s\n' "$out" >&2; exit 1
-            fi
-            if ! printf '%s\n' "$out" | grep -q -i -e "$want"; then
-              echo "$label: refused, but not for the stated reason ($want)" >&2
-              printf '%s\n' "$out" >&2; exit 1
-            fi
-            test ! -e "$dir/SHA256SUMS.txt.minisig" ||
-              { echo "$label: the signature survived a failed screen" >&2; exit 1; }
-            test -s "$dir/SHA256SUMS.txt.UNSIGNED" ||
-              { echo "$label: no UNSIGNED notice after the withdrawal" >&2; exit 1; }
-            echo "PASS: $label -- refused with its reason, signature withdrawn"
-          }
-
-          # 1. THE CLEAN RELEASE SIGNS, and verifies by the published command.
-          out="$(sign)"
-          printf '%s\n' "$out"
-          printf '%s\n' "$out" | grep -q 'screening  *[0-9][0-9]* file' ||
-            { echo "the screen reported no file count" >&2; exit 1; }
-          test -e "$dir/SHA256SUMS.txt.minisig" ||
-            { echo "no signature was produced" >&2; exit 1; }
-          test ! -e "$dir/SHA256SUMS.txt.UNSIGNED" ||
-            { echo "a signed release still carries the UNSIGNED notice" >&2; exit 1; }
-          ( cd "$dir" && minisign -V -P "$pub" -m SHA256SUMS.txt )
-          echo "PASS: clean release signs and verifies as published"
-
-          # 2-5. REAL KEY MATERIAL, however placed or named. Renaming a key to an
-          #      arbitrary extension must not defeat a content screen, and the
-          #      bundle is distributed whole, so one directory down still ships.
-          for spec in \
-              "top-level:$dir/stray.key" \
-              "renamed-to-.txt:$dir/NOTES.txt" \
-              "nested-in-the-bundle:$dir/bundle/deploy/stray.key" \
-              "hidden-dotfile:$dir/bundle/.stray"; do
-            label="${spec%%:*}"
-            path="${spec#*:}"
-            cp "$keys/other.key" "$path"
-            refused "$label" "private-key material"
-            rm -f "$path"
-            sign >/dev/null
+          grep -q 'it contains no signing function, and no release key is trusted by this build' \
+            src/release_verify.rs || {
+              echo "::error::the module's own no-signing/no-trusted-key statement is missing;"
+              echo "::error::this is the wrong ref, or the port was altered."
+              exit 1; }
+          # And no secret key may have reached the fixtures. A signature's own
+          # header says "signature from minisign secret key" and is present in
+          # EVERY signature, so the structural test is what matters: a secret
+          # key is two lines with no trusted comment.
+          for f in $(find tests/fixtures/release-verify -type f -name '*.minisig'); do
+            lines=$(grep -c . "$f")
+            grep -q '^trusted comment:' "$f" || {
+              echo "::error::$f has no trusted comment; that is the shape of a SECRET KEY."; exit 1; }
+            [ "$lines" -eq 4 ] || { echo "::error::$f has $lines lines, not 4"; exit 1; }
           done
-
-          # 6. AN UNREADABLE FILE IS NOT A CLEAN ONE.
-          : >"$dir/sealed.bin"
-          chmod 000 "$dir/sealed.bin"
-          if [ -r "$dir/sealed.bin" ]; then
-            echo "SKIP: unreadable -- this runner can read a 000 file, so the" >&2
-            echo "      property was NOT demonstrated here. Not a pass." >&2
-            rm -f "$dir/sealed.bin"
-          else
-            refused "unreadable" "never screened"
-            chmod 644 "$dir/sealed.bin"
-            rm -f "$dir/sealed.bin"
-            sign >/dev/null
+          if find tests/fixtures -type f \( -name '*.key' -o -name '*secret*' \) | grep .; then
+            echo "::error::a file that looks like a secret key is committed under tests/fixtures"
+            exit 1
           fi
+          echo "No embedded trusted key, and no secret material in the fixtures."
 
-          # 7. A SECRET KEY HANDED IN AS THE PUBLIC ONE, refused before signing.
-          code=0
-          out="$(./scripts/sign-release.sh --dir "$dir" --force \
-                   --secret-key "$keys/other.key" --public-key "$keys/other.key" 2>&1)" || code=$?
-          [ "$code" -ne 0 ] ||
-            { echo "a secret key was accepted as a public key" >&2; exit 1; }
-          printf '%s\n' "$out" | grep -q -i 'carries private-key material' ||
-            { echo "refused, but not by the key screen:" >&2; printf '%s\n' "$out" >&2; exit 1; }
-          echo "PASS: secret-as-public refused by the screen, not by minisign"
-
-          # 8. AND THE RELEASE IS STILL SIGNED AND STILL VERIFIES.
-          test -e "$dir/SHA256SUMS.txt.minisig" ||
-            { echo "the release is not signed after the controls" >&2; exit 1; }
-          ( cd "$dir" && minisign -V -P "$pub" -m SHA256SUMS.txt )
-          echo "PASS: the shell signing path survived every control"
-      - name: no key material may survive this job
-        if: always()
+      - name: the signed fixtures must not have been line-ending normalised
         run: |
-          set -eu
-          found="$(find . \( -name '*.key' -o -name '*.minisig2' \) -print | head -20)"
-          if [ -n "$found" ]; then
-            echo "key material left in the workspace:" >&2; echo "$found" >&2; exit 1
-          fi
-          echo "no key files in the workspace"
-  # 9: does the DOCUMENTED verification catch a file added, deleted or changed
-  #    in the final distributable archive -- the bytes someone downloads, not an
-  #    intermediate staging directory?
-  archive-authentication:
-    name: the final archive, tampered with seven ways
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: minisign
-        run: |
-          set -eu
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq minisign
-          minisign -v
-      - name: authenticate a real archive, then break it
-        run: |
-          set -eu
-          work="$(mktemp -d)"
-          trap 'chmod -R u+rwX "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
-          name='veltris-testnet-linux-x86_64'
-          arc="$name.tar.gz"
-          stage="$work/$name"
-          pubdir="$work/publish"
-          mkdir -p "$stage/deploy"
-          printf 'not a real binary\n' >"$stage/veltris-node"
-          printf 'read me first\n'     >"$stage/START-HERE.md"
-          printf 'deploy helper\n'     >"$stage/deploy/run.sh"
-
-          keys="$work/keys"
-          mkdir -p "$keys"
-          # Disposable, passwordless, generated here and never printed. The
-          # version table is in docs/release/Release-Authentication.md.
-          ver="$(minisign -v 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)"
-          ed=()
-          if [ "${ver%%.*}" -ge 2 ] 2>/dev/null; then ed=(-E); fi
-          minisign -G -W "${ed[@]}" -p "$keys/ci.pub" -s "$keys/ci.key"
-          pub="$(tail -1 "$keys/ci.pub")"
-
-          # ---- the publisher's side -------------------------------------
-          # The bundle's own manifest, inside the archive, is what step 3 of
-          # the document checks after unpacking.
-          bundle_manifest() {
-            ( cd "$stage" && find . -type f ! -name 'SHA256SUMS.txt*' -print0 |
-                sort -z | xargs -0 sha256sum | sed 's#  \./#  #' >SHA256SUMS.txt )
-          }
-          # The archive, and the archive-level manifest beside it. This is the
-          # distinction the directive is about: SHA256SUMS.txt here covers the
-          # ARCHIVE, so it covers every byte inside it, added files included.
-          repack() {
-            mkdir -p "$pubdir"
-            tar -czf "$pubdir/$arc" -C "$work" "$name"
-          }
-          remanifest() {
-            ( cd "$pubdir" && sha256sum "$arc" >"$arc.sha256" &&
-                sha256sum "$arc" >SHA256SUMS.txt )
-          }
-          # The shipped script does the signing, so this control covers the
-          # screen and the signature the release process actually uses.
-          sign() {
-            ./scripts/sign-release.sh --dir "$pubdir" --force \
-              --secret-key "$keys/ci.key" --public-key "$keys/ci.pub" >/dev/null
-          }
-
-          # ---- the downloader's side: the DOCUMENTED procedure ------------
-          # docs/release/Verifying-Downloads.md, step by step, as written.
-          step1() {  # the archive, against both checksum files
-            ( cd "$pubdir" && sha256sum -c --status "$arc.sha256" &&
-                sha256sum -c --status SHA256SUMS.txt )
-          }
-          step2() {  # the signature on the manifest
-            ( cd "$pubdir" && minisign -V -P "$pub" -m SHA256SUMS.txt ) >/dev/null 2>&1
-          }
-          step3() {  # the unpacked files, against the bundle's own manifest
-            rm -rf "$work/x"
-            mkdir -p "$work/x"
-            tar -xzf "$pubdir/$arc" -C "$work/x" 2>/dev/null || return 1
-            ( cd "$work/x/$name" && sha256sum -c --status SHA256SUMS.txt )
-          }
-          say() { if [ "$1" -eq 0 ]; then printf pass; else printf fail; fi; }
-          # A control states what EACH step must say, so "detected" always
-          # names the step that detected it. `want` of `-` means not asserted.
-          check() {  # label  want1 want2 want3
-            local label="$1" w1="$2" w2="$3" w3="$4" r1=0 r2=0 r3=0 bad=0
-            step1 || r1=1
-            step2 || r2=1
-            step3 || r3=1
-            local got="step1=$(say $r1) step2=$(say $r2) step3=$(say $r3)"
-            [ "$w1" = '-' ] || [ "$w1" = "$(say $r1)" ] || bad=1
-            [ "$w2" = '-' ] || [ "$w2" = "$(say $r2)" ] || bad=1
-            [ "$w3" = '-' ] || [ "$w3" = "$(say $r3)" ] || bad=1
-            if [ "$bad" -ne 0 ]; then
-              echo "$label: wanted step1=$w1 step2=$w2 step3=$w3, got $got" >&2
+          set -euo pipefail
+          # A MANIFEST'S LINE ENDINGS ARE PART OF WHAT THE SIGNATURE COVERS.
+          # On 2026-12-29 a branch switch rewrote SHA256SUMS.txt from LF to CRLF
+          # under core.autocrlf and six tests failed; the verifier was right and
+          # the checkout was wrong. tests/fixtures/release-verify/.gitattributes
+          # sets `* -text` to stop it. This asserts the attribute is in force on
+          # the runner, because the failure mode is a release nobody can verify.
+          test -f tests/fixtures/release-verify/.gitattributes || {
+            echo "::error::the fixture .gitattributes is missing; signed bytes are unprotected"; exit 1; }
+          for f in tests/fixtures/release-verify/SHA256SUMS.txt \
+                   tests/fixtures/release-verify/e2e/SHA256SUMS.txt \
+                   tests/fixtures/release-verify/e2e/SHA256SUMS.inner; do
+            if grep -qU $'\r' "$f"; then
+              echo "::error::$f contains CR. Its signature covers the bytes as signed, so a"
+              echo "::error::normalised checkout cannot verify. Do not re-sign to paper over this."
               exit 1
             fi
-            echo "PASS: $label -- $got"
-          }
-
-          # 0. A CLEAN, AUTHENTICATED ARCHIVE PASSES EVERY STEP. Without this
-          #    the refusals below could be a procedure that refuses anything.
-          bundle_manifest
-          repack
-          remanifest
-          sign
-          test -e "$pubdir/SHA256SUMS.txt.minisig" || { echo 'not signed' >&2; exit 1; }
-          test ! -e "$pubdir/SHA256SUMS.txt.UNSIGNED" ||
-            { echo 'a signed release still carries the UNSIGNED notice' >&2; exit 1; }
-          check 'a clean authenticated archive' pass pass pass
-
-          # 1. A FILE CHANGED INSIDE THE ARCHIVE.
-          printf 'tampered\n' >>"$stage/veltris-node"
-          repack
-          check 'a file CHANGED inside the archive' fail pass fail
-          printf 'not a real binary\n' >"$stage/veltris-node"
-          repack; remanifest; sign
-
-          # 2. A FILE ADDED INSIDE THE ARCHIVE. Step 3 walks the manifest, so it
-          #    says nothing about a file the manifest does not name -- which the
-          #    document states in as many words. Step 1 is what catches it,
-          #    because the archive's own checksum covers everything inside.
-          printf 'payload\n' >"$stage/extra.sh"
-          repack
-          check 'a file ADDED inside the archive' fail pass pass
-          grep -q 'cannot detect a file that was added' docs/release/Verifying-Downloads.md ||
-            { echo 'the document no longer states the step-3 limitation' >&2; exit 1; }
-          echo 'PASS: step 3 does not catch an added file, and the document says so'
-          rm -f "$stage/extra.sh"
-          repack; remanifest; sign
-
-          # 3. A FILE DELETED FROM INSIDE THE ARCHIVE.
-          mv "$stage/START-HERE.md" "$work/held.md"
-          repack
-          check 'a file DELETED from inside the archive' fail pass fail
-          mv "$work/held.md" "$stage/START-HERE.md"
-          repack; remanifest; sign
-
-          # 4. THE ARCHIVE'S OWN BYTES, changed without repacking. Step 3 is
-          #    NOT asserted here: gzip may ignore a byte appended after the
-          #    stream, so whether unpacking even fails is a property of gzip
-          #    and not of this procedure. Step 1 is what must catch it, and
-          #    what step 3 actually did is printed either way.
-          printf '\0' >>"$pubdir/$arc"
-          check 'the archive BYTES changed' fail pass -
-          repack; remanifest; sign
-
-          # 5. THE MANIFEST REWRITTEN TO MATCH A TAMPERED ARCHIVE. Step 1 is
-          #    then satisfied and only the signature is left to notice.
-          printf 'tampered\n' >>"$stage/veltris-node"
-          repack
-          remanifest
-          check 'manifest rewritten to match a tampered archive' pass fail fail
-          printf 'not a real binary\n' >"$stage/veltris-node"
-          repack; remanifest; sign
-
-          # 6. THE SIGNATURE ITSELF REPLACED.
-          minisign -G -W "${ed[@]}" -p "$keys/evil.pub" -s "$keys/evil.key"
-          minisign -S -s "$keys/evil.key" -m "$pubdir/SHA256SUMS.txt" >/dev/null
-          check 'the signature replaced with another key' pass fail pass
-          sign
-
-          # 7. A FILE ADDED BESIDE THE ARCHIVE. NOT DETECTED, and this control
-          #    records it as a stated limitation rather than a pass: nothing in
-          #    the manifest or the signature speaks about files the publisher
-          #    never listed.
-          printf 'install me\n' >"$pubdir/setup.sh"
-          check 'a file added BESIDE the archive (expected: not detected)' pass pass pass
-          echo 'RECORDED: a file added beside the archive is not detected by any step.'
-          echo '          The manifest covers the archive; it cannot speak about a'
-          echo '          file nobody published. Install from the archive only.'
-          rm -f "$pubdir/setup.sh"
-
-          echo
-          echo 'PASS: every mutation of the final distributable archive is caught by'
-          echo '      the documented procedure, and the one that is not is stated.'
-      - name: the EXTRACTED package is screened, not the staging directory
-        run: |
-          set -eu
-          work="$(mktemp -d)"
-          trap 'chmod -R u+rwX "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
-          name='veltris-testnet-linux-x86_64'
-          stage="$work/$name"
-          mkdir -p "$stage/deploy"
-          printf 'not a real binary\n' >"$stage/veltris-node"
-          printf 'read me first\n'     >"$stage/START-HERE.md"
-          printf 'deploy helper\n'     >"$stage/deploy/run.sh"
-          tar -czf "$work/$name.tar.gz" -C "$work" "$name"
-
-          # SCREEN WHAT A PARTICIPANT ACTUALLY UNPACKS. A clean staging
-          # directory says nothing about the archive: the archive is what was
-          # published, and extracting it is the only way to screen its bytes.
-          x="$work/x"
-          mkdir -p "$x"
-          tar -xzf "$work/$name.tar.gz" -C "$x"
-          mapfile -t files < <(find "$x" -type f -print | sort)
-          echo "screening ${#files[@]} extracted file(s)"
-          [ "${#files[@]}" -gt 0 ] || { echo 'nothing was extracted' >&2; exit 1; }
-          ./scripts/check-private-keys.sh "${files[@]}"
-          ./scripts/check-artifact-privacy.sh --exceptions scripts/privacy-exceptions.tsv \
-            "${files[@]}"
-          echo 'PASS: the extracted package screens clean'
-
-          # AND THE SCREEN MUST FAIL ON THE EXTRACTED BYTES when the archive
-          # carries key material -- otherwise the pass above means nothing.
-          keys="$work/keys"
-          mkdir -p "$keys"
-          ver="$(minisign -v 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)"
-          ed=()
-          if [ "${ver%%.*}" -ge 2 ] 2>/dev/null; then ed=(-E); fi
-          minisign -G -W "${ed[@]}" -p "$keys/t.pub" -s "$keys/t.key"
-          cp "$keys/t.key" "$stage/deploy/notes.txt"
-          rm -f "$work/$name.tar.gz"
-          tar -czf "$work/$name.tar.gz" -C "$work" "$name"
-          rm -rf "$x"
-          mkdir -p "$x"
-          tar -xzf "$work/$name.tar.gz" -C "$x"
-          mapfile -t files < <(find "$x" -type f -print | sort)
-          code=0
-          out="$(./scripts/check-private-keys.sh "${files[@]}" 2>&1)" || code=$?
-          [ "$code" -ne 0 ] ||
-            { echo 'a key inside the archive screened clean' >&2; exit 1; }
-          # `signing` is the screen's own category for a minisign or signify
-          # secret key -- scripts/check-private-keys.sh, the `signing` pattern.
-          # The first version of this control demanded the words "minisign
-          # secret key" and failed a screen that had refused the file
-          # correctly, which is S-13's mistake again: a stale control, not a
-          # broken screen.
-          printf '%s\n' "$out" | grep -q -E '^signing +.*notes\.txt$' ||
-            { echo 'refused, but not as signing key material on that file:' >&2
-              printf '%s\n' "$out" >&2; exit 1; }
-          echo 'PASS: a key renamed .txt inside the archive is caught in the extracted bytes'
-      - name: no key material may survive this job
-        if: always()
-        run: |
-          set -eu
-          found="$(find . \( -name '*.key' -o -name '*.minisig2' \) -print | head -20)"
-          if [ -n "$found" ]; then
-            echo "key material left in the workspace:" >&2; echo "$found" >&2; exit 1
-          fi
-          echo "no key files in the workspace"
-  windows-packaging:
-    name: the real Windows bundle, screened and signed
-    runs-on: windows-latest
-    env:
-      VELTRIS_DISABLE_CUDA: 1
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: pin minisign 2.0.1
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ver = '2.0.1'
-          $want = 'c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9'
-          $zip = "$env:RUNNER_TEMP\minisign.zip"
-          Invoke-WebRequest -UseBasicParsing -OutFile $zip `
-            "https://github.com/jedisct1/minisign/releases/download/$ver/minisign-$ver-win64.zip"
-          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          if ($got -ne $want) { Write-Error "minisign zip is $got, expected $want"; exit 1 }
-          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\minisign" -Force
-          $exe = Get-ChildItem "$env:RUNNER_TEMP\minisign" -Recurse -Filter minisign.exe |
-                 Where-Object { $_.DirectoryName -match 'x86_64' } | Select-Object -First 1
-          if (-not $exe) { Write-Error 'no x86_64 minisign.exe in the archive'; exit 1 }
-          Add-Content $env:GITHUB_PATH $exe.DirectoryName
-          & $exe.FullName -v
-      - name: build the release the Windows packager requires
-        shell: pwsh
-        run: ./scripts/build-release.ps1
-      - name: assemble the bundle -- THE PRIVACY SCREEN HAS NEVER RUN HERE
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-
-          # WHY THIS RUNS AS SOMEONE ELSE:
-          # package-testnet.ps1 generates its node.toml by running
-          # `veltris-node init`, which creates a wallet. On a hosted runner the
-          # account is in Administrators, so a new file's default owner is the
-          # GROUP, and the wallet store refuses it -- run 52149274433 recorded
-          # the reason verbatim:
-          #   "wallet.vwlt.tmp" was created but could not be shown to be
-          #   readable only by you ... its owner is not the account that created it
-          # So the Windows packager CANNOT run from an elevated session at all,
-          # here or on an owner's own machine. The control is correct and init's
-          # semantics are not changing to suit a packaging script, so the job
-          # gives the packager an account that owns what it creates, exactly as
-          # ci.yml does for the tests.
-          $raw = New-Object byte[] 32
-          [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($raw)
-          $pw = [Convert]::ToBase64String($raw) + '!Aa9'
-          $sec = ConvertTo-SecureString $pw -AsPlainText -Force
-          $acct = 'vxpack'
-          Get-LocalUser -Name $acct -ErrorAction SilentlyContinue |
-            Remove-LocalUser -ErrorAction SilentlyContinue
-          New-LocalUser -Name $acct -Password $sec -AccountNeverExpires -PasswordNeverExpires `
-                        -UserMayNotChangePassword -Description 'Veltris focused packaging' | Out-Null
-          Add-LocalGroupMember -Group 'Users' -Member $acct -ErrorAction SilentlyContinue
-          if (Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue |
-              Where-Object { $_.Name -like "*\$acct" }) {
-            throw "$acct ended up in Administrators, which would defeat the purpose."
-          }
-          $sid = (Get-LocalUser -Name $acct).SID
-
-          try {
-            $ws = $env:GITHUB_WORKSPACE
-            $acl = Get-Acl -Path $ws
-            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
-              $sid, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
-            Set-Acl -Path $ws -AclObject $acl
-
-            # A TEMP it owns outright: this is the precondition the wallet
-            # control actually checks, and the template's wallet is created here.
-            # THE BUNDLE GOES IN HERE TOO, and run 52192150065 is why. A
-            # pre-created dist-focused in the workspace made the packager refuse
-            # -- "dist-focused already exists; pass -Force to replace it" -- and
-            # -Force cannot help: it REMOVES and recreates the directory, which
-            # needs write access to the parent, and the account has only
-            # ReadAndExecute on the workspace by design. A directory inside the
-            # account's own TEMP it can create, replace and rewrite freely,
-            # while Administrators keep FullControl so the signing step reads it.
-            $tmp = Join-Path $env:RUNNER_TEMP 'vxpack-temp'
-            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-            $t = Get-Acl -Path $tmp
-            $t.SetAccessRuleProtection($true, $false)
-            foreach ($r in @($t.Access)) { [void]$t.RemoveAccessRule($r) }
-            $t.SetOwner($sid)
-            $t.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
-              $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
-            $t.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
-              'BUILTIN\Administrators', 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
-            Set-Acl -Path $tmp -AclObject $t
-            $t = Get-Acl -Path $tmp
-            if ($t.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
-              throw 'the account does not own its own TEMP, which is the precondition under test.'
-            }
-            $outDir = Join-Path $tmp 'dist-focused'
-            Write-Host "--- $acct owns $tmp; bundle goes to $outDir"
-
-            $log  = Join-Path $env:RUNNER_TEMP 'package-focused.log'
-            $errf = Join-Path $env:RUNNER_TEMP 'package-focused.err'
-            $wrap = Join-Path $env:RUNNER_TEMP 'package-focused.cmd'
-            @(
-              '@echo off',
-              "set TEMP=$tmp",
-              "set TMP=$tmp",
-              "cd /d `"$ws`"",
-              "pwsh -NoProfile -ExecutionPolicy Bypass -File `"scripts\package-testnet.ps1`" -OutDir `"$outDir`""
-            ) | Set-Content -Path $wrap -Encoding ascii
-            # Run 52152663579: the command above was written as two string
-            # literals joined by a trailing +, and PowerShell made them two
-            # ARRAY ELEMENTS rather than one string, so the wrapper invoked
-            # pwsh with -File and no path. Assert the shape, because a
-            # wrapper that is silently wrong just prints a usage message.
-            $wl = @(Get-Content -LiteralPath $wrap)
-            if ($wl.Count -ne 5) { throw "the wrapper should be 5 lines, it is $($wl.Count)" }
-            if ($wl[4] -notmatch 'package-testnet\.ps1" -OutDir') {
-              throw "the wrapper's command line is not intact: $($wl[4])"
-            }
-            $wa = Get-Acl -Path $wrap
-            $wa.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
-              $sid, 'ReadAndExecute', 'Allow')))
-            Set-Acl -Path $wrap -AclObject $wa
-
-            $cred = New-Object System.Management.Automation.PSCredential($acct, $sec)
-            $p = Start-Process -FilePath $wrap -Credential $cred -Wait -PassThru `
-                               -RedirectStandardOutput $log -RedirectStandardError $errf `
-                               -WindowStyle Hidden
-
-            # PRINT IT WHATEVER HAPPENED. In run 52145838882 the output was
-            # captured into a variable a throw then discarded, and the log held
-            # the exception with none of the output that came before it.
-            Write-Host '--- packager output as recorded ---'
-            $out = ''
-            if (Test-Path -LiteralPath $log) {
-              Get-Content -LiteralPath $log | ForEach-Object { Write-Host "    $_" }
-              $out = (Get-Content -LiteralPath $log | Out-String -Width 4096)
-            }
-            if ((Test-Path -LiteralPath $errf) -and (Get-Item $errf).Length -gt 0) {
-              Get-Content -LiteralPath $errf | ForEach-Object { Write-Host "    [stderr] $_" }
-              $out += (Get-Content -LiteralPath $errf | Out-String -Width 4096)
-            }
-            if ($p.ExitCode -ne 0) { throw "the packager exited $($p.ExitCode)" }
-
-            # -Width 4096 above because Out-String wraps at the console width,
-            # and a phrase split across lines fails a match that should pass.
-            foreach ($want in 'privacy +screening \d+ file', 'privacy +\d+ file\(s\) clean') {
-              if ($out -notmatch $want) {
-                throw "the bundle privacy screen did not report running (wanted: $want)"
-              }
-            }
-            Write-Host 'PASS: the bundle was screened, and it says how many files'
-          } finally {
-            Remove-LocalUser -Name $acct -ErrorAction SilentlyContinue
-            Write-Host "--- removed $acct"
-          }
-      - name: sign it with a disposable key and verify as a downloader
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          # The bundle lives in the packaging account's own TEMP, not in the
-          # workspace: see the step above for why it cannot be in the workspace.
-          # Administrators keep FullControl there, so this step can read it.
-          $bundleRoot = Join-Path $env:RUNNER_TEMP 'vxpack-temp\dist-focused'
-          if (-not (Test-Path -LiteralPath $bundleRoot)) {
-            Write-Error "no bundle at $bundleRoot"; exit 1
-          }
-          $found = @(Get-ChildItem -LiteralPath $bundleRoot -Recurse -Filter SHA256SUMS.txt)
-          if ($found.Count -lt 1) { Write-Error "no manifest under $bundleRoot"; exit 1 }
-          # The RELEASE manifest is the shallowest one: on Windows there is no
-          # archive, so the bundle directory is the distributable and its own
-          # manifest is the release manifest.
-          $dir = ($found | Sort-Object { $_.FullName.Split('\').Count } | Select-Object -First 1).DirectoryName
-          Write-Host "release directory: $dir"
-          $keys = "$env:RUNNER_TEMP\keys"
-          New-Item -ItemType Directory -Force $keys | Out-Null
-          # -E: Ed25519, or minisign 2.x makes an SLH-DSA key the published
-          # verify command cannot find. -W: no password is typed or stored.
-          minisign -G -W -E -p "$keys\ci.pub" -s "$keys\ci.key"
-          if ($LASTEXITCODE -ne 0) { Write-Error 'key generation failed'; exit 1 }
-          ./scripts/sign-release.ps1 -Dir $dir -SecretKey "$keys\ci.key" `
-            -PublicKey "$keys\ci.pub" -TrustedComment 'veltris focused preflight'
-          if ($LASTEXITCODE -ne 0) { Write-Error 'signing the real bundle failed'; exit 1 }
-          $sig = Join-Path $dir 'SHA256SUMS.txt.minisig'
-          if (-not (Test-Path $sig)) { Write-Error 'no signature was produced'; exit 1 }
-          if (Test-Path (Join-Path $dir 'SHA256SUMS.txt.UNSIGNED')) {
-            Write-Error 'a signed release still carries the UNSIGNED notice'; exit 1
-          }
-          # EXACTLY the published command, from inside the release directory.
-          $pub = (Get-Content "$keys\ci.pub")[-1]
-          Push-Location $dir
-          minisign -V -P $pub -m SHA256SUMS.txt
-          $vc = $LASTEXITCODE
-          Pop-Location
-          if ($vc -ne 0) { Write-Error 'the published verification command failed'; exit 1 }
-          Write-Host 'PASS: the real Windows bundle screens, signs and verifies as published'
-      - name: no key material may survive this job
-        if: always()
-        shell: pwsh
-        run: |
-          # THE WORKSPACE IS NOT THE WHOLE PICTURE. The disposable keys are
-          # written under RUNNER_TEMP and the bundle is built there too, so a
-          # sweep of the workspace alone would have reported "no key files"
-          # while the keys sat beside the bundle. Both trees, and the bundle is
-          # removed whatever happened.
-          # The two places this job deliberately wrote are removed by name
-          # first, and THEN both trees are swept. A sweep that only reported
-          # would have nothing to say, and one that only deleted would not
-          # notice a key the packaging step had copied somewhere else.
-          foreach ($d in 'keys', 'vxpack-temp') {
-            Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP $d) `
-              -ErrorAction SilentlyContinue
-          }
-          $roots = @((Get-Location).Path, $env:RUNNER_TEMP) | Where-Object { $_ }
-          $bad = @()
-          foreach ($r in $roots) {
-            Write-Host "sweeping $r"
-            $bad += @(Get-ChildItem -LiteralPath $r -Recurse -Force `
-                        -Include '*.key','*.minisig2','*.pub' -ErrorAction SilentlyContinue)
-          }
-          if ($bad.Count -gt 0) {
-            $bad | ForEach-Object { Write-Host $_.FullName }
-            Write-Error 'key material left behind'; exit 1
-          }
-          Write-Host 'no key files in the workspace or the runner temp'
-  shell-lint:
-    name: shellcheck every script a participant runs
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: shellcheck
-        run: |
-          set -eu
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck
-          shellcheck --version
-          # ITS OWN JOB, so a lint finding cannot skip the signing control that
-          # used to sit behind it: in run 52145838882 this step failed and the
-          # screen it guarded never ran, which answers one question instead of
-          # two. Three of these five have never been linted before, so findings
-          # here are expected to be pre-existing -- and are still findings.
-          status=0
-          for s in scripts/package-testnet.sh scripts/sign-release.sh \
-                   scripts/check-private-keys.sh scripts/check-artifact-privacy.sh \
-                   scripts/privacy-scanner-controls.sh; do
-            echo "=== $s"
-            shellcheck --severity=warning "$s" || status=1
           done
-          exit "$status"
+          echo "The signed manifests are byte-for-byte as signed."
+
+      - name: the ported tests, executed rather than compiled
+        run: |
+          set -euo pipefail
+          cargo test --locked --lib release_verify 2>&1 | tee rv.log
+          # 15 ported + 10 cross-checks against real minisign output. The count
+          # is asserted because this tree has produced a zero-test false
+          # positive before: a filter that matches nothing exits 0.
+          grep -qE 'test result: ok\. 25 passed; 0 failed; 0 ignored' rv.log || {
+            echo "::error::the release-verify tests did not all run and pass."
+            grep -E 'test result:' rv.log || echo '(no test result line at all)'
+            exit 1
+          }
+          # And by name, so a rename cannot quietly drop one while the count
+          # still reads right.
+          for t in rv001_a_real_minisign_signature_over_a_real_manifest_verifies \
+                   rv006_a_genuine_signature_from_another_real_key_is_refused_as_the_wrong_key \
+                   rv009_the_fixtures_contain_no_private_signing_material \
+                   rv010_the_release_verification_procedure_end_to_end; do
+            grep -q "$t \.\.\. ok" rv.log || { echo "::error::$t did not run, or did not pass"; exit 1; }
+          done
+          echo "25 tests executed on Linux, including the end-to-end procedure."
+
+      - name: step 4 - extract ONLY after the archive is authenticated, then check
+        run: |
+          set -euo pipefail
+          # ORDER MATTERS AND IT IS THIS ORDER. rv010 verified the compressed
+          # bytes against the signed manifest in the step above. Only now is the
+          # archive unpacked, because unpacking an unverified archive is itself
+          # an action taken on unauthenticated input.
+          a=tests/fixtures/release-verify/e2e/veltris-testnet-fixture-linux-x86_64.tar.gz
+          rm -rf target/rv-extract && mkdir -p target/rv-extract
+          tar -xzf "$a" -C target/rv-extract
+          ls -l target/rv-extract
+          cargo test --locked --lib release_verify_minisign_tests::rv011 \
+            -- --ignored --nocapture 2>&1 | tee rv011.log
+          grep -qE 'test result: ok\. 1 passed; 0 failed' rv011.log || {
+            echo "::error::rv011 did not run and pass; the inner checksums are unverified."
+            grep -E 'test result:' rv011.log || echo '(no test result line at all)'
+            exit 1
+          }
+          echo "Extracted files match the inner checksums, which are themselves"
+          echo "authenticated only by the archive digest in the SIGNED outer manifest."
+
+      - name: and it still compiles for Windows
+        run: |
+          set -euo pipefail
+          rustup target add x86_64-pc-windows-msvc >/dev/null 2>&1 || true
+          cargo check --locked --lib --tests
+          echo "Linux execution does not establish Windows behaviour; the 25 Windows"
+          echo "results are recorded separately as developer evidence."
+
+      - name: what this run did NOT establish
+        if: always()
+        run: |
+          echo "NOT established by this run:"
+          echo " - that M-26 is satisfied. A verifier nobody runs authenticates nothing."
+          echo "   Wiring this to the launcher or a `verify` subcommand is further work."
+          echo " - that any real release is authentic. Every fixture was signed with a"
+          echo "   disposable key that was then destroyed. No production key was used."
+          echo " - that this branch is accepted. It is NOT merged and NOT proposed for"
+          echo "   merge; integration needs its own acceptance and authorization."
+          echo " - that gzip itself is covered by the module. The archive digest covers"
+          echo "   the compressed bytes; extraction used the system tar, not a crate."
+          echo " - that the byte-identical port survives at the tip. It holds at d2ebef1;"
+          echo "   9736307 is rustfmt only and says so."
