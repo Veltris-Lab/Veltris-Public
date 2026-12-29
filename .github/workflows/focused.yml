@@ -56,9 +56,20 @@ jobs:
             echo "::error::a minisign public key appears to be embedded in src/release_verify.rs"
             exit 1
           fi
-          grep -q 'it contains no signing function, and no release key is trusted by this build' \
-            src/release_verify.rs || {
-              echo "::error::the module's own no-signing/no-trusted-key statement is missing;"
+          # MATCHED ON SINGLE LINES, AND ON THE MODULE'S REAL WORDING. The first
+          # version of this gate grepped for a sentence that had been
+          # paraphrased into lib.rs rather than the one release_verify.rs
+          # actually contains, so it refused to run the controls at all -- which
+          # is the right failure mode for a gate that cannot find what it is
+          # looking for, but it was looking for the wrong thing. The real
+          # sentences also wrap across comment lines, so only fragments that sit
+          # wholly on one line are usable here.
+          grep -q 'contains no signing function' src/release_verify.rs || {
+              echo "::error::the module's no-signing statement is missing;"
+              echo "::error::this is the wrong ref, or the port was altered."
+              exit 1; }
+          grep -q 'No release key exists yet' src/release_verify.rs || {
+              echo "::error::the module's no-trusted-key statement is missing;"
               echo "::error::this is the wrong ref, or the port was altered."
               exit 1; }
           # And no secret key may have reached the fixtures. A signature's own

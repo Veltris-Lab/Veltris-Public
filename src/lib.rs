@@ -78,9 +78,12 @@ pub mod proc_lock;
 /// release signing and is a separate, later step. Nothing here signs, publishes,
 /// or closes M-26 — a verifier nobody runs authenticates nothing.
 ///
-/// The original declaration's own sentence, kept because it is exact:
-/// **"Verifies only: it contains no signing function, and no release key is
-/// trusted by this build."**
+/// The module's own words, quoted exactly rather than paraphrased — an earlier
+/// version of this comment presented a paraphrase as a quotation, and a focused
+/// job that grepped for it refused to run because no such sentence exists:
+/// **"This code verifies; it cannot sign, and deliberately contains no signing
+/// function at all. No release key exists yet … so nothing in the tree carries a
+/// trusted key."**
 pub mod release_verify;
 /// The cross-check against REAL minisign output. The fifteen ported tests build
 /// their own key and signature text, so they prove the verifier agrees with this
