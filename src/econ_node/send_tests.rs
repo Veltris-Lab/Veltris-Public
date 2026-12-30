@@ -3018,11 +3018,17 @@ fn sq756_mutation_control_spent_outputs_settle_at_any_depth() {
 /// and nothing in the boundary can tell the two apart.
 ///
 /// The second writer here is `fs::write` rather than a second OS process. That
-/// is a deliberate and stated limitation: a genuine second process under the
-/// same account requires a provisioned account and is step 6, which needs the
-/// owner. What this test establishes is the part that does not need one --
-/// that the boundary's verdict does not depend on who wrote the file, because
-/// it never looks.
+/// is a deliberate and stated limitation. What this test establishes is that
+/// the boundary's verdict does not depend on who wrote the file, because it
+/// never looks.
+///
+/// This comment used to say the second-account case "is step 6, which needs the
+/// owner". **That was wrong, and `sl004` is the correction**: a hosted Linux
+/// runner provisions an account with `useradd`, and the cross-account refusal
+/// is now measured rather than argued from the mode bits. The owner is still
+/// needed for a rehearsal on their own machine and for the Windows half; the
+/// property is not. Note what `sl004` cannot touch: the exposure THIS test
+/// measures is same-account, and no second account closes it.
 #[cfg(unix)]
 #[test]
 fn sl001_the_linux_queue_boundary_admits_a_request_this_process_did_not_write() {
@@ -3149,4 +3155,159 @@ fn sl003_the_request_carries_no_authorization_evidence_at_all() {
              this test both need rewriting, deliberately. Fields: {fields:?}"
         );
     }
+}
+
+// ===========================================================================
+// SL004 -- THE CROSS-ACCOUNT HALF, measured instead of argued.
+//
+// `sl001` measures the SAME-ACCOUNT exposure with a second writer inside this
+// process, and says in its own documentation that a genuine second account "is
+// step 6, which needs the owner". That is not true, and this test is the
+// correction: a hosted Linux runner provisions an account with `useradd` in
+// seconds, and participant-signing step 6's Linux half needs nobody. What still
+// needs the owner is a rehearsal on the owner's own machine, and an independent
+// reviewer; the PROPERTY can be demonstrated now.
+//
+// What it demonstrates is narrow and worth stating narrowly: that the refusal
+// comes from the QUEUE'S OWN MODE and not from the second account being unable
+// to reach it. So the control is a pair one directory apart -- the second
+// account creates a file beside the queue, and is refused inside it.
+// ===========================================================================
+
+/// SL004 -- a second account cannot write into the queue, and the refusal is the
+/// queue's own mode rather than an unreachable path.
+///
+/// IGNORED BY DEFAULT AND IT PANICS RATHER THAN PASSING when no account is
+/// named. A control that quietly succeeds where it could not run is the false
+/// positive this tree has recorded more than once, so there is no silent-skip
+/// path at all: the workflow runs it by name with `--ignored` and asserts the
+/// count, and without `VELTRIS_SL004_ACCOUNT` it fails loudly.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a provisioned second account named by VELTRIS_SL004_ACCOUNT"]
+fn sl004_a_second_account_cannot_write_into_the_queue_at_all() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let account = std::env::var("VELTRIS_SL004_ACCOUNT").expect(
+        "VELTRIS_SL004_ACCOUNT must name a provisioned second account. Without \
+         one this test establishes nothing, and reporting it as passed would be \
+         the exact false positive it exists to avoid",
+    );
+    assert!(
+        !account.trim().is_empty(),
+        "VELTRIS_SL004_ACCOUNT is set but empty"
+    );
+
+    // `sudo -n`: never prompt. A control that blocks on a password prompt would
+    // hang the job rather than fail it.
+    let as_other = |args: &[&str]| -> (bool, String) {
+        let out = Command::new("sudo")
+            .arg("-n")
+            .arg("-u")
+            .arg(&account)
+            .args(args)
+            .output()
+            .expect("sudo could not be executed at all");
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    };
+
+    // PRECONDITION: the second account exists and sudo works. Checked first,
+    // because every refusal below would otherwise be indistinguishable from
+    // "there is no such account".
+    let (ok, whoami) = as_other(&["id", "-un"]);
+    assert!(
+        ok && whoami.trim() == account,
+        "PRECONDITION: `sudo -n -u {account} id -un` must print {account:?}; it \
+         printed {whoami:?}. Nothing below would mean anything without this"
+    );
+
+    let data = scratch("sl004");
+    let mine = new_request_id();
+    queue_request(&data, &request(&mine)).expect("the producer's own request is queued");
+
+    let dir = send_dir(&data);
+    let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        mode, 0o700,
+        "PRECONDITION: the queue is owner-only. If this is not 0o700 the rest of \
+         this test measures the wrong thing"
+    );
+
+    // THE PATH MUST BE REACHABLE, or the refusal below proves only that the
+    // second account could not traverse the directory above -- a different fact,
+    // and not the one under test. The scratch directory is opened to everyone so
+    // that the ONLY thing standing between the second account and the queue is
+    // the queue's own mode.
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o777)).unwrap();
+
+    // Positive half: it can create a file BESIDE the queue.
+    let beside = data.join("beside-the-queue.txt");
+    let (reached, why) = as_other(&["touch", beside.to_str().unwrap()]);
+    assert!(
+        reached && beside.exists(),
+        "PRECONDITION: the second account must be able to write one directory \
+         ABOVE the queue, or this test is measuring path traversal instead of \
+         the queue's mode. touch said: {why:?}"
+    );
+
+    // Negative half, same path, one directory in.
+    let foreign = dir.join(format!("{}.request", new_request_id()));
+    let (wrote, refusal) = as_other(&[
+        "sh",
+        "-c",
+        &format!(
+            "printf x > {}",
+            shell_single_quote(foreign.to_str().unwrap())
+        ),
+    ]);
+    assert!(
+        !wrote,
+        "A SECOND ACCOUNT WROTE INTO THE QUEUE. The boundary's whole claim is \
+         that only this account can. Output: {refusal:?}"
+    );
+    assert!(
+        refusal.to_lowercase().contains("permission denied"),
+        "the write was refused, but not for the reason under test -- expected a \
+         permission denial from the kernel, got {refusal:?}"
+    );
+    assert!(
+        !foreign.exists(),
+        "the write reported failure and the file exists anyway: {foreign:?}"
+    );
+
+    // And it cannot loosen the mode to try again. `sl002` refuses a queue that
+    // is group- or world-writable; this is the other end of that -- only the
+    // owner could make it so.
+    let (relaxed, chmod_said) = as_other(&["chmod", "0777", dir.to_str().unwrap()]);
+    assert!(
+        !relaxed,
+        "A SECOND ACCOUNT RELAXED THE QUEUE'S MODE, which would let it write on \
+         a second attempt. Output: {chmod_said:?}"
+    );
+    let after = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(after, 0o700, "the queue's mode changed under us");
+
+    // Nothing was created: the queue still holds exactly the one request this
+    // process put there. A refusal that nonetheless left a file would be worse
+    // than no refusal, because the consumer selects by suffix.
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![format!("{mine}.request")],
+        "the queue should hold exactly the one request this process queued"
+    );
+}
+
+/// Single-quote a path for `sh -c`. The paths here are generated, but quoting
+/// them is cheaper than reasoning about whether they always will be.
+#[cfg(unix)]
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }

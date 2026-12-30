@@ -72,9 +72,15 @@ jobs:
           # being trusted.
           cargo test --locked --lib econ_node::send::tests::sl00 -- --nocapture 2>&1 | tee sl.log
 
+          # THREE PASSED AND ONE IGNORED IS THE EXPECTED SHAPE. sl004 is
+          # #[ignore] because it needs a provisioned account, and the step below
+          # runs it by name with --ignored. The pattern deliberately does not
+          # anchor on the end of the line: demanding "0 ignored" would fail a run
+          # in which every test did exactly what it was written to do, which is a
+          # mistake this project has made before.
           if ! grep -qE 'test result: ok\. 3 passed; 0 failed' sl.log; then
             echo "::error::the three Unix exposure tests did not all run and pass."
-            echo "Expected 'test result: ok. 3 passed; 0 failed'. Got:"
+            echo "Expected 'test result: ok. 3 passed; 0 failed' (1 ignored is expected). Got:"
             grep -E 'test result:' sl.log || echo '(no test result line at all)'
             exit 1
           fi
@@ -90,6 +96,44 @@ jobs:
               echo "::error::$t did not run, or did not pass"; exit 1; }
           done
           echo "All three Unix exposure tests executed on Linux and passed."
+
+      # STEP 6'S LINUX HALF, WHICH DID NOT NEED THE OWNER AFTER ALL.
+      #
+      # sl001 measures the same-account exposure with a second writer inside the
+      # test process, and its own documentation says a genuine second account
+      # "is step 6, which needs the owner". A hosted Linux runner provisions one
+      # with `useradd` in seconds. What still needs the owner is a rehearsal on
+      # the owner's own machine and an independent reviewer; the property does
+      # not.
+      #
+      # The account is created here, used here, and removed here. It has no
+      # password, no shell and no sudo rights of its own -- it is only ever a
+      # target for `sudo -u`, never an actor with privileges.
+      - name: step 6 - a second account, provisioned, and refused by the queue
+        run: |
+          set -euo pipefail
+          acct=vltrother
+          sudo useradd --no-create-home --shell /usr/sbin/nologin "$acct"
+          trap 'sudo userdel "$acct" >/dev/null 2>&1 || true' EXIT
+          sudo -n -u "$acct" id -un
+
+          # BY NAME AND WITH --ignored, AND THE COUNT IS ASSERTED. The test is
+          # #[ignore] so that a developer run cannot report it as passing
+          # without an account; a filter that matched nothing would exit 0 with
+          # "0 passed", which is the false positive this tree has recorded, so
+          # the count below is what the step turns on and not the exit status.
+          VELTRIS_SL004_ACCOUNT="$acct" cargo test --locked --lib \
+            econ_node::send::tests::sl004_a_second_account_cannot_write_into_the_queue_at_all \
+            -- --ignored --exact --nocapture 2>&1 | tee sl004.log
+
+          grep -qE 'test result: ok\. 1 passed; 0 failed' sl004.log || {
+            echo "::error::the cross-account control did not run and pass."
+            echo "Expected 'test result: ok. 1 passed; 0 failed'. Got:"
+            grep -E 'test result:' sl004.log || echo '(no test result line at all)'
+            exit 1; }
+          grep -q 'sl004_a_second_account_cannot_write_into_the_queue_at_all ... ok' sl004.log || {
+            echo "::error::the control did not run under its own name"; exit 1; }
+          echo "Step 6's Linux half executed: a second account was refused by the queue's own mode."
 
       - name: the eight attribution controls (step 5)
         run: |
@@ -119,10 +163,15 @@ jobs:
           echo
           echo "NOT established by this run:"
           echo " * Nothing here is an acceptance. It is a focused diagnosis."
-          echo " * The two-account tests (step 6) did NOT run: they need a"
-          echo "   provisioned second non-privileged account, which is an owner"
-          echo "   action. sl001 stands in for them with a same-process writer"
-          echo "   and says so in its own documentation."
+          echo " * Step 6's Linux half DID run here, and the claim that it needs"
+          echo "   the owner was wrong: a hosted runner provisions an account."
+          echo "   What it shows is narrow -- that the refusal is the queue's own"
+          echo "   mode and not an unreachable path, because the same account"
+          echo "   writes a file one directory above and is refused inside."
+          echo "   WHAT IT DOES NOT SHOW: the Windows cross-account half, a"
+          echo "   rehearsal on the owner's machine, or anything about the"
+          echo "   same-account exposure, which sl001 measures and which no"
+          echo "   second account can close."
           echo " * No SO_PEERCRED handshake was exercised end to end. There is no"
           echo "   socket server to connect to, because the module is wired to"
           echo "   nothing: peer_credentials was compiled, not called."
