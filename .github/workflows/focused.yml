@@ -604,35 +604,69 @@ jobs:
             echo "PASS: $label -- signed"
           }
 
-          # 6a. A BINARY KEY CONTAINER, WHICH THE CONTENT SCREEN CANNOT SEE.
-          #     Controls 2-5 all plant PEM-or-minisign material, so none of them
-          #     could ever have found this one. check-private-keys.sh reads
-          #     three categories -- PEM armour, a minisign or signify secret key,
-          #     an unencrypted Veltris wallet store -- and a DER or PKCS#12
-          #     container carries none of those markers and is binary, so the
-          #     text categories skip it outright.
+          # 6. BINARY KEY CONTAINERS, WITH GENUINE MATERIAL.
           #
-          #     MEASURED, NOT ASSUMED. Against the frozen candidate's own
-          #     scripts/sign-release.sh on 2026-12-30 this exact input produced
-          #     "signed ... exit 0" with the .p12 in the release directory, while
-          #     sign-release.ps1 had refused it by name since 2026-12-27: the
-          #     same directory was refused on Windows and signed on Linux.
-          head -c 512 /dev/urandom >"$dir/leaked.p12"
-          refused "container-by-name" "named like private-key material"
+          #    THE FIRST VERSION OF THESE CONTROLS USED `head -c 512
+          #    /dev/urandom`, AND THAT WAS NOT GOOD ENOUGH. The owner asked, on
+          #    2026-12-30, whether `container-bytes-under-a-neutral-name --
+          #    signed` had used harmless synthetic bytes or real container
+          #    material. It used synthetic bytes, so it established only that
+          #    the name screen fires and that THOSE bytes pass under another
+          #    name. Re-measured with openssl-generated material the same day,
+          #    the real position was worse than the record said: a genuine
+          #    PKCS#12 renamed to notes.bin, and a genuine encrypted PKCS#8
+          #    under its own .der extension, passed BOTH screens.
+          #
+          #    So these fixtures are real: a throwaway RSA key, a real PKCS#12
+          #    and a real encrypted PKCS#8, generated here, never printed, and
+          #    deleted with the rest of $keys at the end of the job. They are
+          #    disposable development material and nothing signs with them.
+          ossl="$(command -v openssl)" ||
+            { echo "openssl is required for the container controls" >&2; exit 1; }
+          cfx="$keys/cfx"; mkdir -p "$cfx"
+          "$ossl" req -x509 -newkey rsa:2048 -keyout "$cfx/k.pem" -out "$cfx/c.pem" \
+                  -days 1 -nodes -subj "/CN=disposable" >/dev/null 2>&1
+          "$ossl" pkcs12 -export -inkey "$cfx/k.pem" -in "$cfx/c.pem" \
+                  -out "$cfx/real.p12" -passout pass:x >/dev/null 2>&1
+          "$ossl" pkcs8 -topk8 -inform PEM -in "$cfx/k.pem" -outform DER \
+                  -out "$cfx/real.p8der" -passout pass:x >/dev/null 2>&1
+          "$ossl" x509 -in "$cfx/c.pem" -outform DER -out "$cfx/cert.der" >/dev/null 2>&1
+          for n in real.p12 real.p8der cert.der; do
+            test -s "$cfx/$n" || { echo "fixture $n was not produced" >&2; exit 1; }
+          done
+
+          # 6a. A REAL PKCS#12, under its own extension. Refused.
+          cp "$cfx/real.p12" "$dir/leaked.p12"
+          refused "genuine-container-by-name" "private-key material"
           rm -f "$dir/leaked.p12"
           sign >/dev/null
 
-          # 6b. THE NEGATIVE CONTROL, AND IT IS WHAT MAKES 6a MEAN ANYTHING.
-          #     The SAME shape of bytes under a neutral name must still SIGN.
-          #     Refused here, the name screen is simply refusing too much and 6a
-          #     says nothing about names; signed here, the content screen
-          #     genuinely cannot see those bytes, which is exactly why a name
-          #     screen has to sit beside it. Control 3 keeps the other half
-          #     honest -- a REAL key renamed to NOTES.txt is still caught by
-          #     content -- so the name screen has not become the only defence.
-          head -c 512 /dev/urandom >"$dir/opaque.bin"
-          accepted "container-bytes-under-a-neutral-name"
-          rm -f "$dir/opaque.bin"
+          # 6b. THE SAME GENUINE BYTES, RENAMED. This is the control the owner
+          #     asked about, and its expected outcome has CHANGED: it used to
+          #     assert "signed", which is what the screens did before today and
+          #     is a defect, not a property. A renamed container must now be
+          #     refused BY CONTENT, because no name screen can ever catch one.
+          cp "$cfx/real.p12" "$dir/notes.bin"
+          refused "genuine-container-renamed" "private-key material"
+          rm -f "$dir/notes.bin"
+          sign >/dev/null
+
+          # 6c. A REAL ENCRYPTED PKCS#8, under an extension the name list does
+          #     NOT carry (.der is deliberately not in it -- a .der is as often a
+          #     certificate as a key). Content has to catch this one alone.
+          cp "$cfx/real.p8der" "$dir/params.der"
+          refused "genuine-pkcs8-by-content-only" "private-key material"
+          rm -f "$dir/params.der"
+          sign >/dev/null
+
+          # 6d. THE NEGATIVE CONTROL, AND IT IS NOW THE ONE THAT MATTERS. A real
+          #     X.509 CERTIFICATE in DER is also a SEQUENCE and also binary. If
+          #     the byte rule refused this it would be refusing "binary DER"
+          #     rather than "a private key", 6b/6c would mean nothing, and a
+          #     release could not ship a certificate. It must SIGN.
+          cp "$cfx/cert.der" "$dir/chain.der"
+          accepted "a-certificate-is-not-a-key"
+          rm -f "$dir/chain.der"
           sign >/dev/null
 
           # 7. A SECRET KEY HANDED IN AS THE PUBLIC ONE, refused before signing.
@@ -1068,6 +1102,48 @@ jobs:
               throw 'the packager reported NOT SCREENED; a bundle nothing screened is not a screened bundle'
             }
             Write-Host 'PASS: the bundle was screened for private keys, and it says how many files'
+
+            # NOTHING MAY ENTER THE BUNDLE UNLISTED OR UNSCREENED.
+            #
+            # Screening the files the packager chose to screen is not the same
+            # claim as screening the bundle. The invariant that makes it the
+            # same claim is this: the set enumerated for hashing, for the privacy
+            # screen and for the key screen is ONE set -- every file actually on
+            # disk, hidden files included (-Force) -- so a stray file is hashed
+            # into the manifest and screened, or it is not in the bundle. This
+            # asserts the invariant on the finished article rather than trusting
+            # the code to have kept it.
+            #
+            # SHA256SUMS.txt is the one exception and it is a derived file: it
+            # is written after the enumeration, cannot list its own digest, and
+            # carries digests and paths only.
+            $bundle = Join-Path $env:RUNNER_TEMP 'vxpack-temp\dist-focused'
+            $sumsFile = @(Get-ChildItem -LiteralPath $bundle -Recurse -Filter SHA256SUMS.txt |
+                          Sort-Object { $_.FullName.Split('\').Count } | Select-Object -First 1)
+            if ($sumsFile.Count -ne 1) { throw 'no manifest to check the bundle against' }
+            $relRoot = $sumsFile[0].DirectoryName
+            $listed = @(Get-Content -LiteralPath $sumsFile[0].FullName |
+                        Where-Object { $_.Trim() } |
+                        ForEach-Object { ($_ -split '\s+', 2)[1] } | Sort-Object)
+            $onDisk = @(Get-ChildItem -LiteralPath $relRoot -Recurse -File -Force |
+                        ForEach-Object { $_.FullName.Substring($relRoot.Length + 1).Replace('\', '/') } |
+                        Where-Object { $_ -ne 'SHA256SUMS.txt' } | Sort-Object)
+            Write-Host ("manifest lists {0}; {1} file(s) on disk besides the manifest" -f $listed.Count, $onDisk.Count)
+            if ($listed.Count -lt 4) { throw "only $($listed.Count) manifest entries; the comparison would be vacuous" }
+            $diff = Compare-Object $listed $onDisk
+            if ($diff) {
+              $diff | Format-Table -AutoSize | Out-String | Write-Host
+              throw 'the bundle and its manifest do not hold the same files'
+            }
+            # And the screens covered exactly that set, so "screened" means the
+            # bundle rather than a subset of it.
+            if ($out -notmatch ("keys +screening {0} file" -f $listed.Count)) {
+              throw "the key screen did not report screening $($listed.Count) files, which is what the bundle holds"
+            }
+            if ($out -notmatch ("privacy +screening {0} file" -f $listed.Count)) {
+              throw "the privacy screen did not report screening $($listed.Count) files"
+            }
+            Write-Host "PASS: bundle, manifest and both screens cover the same $($listed.Count) files -- nothing entered unlisted or unscreened"
           } finally {
             Remove-LocalUser -Name $acct -ErrorAction SilentlyContinue
             Write-Host "--- removed $acct"
@@ -1230,6 +1306,75 @@ jobs:
             throw 'the two key-name screens no longer refuse the same names'
           }
           Write-Host "PASS: both screens refuse the same $($psPats.Count) names"
+
+          # AND THE SAME HAZARD AGAIN, FOR THE BYTE RULE. The container-detection
+          # markers also exist twice -- once in PowerShell, once in bash -- for
+          # the same reason: neither language reads the other's. If the two sets
+          # drift, a genuine container is refused on one platform and signed on
+          # the other, which IS the defect this whole job exists for. So the
+          # literals are compared directly.
+          #
+          # ABCDEF is skipped: it is the argument of `tr 'abcdef' 'ABCDEF'` in
+          # the shell screen, a case fold rather than a marker.
+          $psCode = (Get-Content scripts/check-private-keys.ps1 |
+                     Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+          $shCode = (Get-Content scripts/check-private-keys.sh |
+                     Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+          $psHex = @([regex]::Matches($psCode, '\b[0-9A-F]{6,}\b') |
+                     ForEach-Object { $_.Value } |
+                     Where-Object { $_ -ne 'ABCDEF' } | Sort-Object -Unique)
+          $shHex = @([regex]::Matches($shCode, '\b[0-9A-F]{6,}\b') |
+                     ForEach-Object { $_.Value } |
+                     Where-Object { $_ -ne 'ABCDEF' } | Sort-Object -Unique)
+          Write-Host "  PowerShell markers: $($psHex -join ' ')"
+          Write-Host "  shell markers     : $($shHex -join ' ')"
+          if ($psHex.Count -lt 8) {
+            throw "only $($psHex.Count) byte markers parsed out of the PowerShell screen; the comparison would be vacuous"
+          }
+          # rsaEncryption must be in NEITHER. It is what a certificate and an
+          # SPKI public key carry, and refusing on it would refuse public
+          # material -- so its absence is asserted rather than assumed.
+          foreach ($pair in @(, @('PowerShell', $psHex)), @('shell', $shHex)) {
+            if ($pair[1] -contains '2A864886F70D010101') {
+              throw "the $($pair[0]) byte rule matches rsaEncryption, which a certificate carries"
+            }
+          }
+          if (Compare-Object $psHex $shHex) {
+            Compare-Object $psHex $shHex | Format-Table -AutoSize | Out-String | Write-Host
+            throw 'the two container-detection rules no longer recognise the same formats'
+          }
+          Write-Host "PASS: both screens recognise the same $($psHex.Count) container markers, and neither matches rsaEncryption"
+
+          # THE ENUMERATION IS LOAD-BEARING, so it is checked rather than
+          # commented. The packager hashes, privacy-screens and key-screens ONE
+          # set: `Get-ChildItem -Path $OutDir -Recurse -File -Force`. Drop
+          # -Force and a hidden file ships with no checksum line and no
+          # screening; drop -Recurse and a whole subdirectory does. Copy-Item
+          # preserves the Hidden attribute, so the first is reachable by
+          # accident rather than by malice.
+          if ($pkgJoined -notmatch '(?m)Get-ChildItem\s+-Path\s+\$OutDir\s+-Recurse\s+-File\s+-Force') {
+            throw 'the packager no longer enumerates the bundle with -Recurse -File -Force'
+          }
+          # And the flag does what the claim needs. A demonstration, because
+          # "-Force includes hidden files" is the kind of thing that is believed
+          # rather than known.
+          $probe = Join-Path $env:RUNNER_TEMP 'enumprobe'
+          Remove-Item -Recurse -Force $probe -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force (Join-Path $probe 'nested') | Out-Null
+          Set-Content -Encoding ascii (Join-Path $probe 'plain.txt') 'x'
+          Set-Content -Encoding ascii (Join-Path $probe 'nested\deep.txt') 'x'
+          $h = Join-Path $probe '.hidden'
+          Set-Content -Encoding ascii $h 'x'
+          (Get-Item -LiteralPath $h -Force).Attributes = 'Hidden'
+          $withForce = @(Get-ChildItem -Path $probe -Recurse -File -Force).Count
+          $without   = @(Get-ChildItem -Path $probe -Recurse -File).Count
+          Remove-Item -Recurse -Force $probe -ErrorAction SilentlyContinue
+          Write-Host "  enumeration: -Force sees $withForce file(s), without it $without"
+          if ($withForce -ne 3) { throw "-Force should have seen 3 files, it saw $withForce" }
+          if ($without -ge $withForce) {
+            throw "without -Force the hidden file was still seen ($without), so the flag proves nothing here"
+          }
+          Write-Host 'PASS: the bundle enumeration is recursive and includes hidden files, and -Force is why'
           Write-Host 'PASS: no skip path, screen dot-sourced unconditionally, no external shell'
 
       - name: minisign (pinned, publisher's release, hash-checked)
@@ -1281,13 +1426,40 @@ jobs:
           $v[4] = 1
           [IO.File]::WriteAllBytes("$fx\ledger.dat", $v)
 
-          # A binary container. THE SAME BYTES under two names: refused by the
-          # name screen, invisible to the content screen. 8b in ci.yml's
-          # package-linux job is the Linux half of this pair.
-          $r = New-Object byte[] 512
-          [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($r)
-          [IO.File]::WriteAllBytes("$fx\leaked.p12", $r)
-          [IO.File]::WriteAllBytes("$fx\opaque.bin", $r)
+          # BINARY CONTAINERS, WITH GENUINE MATERIAL.
+          #
+          # These fixtures were 512 bytes of RandomNumberGenerator, and the
+          # owner asked on 2026-12-30 whether the container controls used
+          # synthetic bytes or real key material. They used synthetic bytes, so
+          # "the same bytes under a neutral name -- exit 0" established nothing
+          # about a real container. Re-measured with genuine material: a real
+          # PKCS#12 renamed, and a real encrypted PKCS#8 under .der, passed BOTH
+          # screens. The content rule added that day closes it, and these
+          # fixtures are now real so the controls can say so.
+          #
+          # .NET makes them outright -- no openssl, no keytool, nothing to
+          # install. A throwaway key that exists for the length of this step,
+          # is never printed, and signs nothing.
+          $rsa = [Security.Cryptography.RSA]::Create(2048)
+          $req = New-Object Security.Cryptography.X509Certificates.CertificateRequest(
+                   'CN=disposable', $rsa,
+                   [Security.Cryptography.HashAlgorithmName]::SHA256,
+                   [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+          $cert = $req.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1),
+                                        [DateTimeOffset]::UtcNow.AddDays(1))
+          $pfx = $cert.Export('Pkcs12', 'x')
+          # THE SAME GENUINE BYTES under two names. The first is refused by name
+          # and by content; the second has only content to catch it, and before
+          # 2026-12-30 nothing did.
+          [IO.File]::WriteAllBytes("$fx\leaked.p12", $pfx)
+          [IO.File]::WriteAllBytes("$fx\opaque.bin", $pfx)
+          # A REAL CERTIFICATE, which is also DER and also binary. The negative
+          # control for the byte rule: refused here, the rule is refusing "binary
+          # DER" rather than "a private key" and the two above prove nothing.
+          [IO.File]::WriteAllBytes("$fx\chain.der", $cert.Export('Cert'))
+          foreach ($n in 'leaked.p12', 'opaque.bin', 'chain.der') {
+            if ((Get-Item "$fx\$n").Length -lt 64) { throw "fixture $n was not produced" }
+          }
 
           Set-Content -Encoding ascii "$fx\clean.md" '# A document with no key material at all.'
 
@@ -1315,17 +1487,26 @@ jobs:
           Check 'a PEM private-key block' 1 'a PEM private-key block' @("$fx\armoured.txt")
           Check 'a real secret key renamed to .txt' 1 'a minisign secret key' @("$fx\renamed-secret.txt")
           Check 'an unencrypted wallet store, neutral name' 1 'wallet store that is not encrypted' @("$fx\ledger.dat")
-          Check 'a binary container, by name' 1 'named like private-key material \(\*\.p12\)' @("$fx\leaked.p12")
-          # THE NEGATIVE CONTROL: identical bytes, neutral name, must PASS.
-          Check 'the same bytes under a neutral name' 0 '' @("$fx\opaque.bin")
+          Check 'a genuine container, by name' 1 'named like private-key material \(\*\.p12\)' @("$fx\leaked.p12")
+          # THE SAME GENUINE BYTES, RENAMED. The expected outcome CHANGED on
+          # 2026-12-30: this control used to assert exit 0, which is what the
+          # screens did and is a defect rather than a property. Content must
+          # catch a renamed container, because a name screen never can.
+          Check 'the same genuine bytes, renamed' 1 'an encrypted private-key container' @("$fx\opaque.bin")
+          # THE NEGATIVE CONTROL, and the one the byte rule now turns on: a real
+          # X.509 certificate in DER is binary and is also a SEQUENCE. It must
+          # PASS, or the rule is refusing "binary" rather than "a private key".
+          Check 'a certificate is not a key' 0 '' @("$fx\chain.der")
 
           # MORE THAN ONE FILE AT A TIME. With a plain positional [string[]] the
           # second path failed to bind, PowerShell exited 1, and every caller
           # here reads 1 as "carries private-key material" -- a release with no
           # key in it reported as carrying one, and only the first file ever
           # read. Found locally 2026-12-30 before this was wired to anything.
-          Check 'several clean files at once' 0 '\b2 file\(s\) carry no private key' @("$fx\clean.md", "$fx\opaque.bin")
-          Check 'a key among clean files' 1 'a PEM private-key block' @("$fx\clean.md", "$fx\armoured.txt", "$fx\opaque.bin")
+          # chain.der, not opaque.bin: opaque.bin is a genuine container and is no
+          # longer clean, which is the point of the change above.
+          Check 'several clean files at once' 0 '\b2 file\(s\) carry no private key' @("$fx\clean.md", "$fx\chain.der")
+          Check 'a key among clean files' 1 'a PEM private-key block' @("$fx\clean.md", "$fx\armoured.txt", "$fx\chain.der")
 
           # AN UNREADABLE FILE IS NOT A CLEAN ONE, and it is not a key either:
           # exit 3, its own code, so a caller can say which happened.
@@ -1395,11 +1576,160 @@ jobs:
           Write-Host 'PASS: with no shell on PATH the screen still finds a key and still clears a clean file'
           exit 0
 
+      # THE UNREADABLE CONTROL, UNDER AN ACCOUNT THE ACL GENUINELY DENIES.
+      #
+      # The step above establishes "unreadable" with an exclusive handle
+      # (FileShare.None), which denies the child whatever its privileges -- a
+      # real condition, but a SHARING one. It says nothing about the case the
+      # screen was written for: a file whose PERMISSIONS deny the reader. The
+      # first attempt at that control removed the account's ACE and the hosted
+      # runner read the file anyway, because that account is in Administrators;
+      # the job printed NOT VERIFIED and claimed nothing. The owner asked, on
+      # 2026-12-30, that the property be established under an account where the
+      # restriction genuinely applies. So this creates one.
+      #
+      # The precondition is checked first and from BOTH sides: the elevated
+      # runner must still read the file, or the fixture proves nothing about
+      # accounts, and the new account must not be in Administrators.
+      - name: the ACL-denied control, as an account that is not an administrator
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $acct = 'vxkey'
+          $sec = ConvertTo-SecureString -String ([Guid]::NewGuid().ToString() + 'Aa1!') `
+                                        -AsPlainText -Force
+          Get-LocalUser -Name $acct -ErrorAction SilentlyContinue |
+            Remove-LocalUser -ErrorAction SilentlyContinue
+          New-LocalUser -Name $acct -Password $sec -AccountNeverExpires -PasswordNeverExpires `
+                        -UserMayNotChangePassword -Description 'Veltris focused key screen' | Out-Null
+          Add-LocalGroupMember -Group 'Users' -Member $acct -ErrorAction SilentlyContinue
+          if (Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -like "*\$acct" }) {
+            throw "$acct ended up in Administrators, which is the whole thing this control avoids."
+          }
+          $sid = (Get-LocalUser -Name $acct).SID
+
+          try {
+            $ws = $env:GITHUB_WORKSPACE
+            $a = Get-Acl -Path $ws
+            $a.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+            Set-Acl -Path $ws -AclObject $a
+
+            $work = Join-Path $env:RUNNER_TEMP 'vxkey-work'
+            New-Item -ItemType Directory -Force -Path $work | Out-Null
+            $t = Get-Acl -Path $work
+            $t.SetAccessRuleProtection($true, $false)
+            foreach ($r in @($t.Access)) { [void]$t.RemoveAccessRule($r) }
+            $t.SetOwner($sid)
+            $t.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+            $t.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              'BUILTIN\Administrators', 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+            Set-Acl -Path $work -AclObject $t
+
+            # The fixtures live OUTSIDE that directory, so the account's own
+            # FullControl there cannot reach them.
+            $fxd = Join-Path $env:RUNNER_TEMP 'vxkey-fx'
+            New-Item -ItemType Directory -Force -Path $fxd | Out-Null
+            $clean  = Join-Path $fxd 'clean.md'
+            $sealed = Join-Path $fxd 'sealed.bin'
+            Set-Content -LiteralPath $clean  -Value '# a release note and nothing else' -Encoding ascii
+            Set-Content -LiteralPath $sealed -Value 'not a key, and not readable by vxkey' -Encoding ascii
+            $fa = Get-Acl -Path $fxd
+            $fa.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+            Set-Acl -Path $fxd -AclObject $fa
+            # sealed.bin: inheritance off, Administrators only, no ACE for the
+            # account. Not a Deny rule -- the ABSENCE of an Allow, which is how a
+            # restrictive ACL on a real machine keeps a reader out.
+            $sa = Get-Acl -Path $sealed
+            $sa.SetAccessRuleProtection($true, $false)
+            foreach ($r in @($sa.Access)) { [void]$sa.RemoveAccessRule($r) }
+            $sa.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              'BUILTIN\Administrators', 'FullControl', 'Allow')))
+            Set-Acl -Path $sealed -AclObject $sa
+
+            # PRECONDITION, FROM THIS SIDE: the elevated runner still reads it.
+            # Without this the control could pass on a file that is simply gone.
+            [void][IO.File]::ReadAllBytes($sealed)
+            Write-Host "precondition: this (elevated) account still reads sealed.bin"
+            if (@($sa.Access | Where-Object {
+                  $_.IdentityReference.Value -like "*\$acct" }).Count -ne 0) {
+              throw 'sealed.bin still carries an ACE for the account under test'
+            }
+
+            $screen = Join-Path $PWD 'scripts\check-private-keys.ps1'
+            $wrap = Join-Path $env:RUNNER_TEMP 'vxkey-run.cmd'
+            @(
+              '@echo off',
+              "set TEMP=$work",
+              "set TMP=$work",
+              "pwsh -NoProfile -ExecutionPolicy Bypass -File `"$screen`" `"$sealed`" >`"$work\sealed.out`" 2>&1",
+              "echo %ERRORLEVEL% >`"$work\sealed.code`"",
+              "pwsh -NoProfile -ExecutionPolicy Bypass -File `"$screen`" `"$clean`" >`"$work\clean.out`" 2>&1",
+              "echo %ERRORLEVEL% >`"$work\clean.code`""
+            ) | Set-Content -Path $wrap -Encoding ascii
+            $wl = @(Get-Content -LiteralPath $wrap)
+            if ($wl.Count -ne 7) { throw "the wrapper should be 7 lines, it is $($wl.Count)" }
+            $wa2 = Get-Acl -Path $wrap
+            $wa2.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'ReadAndExecute', 'Allow')))
+            Set-Acl -Path $wrap -AclObject $wa2
+
+            $cred = New-Object System.Management.Automation.PSCredential($acct, $sec)
+            Start-Process -FilePath $wrap -Credential $cred -Wait `
+                          -WorkingDirectory $work -WindowStyle Hidden | Out-Null
+
+            foreach ($n in 'sealed', 'clean') {
+              foreach ($x in 'out', 'code') {
+                if (-not (Test-Path -LiteralPath "$work\$n.$x")) {
+                  throw "$n.$x was never written; the screen did not run as $acct at all"
+                }
+              }
+            }
+            $sCode = [int](Get-Content -LiteralPath "$work\sealed.code" -Raw).Trim()
+            $cCode = [int](Get-Content -LiteralPath "$work\clean.code" -Raw).Trim()
+            $sOut = (Get-Content -LiteralPath "$work\sealed.out" -Raw)
+            Write-Host "--- as $acct, on a file its ACL does not reach ---"
+            Get-Content -LiteralPath "$work\sealed.out" | ForEach-Object { Write-Host "    $_" }
+
+            if ($sCode -eq 0) {
+              Write-Error "as $acct the screen PASSED a file it could not read (exit 0). That is the defect."
+              exit 1
+            }
+            if ($sCode -ne 3) {
+              Write-Error "wanted exit 3 (could not be screened) as $acct, got $sCode"
+              exit 1
+            }
+            if ($sOut -notmatch 'never screened') {
+              Write-Error "exit 3 was returned without saying the file was never screened: $sOut"
+              exit 1
+            }
+            if ($sOut -match 'carries private-key material') {
+              Write-Error 'unreadable was reported as carrying a key; those are different findings'
+              exit 1
+            }
+            if ($cCode -ne 0) {
+              Write-Error "the same account got $cCode on a clean file it CAN read; wanted 0"
+              exit 1
+            }
+            Write-Host ''
+            Write-Host "PASS: as a non-administrator the ACL genuinely denies the read, and the screen"
+            Write-Host '      reports exit 3 (never screened) rather than a pass -- while the same'
+            Write-Host '      account still clears a clean file it can read'
+          }
+          finally {
+            Get-LocalUser -Name $acct -ErrorAction SilentlyContinue |
+              Remove-LocalUser -ErrorAction SilentlyContinue
+          }
+          exit 0
+
       - name: no key material may survive this job
         if: always()
         shell: pwsh
         run: |
-          foreach ($d in 'keys', 'keyfx') {
+          foreach ($d in 'keys', 'keyfx', 'vxkey-work', 'vxkey-fx') {
             Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP $d) -ErrorAction SilentlyContinue
           }
           $bad = @()

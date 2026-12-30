@@ -120,6 +120,59 @@ function Find-PrivateKeyMaterial([string]$path) {
         }
     }
 
+    # A BINARY PRIVATE-KEY CONTAINER, JUDGED BY ITS BYTES.
+    #
+    # This sits HERE, above the text categories, because below them a binary
+    # file returns $null and that is the whole gap: the owner asked on
+    # 2026-12-30 whether the `container-bytes-under-a-neutral-name -- signed`
+    # control used real key material or synthetic bytes. It used 512 bytes of
+    # /dev/urandom. Measured with openssl-generated material the same day, the
+    # real answer was worse than the record said -- a genuine PKCS#12 renamed to
+    # notes.bin, and a genuine encrypted PKCS#8 under its own .der extension,
+    # BOTH passed both screens. A name screen cannot fix that; only content can.
+    #
+    # NOT AN ASN.1 PARSER, and it does not claim to recognise every encoding --
+    # only the ones openssl and keytool actually emit. And it must not refuse
+    # PUBLIC material: a certificate and an SPKI public key are DER SEQUENCEs
+    # too, and carry rsaEncryption (2A864886F70D010101), which is deliberately
+    # absent below. Verified against a real certificate and a real public key.
+    if ($b.Length -ge 8) {
+        $n = [Math]::Min($b.Length, 8192)
+        $hex = [BitConverter]::ToString($b, 0, $n).Replace('-', '')
+        $fmt = $null
+        if ($hex.StartsWith('FEEDFEED')) { $fmt = 'a Java keystore (JKS)' }
+        elseif ($hex.StartsWith('CECECECE')) { $fmt = 'a Java keystore (JCEKS)' }
+        elseif ($hex.StartsWith('30')) {
+            # An encryption algorithm from the PKCS#5 / PKCS#12 family. No
+            # certificate and no public key carries one.
+            # Three separate literals, not one alternation: the focused job
+            # compares the hex markers in this file with the ones in
+            # check-private-keys.sh, and an alternation here would make the two
+            # sets differ textually while agreeing in behaviour -- so the drift
+            # control would fail on a correct pair, or be loosened until it
+            # could not see real drift.
+            if ($hex.Contains('2A864886F70D01050D') -or
+                $hex.Contains('2A864886F70D010C01') -or
+                $hex.Contains('2A864886F70D010503')) {
+                $fmt = 'an encrypted private-key container (PKCS#5/PKCS#12)'
+            }
+            else {
+                # Strip the SEQUENCE header: 0x30, then a short length, or 0x8N
+                # followed by N length bytes.
+                $skip = switch -Regex ($hex.Substring(0, 4)) {
+                    '^3081' { 6 }; '^3082' { 8 }; '^3083' { 10 }; '^3084' { 12 }
+                    default { 4 }
+                }
+                $body = if ($hex.Length -gt $skip) { $hex.Substring($skip) } else { '' }
+                if ($body -match '^020103.*2A864886F70D010701') { $fmt = 'a PKCS#12 container' }
+                elseif ($body.StartsWith('020100300D06092A864886F70D010101')) { $fmt = 'a PKCS#8 private key' }
+                elseif ($body.StartsWith('0201000282')) { $fmt = 'a PKCS#1 RSA private key' }
+                elseif ($body.StartsWith('02010104')) { $fmt = 'a SEC1 elliptic-curve private key' }
+            }
+        }
+        if ($fmt) { return $fmt }
+    }
+
     # Text categories. A file that is not valid UTF-8 is not text at all, which
     # is ordinary for the executables in a release and is NOT a screening
     # failure. Any OTHER fault here is one, and is reported as such.

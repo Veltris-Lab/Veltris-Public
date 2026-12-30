@@ -1294,28 +1294,73 @@ jobs:
           #     2026-12-27, so the same directory was refused on Windows and
           #     signed on Linux: the protection was asymmetric by platform, which
           #     is what this control and the name screen it exercises close.
-          head -c 512 /dev/urandom >"$dir/leaked.p12"
-          refused "container-by-name" "named like private-key material" \
+          #
+          #     GENUINE MATERIAL, NOT RANDOM BYTES. These fixtures were
+          #     `head -c 512 /dev/urandom` until 2026-12-30, when the owner asked
+          #     whether the pair had used synthetic bytes or a real container.
+          #     They had used synthetic bytes, and re-measuring with real ones
+          #     showed the position was worse than recorded: a genuine PKCS#12
+          #     RENAMED, and a genuine encrypted PKCS#8 under .der, passed both
+          #     screens. The fixtures below are real, throwaway, never printed,
+          #     and deleted with $keys.
+          ossl="$(command -v openssl)" ||
+            { echo "openssl is required for the container controls" >&2; exit 1; }
+          cfx="$keys/cfx"; mkdir -p "$cfx"
+          "$ossl" req -x509 -newkey rsa:2048 -keyout "$cfx/k.pem" -out "$cfx/c.pem" \
+                  -days 1 -nodes -subj "/CN=disposable" >/dev/null 2>&1
+          "$ossl" pkcs12 -export -inkey "$cfx/k.pem" -in "$cfx/c.pem" \
+                  -out "$cfx/real.p12" -passout pass:x >/dev/null 2>&1
+          "$ossl" pkcs8 -topk8 -inform PEM -in "$cfx/k.pem" -outform DER \
+                  -out "$cfx/real.p8der" -passout pass:x >/dev/null 2>&1
+          "$ossl" x509 -in "$cfx/c.pem" -outform DER -out "$cfx/cert.der" >/dev/null 2>&1
+          for n in real.p12 real.p8der cert.der; do
+            test -s "$cfx/$n" || { echo "fixture $n was not produced" >&2; exit 1; }
+          done
+
+          cp "$cfx/real.p12" "$dir/leaked.p12"
+          refused "genuine-container-by-name" "private-key material" \
             ./scripts/sign-release.sh --dir "$dir" --force \
               --secret-key "$keys/ci.key" --public-key "$keys/ci.pub"
-          withdrawn "container-by-name"
+          withdrawn "genuine-container-by-name"
           rm -f "$dir/leaked.p12"
           resign
 
-          # 8b. THE NEGATIVE CONTROL, AND IT IS WHAT MAKES 8a MEAN ANYTHING.
-          #     The SAME shape of bytes under a neutral name must still SIGN.
-          #     Refused here, the name screen is simply refusing too much and 8a
-          #     says nothing about names; signed here, the content screen
-          #     genuinely cannot see those bytes, which is precisely why a name
-          #     screen has to exist beside it. Control 5 keeps the other half
-          #     honest -- a REAL key renamed to NOTES.txt is still caught by
-          #     content -- so the name screen has not become the only defence
-          #     and renaming a key still does not defeat the release.
-          head -c 512 /dev/urandom >"$dir/opaque.bin"
-          accepted "container-bytes-under-a-neutral-name" \
+          # 8b. THE SAME GENUINE BYTES, RENAMED. Its expected outcome CHANGED on
+          #     2026-12-30. It used to assert "signed", which is what the screens
+          #     actually did -- a defect, not a property, and the one a name
+          #     screen can never fix, since renaming defeats a name screen by
+          #     definition. Content must catch this, and now does.
+          cp "$cfx/real.p12" "$dir/notes.bin"
+          refused "genuine-container-renamed" "private-key material" \
             ./scripts/sign-release.sh --dir "$dir" --force \
               --secret-key "$keys/ci.key" --public-key "$keys/ci.pub"
-          rm -f "$dir/opaque.bin"
+          withdrawn "genuine-container-renamed"
+          rm -f "$dir/notes.bin"
+          resign
+
+          # 8c. A REAL ENCRYPTED PKCS#8 under .der, an extension the name list
+          #     deliberately does NOT carry -- a .der is as often a certificate as
+          #     a key. Content alone has to catch this one.
+          cp "$cfx/real.p8der" "$dir/params.der"
+          refused "genuine-pkcs8-by-content-only" "private-key material" \
+            ./scripts/sign-release.sh --dir "$dir" --force \
+              --secret-key "$keys/ci.key" --public-key "$keys/ci.pub"
+          withdrawn "genuine-pkcs8-by-content-only"
+          rm -f "$dir/params.der"
+          resign
+
+          # 8d. THE NEGATIVE CONTROL, AND IT IS NOW THE ONE THAT MATTERS. A real
+          #     X.509 certificate in DER is binary and is also a SEQUENCE. If the
+          #     byte rule refused it, the rule would be refusing "binary DER"
+          #     rather than "a private key", 8b and 8c would mean nothing, and no
+          #     release could ever ship a certificate. It must SIGN. Control 5
+          #     keeps the other half honest -- a REAL key renamed to NOTES.txt is
+          #     still caught -- so neither screen has become the only defence.
+          cp "$cfx/cert.der" "$dir/chain.der"
+          accepted "a-certificate-is-not-a-key" \
+            ./scripts/sign-release.sh --dir "$dir" --force \
+              --secret-key "$keys/ci.key" --public-key "$keys/ci.pub"
+          rm -f "$dir/chain.der"
           resign
 
           # 9. AND A LEGITIMATE RELEASE STILL SIGNS AND STILL VERIFIES BY THE

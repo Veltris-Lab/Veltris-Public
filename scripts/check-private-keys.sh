@@ -177,6 +177,72 @@ vwlt_secrets() { # file
     printf '%s' "$n"
 }
 
+# A BINARY private-key container, judged BY ITS BYTES.
+#
+# WHY THIS EXISTS, and it is not the reason --names exists. The owner asked, on
+# 2026-12-30, whether the negative control `container-bytes-under-a-neutral-name
+# -- signed` had used genuine key material or synthetic bytes. It used
+# `head -c 512 /dev/urandom`. So that control established that the name screen
+# fires and that THE SAME random bytes pass under a neutral name -- it did NOT
+# establish anything about a real container, and the honest answer, measured the
+# same day with openssl-generated material, was worse than the record said:
+#
+#   notes.bin        a genuine PKCS#12 holding a real private key, renamed:
+#                    exit 0 from BOTH screens. Signed and published.
+#   real-pkcs8.der   a genuine encrypted PKCS#8 private key, under its OWN
+#                    ordinary extension: exit 0. `.der` is not in the name list.
+#
+# A name screen cannot fix either: renaming defeats it by definition. Only
+# content can, so this reads the bytes. It is NOT an ASN.1 parser and does not
+# claim to recognise every encoding -- it recognises the encodings openssl and
+# keytool actually emit, which is what a leaked container is.
+#
+# WHAT IT MUST NOT DO is refuse public material. A certificate and an SPKI
+# public key are also DER SEQUENCEs, and they carry rsaEncryption
+# (2A864886F70D010101) -- which is deliberately NOT in the list below. Verified
+# against a real certificate and a real public key, both of which stay clean.
+#
+# Reads at most the first 8 KiB, and no secret byte is printed: the finding
+# names the file and the format, never the contents.
+der_key_container() { # file -> prints the format, exit 0; else exit 1
+    local f="$1" hex body
+    hex=$(LC_ALL=C od -An -tx1 -N 8192 -- "$f" 2>/dev/null | tr -d ' \n' |
+          tr 'abcdef' 'ABCDEF')
+    [ -n "$hex" ] || return 1
+
+    case "$hex" in
+        FEEDFEED*) printf 'a Java keystore (JKS)'; return 0 ;;
+        CECECECE*) printf 'a Java keystore (JCEKS)'; return 0 ;;
+    esac
+
+    # Everything below is DER, so it opens with a SEQUENCE or it is not ours.
+    case "$hex" in 30*) ;; *) return 1 ;; esac
+
+    # An encryption algorithm from the PKCS#5 / PKCS#12 family. No certificate
+    # and no public key carries one.
+    case "$hex" in
+        *2A864886F70D01050D*|*2A864886F70D010C01*|*2A864886F70D010503*)
+            printf 'an encrypted private-key container (PKCS#5/PKCS#12)'; return 0 ;;
+    esac
+
+    # Strip the SEQUENCE header: 0x30, then a short length or 0x8N and N bytes.
+    case "$hex" in
+        3081*) body="${hex:6}"  ;;
+        3082*) body="${hex:8}"  ;;
+        3083*) body="${hex:10}" ;;
+        3084*) body="${hex:12}" ;;
+        *)     body="${hex:4}"  ;;
+    esac
+
+    case "$body" in
+        020103*2A864886F70D010701*)        printf 'a PKCS#12 container' ; return 0 ;;
+        020100300D06092A864886F70D010101*) printf 'a PKCS#8 private key'; return 0 ;;
+        0201000282*)   printf 'a PKCS#1 RSA private key'            ; return 0 ;;
+        02010104*)     printf 'a SEC1 elliptic-curve private key'   ; return 0 ;;
+    esac
+    return 1
+}
+
 line_digest() { printf '%s' "${1%$'\r'}" | sha256sum | cut -d' ' -f1; }
 
 # Count the matches of one category that no reviewed exception covers.
@@ -214,6 +280,14 @@ for f in "${files[@]}"; do
     # applies to a name -- a name is only ever a reason to refuse.
     if [ "$names" = 1 ] && name_pat="$(key_named_like "$f")"; then
         printf 'name      %s  (named like private-key material: %s)\n' "$f" "$name_pat"
+        found=1
+    fi
+    # BY BYTES, ADDITIONALLY, and always -- not behind --names and not in the
+    # elif chain below. A container can be both named and shaped like a key, and
+    # both reasons belong in the record. This is the category that catches a
+    # RENAMED container, which no name screen can.
+    if der_fmt="$(der_key_container "$f")"; then
+        printf 'der       %s  (%s)\n' "$f" "$der_fmt"
         found=1
     fi
     if LC_ALL=C grep -q -I -E -e "$pem" -- "$f"; then
