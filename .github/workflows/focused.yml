@@ -1203,6 +1203,33 @@ jobs:
               throw "check-private-keys.ps1 reaches outside PowerShell in code ($bad)"
             }
           }
+
+          # THE TWO PLATFORMS MUST REFUSE THE SAME NAMES. There is one list in
+          # PowerShell and one in bash -- unavoidable, since neither language can
+          # read the other's -- and two lists are exactly how two platforms come
+          # to disagree about what a key file is called. That disagreement is
+          # defect 2 itself: the same release directory was refused on Windows
+          # and signed on Linux for a whole month. This compares them.
+          $psRaw = [regex]::Match((Get-Content -Raw scripts/check-private-keys.ps1),
+                                  '(?s)function Test-KeyFileName.*?@\((.*?)\)\)')
+          $shRaw = [regex]::Match((Get-Content -Raw scripts/check-private-keys.sh),
+                                  '(?s)name_patterns=\((.*?)\)')
+          if (-not $psRaw.Success) { throw 'could not find Test-KeyFileName''s pattern list' }
+          if (-not $shRaw.Success) { throw 'could not find name_patterns in the shell screen' }
+          $psPats = @([regex]::Matches($psRaw.Groups[1].Value, "'([^']+)'") |
+                      ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+          $shPats = @([regex]::Matches($shRaw.Groups[1].Value, "'([^']+)'") |
+                      ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+          Write-Host "  PowerShell: $($psPats -join ' ')"
+          Write-Host "  shell     : $($shPats -join ' ')"
+          if ($psPats.Count -lt 8) {
+            throw "only $($psPats.Count) patterns parsed out of the PowerShell screen; the comparison would be vacuous"
+          }
+          if (Compare-Object $psPats $shPats) {
+            Compare-Object $psPats $shPats | Format-Table -AutoSize | Out-String | Write-Host
+            throw 'the two key-name screens no longer refuse the same names'
+          }
+          Write-Host "PASS: both screens refuse the same $($psPats.Count) names"
           Write-Host 'PASS: no skip path, screen dot-sourced unconditionally, no external shell'
 
       - name: minisign (pinned, publisher's release, hash-checked)

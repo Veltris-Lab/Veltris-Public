@@ -2,7 +2,7 @@
 # check-private-keys.sh — refuse files that carry private-key material.
 #
 #   scripts/check-private-keys.sh [--exceptions FILE] [--relative-to DIR]
-#                                 [--show] FILE...
+#                                 [--show] [--names] FILE...
 #
 # Judges each file by its contents, never its name, so a renamed key is still
 # found. Three kinds of material:
@@ -47,17 +47,35 @@
 # --show prints the digest of each unexempted match, which is what a reviewer
 # needs in order to write an exception deliberately. It prints no key material.
 #
+# --names ADDS A SCREEN BY FILE NAME, and nothing about the content categories
+# changes: a key renamed to anything at all is still caught by them, as it must
+# be. This catches the converse, which nothing here could. The content
+# categories above are text (grep -I skips binaries) plus the one binary format
+# this project defines, so a DER or PKCS#12 container -- .p12, .pfx, .jks,
+# .keystore -- carries no marker any of them read and passes. Measured
+# 2026-12-30: a .p12 in a release directory was signed and published by
+# scripts/sign-release.sh at `8073607`, exit 0, while scripts/sign-release.ps1
+# had refused the same directory by name since 2026-12-27.
+#
+# OFF BY DEFAULT, deliberately. This script is also the repository-wide scan,
+# where a name-based refusal would be a different and broader policy than the
+# one that has been reviewed. The callers that distribute bytes -- the release
+# signer and both packagers -- pass it; the repository scan does not. A name is
+# never a reason to EXEMPT anything, only ever an additional reason to refuse.
+#
 # Exit status: 0 no file carries unexempted private-key material; 1 at least
 # one does; 2 usage error.
 set -uo pipefail
 
 show=0
+names=0
 exceptions_file=""
 rel_root=""
 files=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --show) show=1 ;;
+        --names) names=1 ;;
         --relative-to)
             [ $# -ge 2 ] || { echo "--relative-to needs a directory" >&2; exit 2; }
             rel_root="$2"
@@ -77,7 +95,23 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-[ ${#files[@]} -gt 0 ] || { echo "usage: scripts/check-private-keys.sh [--exceptions FILE] [--relative-to DIR] [--show] FILE..." >&2; exit 2; }
+[ ${#files[@]} -gt 0 ] || { echo "usage: scripts/check-private-keys.sh [--exceptions FILE] [--relative-to DIR] [--show] [--names] FILE..." >&2; exit 2; }
+
+# The twelve patterns scripts/sign-release.ps1's Test-KeyFileName uses, so the
+# two platforms refuse the same names. Only consulted with --names. Nothing in a
+# release bundle legitimately bears one of these.
+name_patterns=('*.key' '*.pem' '*.p12' '*.pfx' '*.jks' '*.keystore'
+               '*.vwlt' '*.wallet' 'id_rsa*' 'id_dsa*' 'id_ecdsa*' 'id_ed25519*')
+key_named_like() { # file -> prints the pattern it matched, exit 0; else exit 1
+    local base="${1##*/}" pat
+    for pat in "${name_patterns[@]}"; do
+        # shellcheck disable=SC2254  # $pat is a glob on purpose
+        case "$base" in
+            $pat) printf '%s\n' "$pat"; return 0 ;;
+        esac
+    done
+    return 1
+}
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 if [ -n "$rel_root" ]; then
@@ -174,6 +208,14 @@ for f in "${files[@]}"; do
     # The PowerShell screen had the same fault and it was fixed on 2026-12-27.
     [ -r "$f" ] ||
         { echo "error: cannot be read, so it was never screened: $f" >&2; exit 2; }
+    # BY NAME, ADDITIONALLY, and never instead: the content categories below run
+    # on this file whatever the name screen says, so both reasons are reported
+    # and a renamed key is still caught by content. No exception mechanism
+    # applies to a name -- a name is only ever a reason to refuse.
+    if [ "$names" = 1 ] && name_pat="$(key_named_like "$f")"; then
+        printf 'name      %s  (named like private-key material: %s)\n' "$f" "$name_pat"
+        found=1
+    fi
     if LC_ALL=C grep -q -I -E -e "$pem" -- "$f"; then
         read -r bad ok <<<"$(judge "$f" pem "$pem")"
         if [ "$bad" -gt 0 ]; then

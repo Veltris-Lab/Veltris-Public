@@ -381,8 +381,18 @@ fi
 echo "privacy    ${#files[@]} file(s) clean"
 # A file in deploy/ is taken from the working tree, so contents are checked
 # too, not only names: no private-key material ships, however it is named.
+#
+# AND BY NAME AS WELL, from 2026-12-30. Content detection stays primary and a
+# renamed key is still caught by it; --names adds what no content category here
+# can see, which is a DER or PKCS#12 container (.p12, .pfx, .jks, .keystore) --
+# binary, carrying none of the three markers, and skipped by grep -I. This line
+# is here because the fix for the WINDOWS packager gave that one a name screen
+# (via scripts/check-private-keys.ps1), and leaving this one content-only would
+# have recreated the same platform asymmetry in the opposite direction. An
+# unsigned Linux bundle is screened by nothing else: sign-release.sh covers a
+# release only when one is signed.
 keys_code=0
-"$root/scripts/check-private-keys.sh" "${files[@]}" >"$work/keys" 2>&1 || keys_code=$?
+"$root/scripts/check-private-keys.sh" --names "${files[@]}" >"$work/keys" 2>&1 || keys_code=$?
 if [ "$keys_code" -ne 0 ]; then
     cat "$work/keys" >&2
     if [ "$keys_code" -eq 1 ]; then
