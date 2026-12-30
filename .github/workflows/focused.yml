@@ -1025,6 +1025,20 @@ jobs:
           }
           # The positive half: with the tree clean again the packager must work.
           # Without this, an allowlist that refuses everything would pass above.
+          # THE POSITIVE HALF, AND WHY IT STOPS WHERE IT DOES.
+          # This asserts that a clean tree PASSES THE ALLOWLIST. It does not
+          # assert that the packager runs to completion, because as this job's
+          # next step explains at length, it cannot from here: the runner is in
+          # Administrators, so a file it creates is owned by the GROUP, and
+          # `veltris-node init` -- which the packager runs to generate node.toml
+          # -- is refused by the wallet store. Run 52149274433 recorded that
+          # verbatim and run 52817150795 reproduced it here exactly:
+          #   "wallet.vwlt.tmp" was created but could not be shown to be
+          #   readable only by you ... its owner is not the account that created it
+          # That control is correct and is not being worked around. The next
+          # step provisions a non-elevated account and runs the real packager
+          # end to end on the clean tree, so the complete clean path IS proved
+          # -- there, under the account that can prove it, and not here.
           $ok = Join-Path $env:RUNNER_TEMP 'dist-allowlist-clean'
           $log2 = & pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-testnet.ps1 -OutDir $ok 2>&1
           $rc2 = $LASTEXITCODE
@@ -1034,13 +1048,28 @@ jobs:
           # not one of them. That is the same mistake run 52145838882 recorded
           # for the step below, and filtering is how it came back.
           Write-Host '--- clean-tree packager output, in full ---'
-          ($log2 | Out-String) -split "`n" | ForEach-Object { Write-Host "    $($_.TrimEnd())" }
-          if ($rc2 -ne 0) { throw "the packager refused a CLEAN tree (exit $rc2)" }
-          if (($log2 | Out-String) -notmatch 'each one named in scripts/deployment-files\.txt') {
+          $text2 = $log2 | Out-String
+          $text2 -split "`n" | ForEach-Object { Write-Host "    $($_.TrimEnd())" }
+
+          # The gate now runs before the output directory is even created, so
+          # its verdict is in the output whatever happens afterwards.
+          if ($text2 -match 'not on the reviewed allowlist') {
+            throw 'the allowlist REFUSED a clean tree -- the refusal is not selective'
+          }
+          if ($text2 -notmatch 'the trees hold nothing else') {
+            throw 'the allowlist did not report accepting the clean tree'
+          }
+          if ($text2 -notmatch 'each one named in scripts/deployment-files\.txt') {
             throw 'the packager did not report copying from the allowlist'
           }
+          # If it did stop later, it must be the elevation limit above and
+          # nothing else. Any other late failure is a real finding, not noise.
+          if ($rc2 -ne 0 -and $text2 -notmatch 'owner is not the account that created it') {
+            throw "the clean tree passed the allowlist and then failed for an unexpected reason (exit $rc2) -- read the output above"
+          }
           Remove-Item $ok -Recurse -Force -ErrorAction SilentlyContinue
-          Write-Host 'PASS: a clean tree still packages, so the refusal is selective'
+          Write-Host 'PASS: a clean tree passes the allowlist and copies from it, so the refusal is selective'
+          Write-Host '      (completion of the clean path is proved by the next step, which runs unelevated)'
           exit 0
       - name: assemble the bundle -- THE PRIVACY SCREEN HAS NEVER RUN HERE
         shell: pwsh

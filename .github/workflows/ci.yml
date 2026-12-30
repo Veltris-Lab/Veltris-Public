@@ -1079,6 +1079,14 @@ jobs:
           # that refuses everything would pass the half above.
           cleanup
           trap - EXIT
+          # THIS HALF RUNS THE PACKAGER TO COMPLETION AND THE WINDOWS HALF DOES
+          # NOT, deliberately. There the runner is in Administrators, a file it
+          # creates is owned by the GROUP, and `veltris-node init` is refused by
+          # the wallet store (run 52149274433, reproduced in 52817150795), so the
+          # Windows packager cannot run elevated at all and its control asserts
+          # the allowlist verdict only. Here the runner owns what it creates --
+          # the step above runs this same script plainly -- so the whole clean
+          # path is checked. Do not "restore symmetry" by weakening this one.
           set +e
           ./scripts/package-testnet.sh --out-dir dist-allowlist-clean >/tmp/al.log 2>&1
           rc2=$?
