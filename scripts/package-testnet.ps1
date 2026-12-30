@@ -219,27 +219,78 @@ foreach ($d in $docs) {
 # other and the shared config profiles by relative path: install-node.ps1 reads
 # ../config/node.<profile>.toml, and upgrade-node.ps1 calls verify-deployment.ps1
 # beside it. Flattening them would break both, quietly.
-$deploySrc = Join-Path $root 'deploy/testnet'
-if (Test-Path $deploySrc) {
-    $deployDest = Join-Path $OutDir 'deploy/testnet'
-    Copy-Item $deploySrc $deployDest -Recurse
-    Write-Host "deploy     $(@(Get-ChildItem $deployDest -Recurse -File).Count) file(s)"
-    # Linux files ship with LF endings whatever the checkout: a Windows checkout
-    # can hold them as CRLF, and a CRLF shell script fails on Linux.
-    foreach ($lf in (Get-ChildItem (Join-Path $deployDest "linux") -File -ErrorAction SilentlyContinue)) {
-        $text = [System.IO.File]::ReadAllText($lf.FullName)
-        [System.IO.File]::WriteAllText($lf.FullName, $text.Replace("`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
-    }
+#
+# COPIED FROM A LIST, NOT SWEPT FROM A DIRECTORY. Until 2026-12-30 these two
+# trees were taken with `Copy-Item -Recurse`, which ships whatever is on disk.
+# That is fail-OPEN, and the bundle-completeness check does not close it: that
+# check proves every shipped file is listed in the manifest and screened, which
+# an unwanted file would also be. It cannot know the file does not belong.
+# Neither can the private-key screens -- they are not universal, and `.ppk`,
+# `secring`, `.kdbx` and `.asc` are measured as undetected. A list refuses
+# everything it does not name, which is the property wanted here.
+$deployList = Join-Path $PSScriptRoot 'deployment-files.txt'
+if (-not (Test-Path $deployList)) {
+    throw "scripts/deployment-files.txt is missing. It is the allowlist for the deployment trees; without it nothing is packaged, because a recursive copy is what it replaced."
 }
-else {
-    Write-Warning "missing from the bundle: deploy/testnet"
+$deployWanted = @(
+    [System.IO.File]::ReadAllLines($deployList) |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -and -not $_.StartsWith('#') }
+)
+if ($deployWanted.Count -eq 0) {
+    throw "scripts/deployment-files.txt lists no files. An empty allowlist would ship an empty deployment tree silently."
 }
 
-# The public-testnet seed configurations (drafts until launch), read by the
-# Linux installer through --config.
-$publicSrc = Join-Path $root "deploy/public-testnet"
-if (Test-Path $publicSrc) {
-    Copy-Item $publicSrc (Join-Path $OutDir "deploy/public-testnet") -Recurse
+# Every listed path must exist, so the list cannot rot unnoticed.
+$deployMissing = @($deployWanted | Where-Object { -not (Test-Path (Join-Path $root $_) -PathType Leaf) })
+if ($deployMissing.Count -gt 0) {
+    throw ("deployment-files.txt lists {0} file(s) that are not in the tree: {1}" -f
+        $deployMissing.Count, ($deployMissing -join ', '))
+}
+
+# And the trees must contain nothing else. An unexpected file FAILS the run
+# rather than being quietly skipped: a silent skip hides that somebody put it
+# there, which is the whole thing being guarded against.
+$deployRoots = @('deploy/testnet', 'deploy/public-testnet')
+$deployFound = @()
+foreach ($dr in $deployRoots) {
+    $drPath = Join-Path $root $dr
+    if (Test-Path $drPath) {
+        $deployFound += @(
+            Get-ChildItem $drPath -Recurse -File -Force |
+                ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\', '/').Replace('\', '/') }
+        )
+    }
+}
+$deployUnexpected = @($deployFound | Where-Object { $deployWanted -notcontains $_ } | Sort-Object)
+if ($deployUnexpected.Count -gt 0) {
+    throw (@(
+        "REFUSED: {0} file(s) in the deployment trees are not on the reviewed allowlist:" -f $deployUnexpected.Count
+        $deployUnexpected | ForEach-Object { "  $_" }
+        ""
+        "Nothing is packaged. Either the file does not belong there -- delete it --"
+        "or it is a deliberate addition, in which case add it to"
+        "scripts/deployment-files.txt in a reviewed commit that says what a"
+        "participant needs it for."
+    ) -join "`n")
+}
+
+# Copy exactly the listed paths.
+foreach ($rel in $deployWanted) {
+    $src = Join-Path $root $rel
+    $dest = Join-Path $OutDir $rel
+    New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent) | Out-Null
+    Copy-Item $src $dest
+}
+Write-Host "deploy     $($deployWanted.Count) file(s), each one named in scripts/deployment-files.txt"
+Write-Host "deploy     and the trees hold nothing that is not on that list"
+
+# Linux files ship with LF endings whatever the checkout: a Windows checkout
+# can hold them as CRLF, and a CRLF shell script fails on Linux.
+$deployLinux = Join-Path $OutDir 'deploy/testnet/linux'
+foreach ($lf in (Get-ChildItem $deployLinux -File -ErrorAction SilentlyContinue)) {
+    $text = [System.IO.File]::ReadAllText($lf.FullName)
+    [System.IO.File]::WriteAllText($lf.FullName, $text.Replace("`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
 }
 
 # ---- links ----------------------------------------------------------------

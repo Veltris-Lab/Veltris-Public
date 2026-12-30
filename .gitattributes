@@ -7,6 +7,14 @@
 *.logrotate   text eol=lf
 deploy/testnet/linux/*.conf  text eol=lf
 
+# The deployment allowlist is read line by line by scripts/package-testnet.sh
+# (`while IFS= read -r line`). With core.autocrlf=true and no rule here, a
+# Windows checkout would give CRLF, every path would carry a trailing \r, and the
+# shell packager would conclude that all 26 listed files are missing from the
+# tree -- a refusal with a completely misleading reason. The PowerShell packager
+# trims whitespace and would not notice, so the two would silently disagree.
+scripts/deployment-files.txt  text eol=lf
+
 # The imported Windows regression harness is verified by digest against the
 # frozen review snapshot it came from (harness/MANIFEST.sha256). Those files
 # are LF in the snapshot, so a checkout must give LF back: with

@@ -1,0 +1,54 @@
+# The deployment files that ship in a participant package. THE LIST IS THE RULE.
+#
+# WHY THIS FILE EXISTS. Both packagers used to copy `deploy/testnet` and
+# `deploy/public-testnet` with a recursive copy, which ships whatever is in those
+# directories. That is fail-OPEN: a file nobody reviewed enters the package simply
+# by being on disk, and the bundle-completeness check does not catch it -- that
+# check proves a file is listed and authenticated, which an unwanted file would
+# also be. It says nothing about whether the file belongs there.
+#
+# The private-key screens are not the answer either. They are defence in depth and
+# they are NOT universal: `.ppk`, `secring`, `.kdbx` and `.asc` are measured as
+# undetected (docs and handoff S-42/D.1c). A file screen can only refuse what it
+# recognises; a list refuses everything it does not name.
+#
+# HOW IT IS USED. scripts/package-testnet.ps1 and scripts/package-testnet.sh read
+# this file, copy exactly these paths and nothing else, and then compare the
+# source directories against this list. A file present in the tree but absent
+# here FAILS the packaging run -- it is not silently skipped, because a silent
+# skip hides the fact that somebody put it there. A path listed here but missing
+# from the tree fails too, so the list cannot rot unnoticed.
+#
+# Paths are relative to the repository root, forward slashes, one per line.
+# Blank lines and lines beginning with # are ignored.
+#
+# ADDING A FILE IS A REVIEWED ACT. Put it in the tree, add it here, and say in the
+# commit message what a participant needs it for. Do not add a pattern or a
+# wildcard: the point of this file is that it enumerates.
+
+deploy/public-testnet/README.md
+deploy/public-testnet/SEEDS.md
+deploy/public-testnet/seed-1.toml
+deploy/public-testnet/seed-2.toml
+deploy/public-testnet/seed-3.toml
+deploy/testnet/README.md
+deploy/testnet/config/faucet.toml
+deploy/testnet/config/fleet.example.toml
+deploy/testnet/config/node.community.toml
+deploy/testnet/config/node.miner.toml
+deploy/testnet/config/node.seed.toml
+deploy/testnet/linux/firewall-node.sh
+deploy/testnet/linux/install-node.sh
+deploy/testnet/linux/service-node.sh
+deploy/testnet/linux/upgrade-node.sh
+deploy/testnet/linux/veltris-faucet.service
+deploy/testnet/linux/veltris-nftables-public.conf
+deploy/testnet/linux/veltris-nftables.conf
+deploy/testnet/linux/veltris-node.logrotate
+deploy/testnet/linux/veltris-node.service
+deploy/testnet/linux/verify-deployment.sh
+deploy/testnet/windows/firewall-node.ps1
+deploy/testnet/windows/install-node.ps1
+deploy/testnet/windows/service-node.ps1
+deploy/testnet/windows/upgrade-node.ps1
+deploy/testnet/windows/verify-deployment.ps1

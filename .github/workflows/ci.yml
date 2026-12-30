@@ -1024,6 +1024,68 @@ jobs:
           minisign -v
       - name: build the release the way the Linux packager requires
         run: ./scripts/build-release.sh
+      - name: an unreviewed file in a deployment tree is REFUSED, not shipped
+        run: |
+          set -u
+          # The Linux half of the allowlist control. Same reasoning as the
+          # Windows one: the deployment trees used to be taken with globs, the
+          # manifest check cannot tell a listed-and-screened file from one that
+          # belongs, and the key screens are not universal. The three container
+          # formats planted here are the ones MEASURED AS UNDETECTED.
+          lin=deploy/testnet/linux
+          printf 'PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n' > "$lin/stray.ppk"
+          printf '\225\001\330\004placeholder-not-a-real-keyring' > "$lin/secring.gpg"
+          printf '\003\331\242\232\147\373\113\265placeholder-not-a-real-database' > "$lin/vault.kdbx"
+          printf 'a perfectly innocent file nobody reviewed\n' > "$lin/notes.txt"
+          cleanup() { rm -f "$lin/stray.ppk" "$lin/secring.gpg" "$lin/vault.kdbx" "$lin/notes.txt"; }
+          trap cleanup EXIT
+          echo "--- planted 4 file(s) in $lin"
+
+          # First: the key screens must NOT catch them, or the refusal below
+          # would be attributable to the screens rather than to the allowlist.
+          set +e
+          ./scripts/check-private-keys.sh --names \
+              "$lin/stray.ppk" "$lin/secring.gpg" "$lin/vault.kdbx" "$lin/notes.txt"
+          src=$?
+          set -e
+          echo "--- key screen exit: $src"
+          [ "$src" -eq 0 ] ||
+            { echo "the key screen refused these fixtures; this control then proves nothing about the allowlist" >&2; exit 1; }
+          echo '--- the key screen passed all four -- as expected, and the reason a list is needed'
+
+          set +e
+          out=$(./scripts/package-testnet.sh --out-dir dist-allowlist-probe 2>&1)
+          rc=$?
+          set -e
+          printf '%s\n' "$out" | sed 's/^/    /'
+          [ "$rc" -ne 0 ] ||
+            { echo 'the packager SUCCEEDED with four unreviewed files in a deployment tree.' >&2; exit 1; }
+          printf '%s' "$out" | grep -q 'not on the reviewed allowlist' ||
+            { echo "the packager failed, but not with the allowlist refusal (exit $rc)" >&2; exit 1; }
+          for f in stray.ppk secring.gpg vault.kdbx notes.txt; do
+            printf '%s' "$out" | grep -q "$f" ||
+              { echo "the refusal did not name $f" >&2; exit 1; }
+          done
+          echo 'PASS: refused, and named all four'
+          if [ -d dist-allowlist-probe ]; then
+            n=$(find dist-allowlist-probe -type f | wc -l)
+            [ "$n" -eq 0 ] ||
+              { echo "the packager refused but still wrote $n file(s)" >&2; exit 1; }
+          fi
+          rm -rf dist-allowlist-probe
+          echo 'PASS: and it wrote nothing before refusing'
+
+          # The positive half: a clean tree must still package, or an allowlist
+          # that refuses everything would pass the half above.
+          cleanup
+          trap - EXIT
+          ./scripts/package-testnet.sh --out-dir dist-allowlist-clean >/tmp/al.log 2>&1 || {
+            echo 'the packager refused a CLEAN tree' >&2; cat /tmp/al.log >&2; exit 1; }
+          grep -E 'deploy ' /tmp/al.log | sed 's/^/    /'
+          grep -q 'each one named in scripts/deployment-files.txt' /tmp/al.log ||
+            { echo 'the packager did not report copying from the allowlist' >&2; exit 1; }
+          rm -rf dist-allowlist-clean
+          echo 'PASS: a clean tree still packages, so the refusal is selective'
       - name: assemble the Linux bundle
         run: ./scripts/package-testnet.sh --out-dir dist-linux
       - name: the bundle is what a participant needs

@@ -960,6 +960,83 @@ jobs:
       - name: build the release the Windows packager requires
         shell: pwsh
         run: ./scripts/build-release.ps1
+      - name: an unreviewed file in a deployment tree is REFUSED, not shipped
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # WHY THIS CONTROL EXISTS. Until 2026-12-30 both packagers took the two
+          # deployment trees with a recursive copy / a glob, so any file on disk
+          # shipped. The manifest-completeness check does NOT close that: it
+          # proves a shipped file is listed and screened, which an unwanted file
+          # would also be. And the private-key screens cannot close it either --
+          # they are not universal. This control plants the three container
+          # formats that are MEASURED AS UNDETECTED, plus an ordinary text file,
+          # and requires the packager to refuse by name.
+          $lin = 'deploy/testnet/linux'
+          $planted = @{
+            'stray.ppk'   = { [IO.File]::WriteAllText("$lin/stray.ppk", "PuTTY-User-Key-File-3: ssh-ed25519`nEncryption: none`n") }
+            'secring.gpg' = { [IO.File]::WriteAllBytes("$lin/secring.gpg", [byte[]](0x95,0x01,0xD8,0x04) + [byte[]](1..40)) }
+            'vault.kdbx'  = { [IO.File]::WriteAllBytes("$lin/vault.kdbx", [byte[]](0x03,0xD9,0xA2,0x9A,0x67,0xFB,0x4B,0xB5) + [byte[]](1..40)) }
+            'notes.txt'   = { [IO.File]::WriteAllText("$lin/notes.txt", "a perfectly innocent file nobody reviewed`n") }
+          }
+          $out = Join-Path $env:RUNNER_TEMP 'dist-allowlist-probe'
+          try {
+            foreach ($k in $planted.Keys) { & $planted[$k] }
+            Write-Host "--- planted $($planted.Count) file(s) in $lin"
+
+            # FIRST: establish that the key screens do NOT catch them, so the
+            # refusal below is attributable to the allowlist and to nothing else.
+            $screen = & pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check-private-keys.ps1 `
+                        "$lin/stray.ppk" "$lin/secring.gpg" "$lin/vault.kdbx" "$lin/notes.txt" 2>&1
+            $screenRc = $LASTEXITCODE
+            $screen | ForEach-Object { Write-Host "    $_" }
+            if ($screenRc -ne 0) {
+              throw "the key screen refused these fixtures (exit $screenRc); this control then proves nothing about the allowlist. Re-pick the fixtures."
+            }
+            Write-Host '--- the key screen passed all four (exit 0) -- as expected, and the reason a list is needed'
+
+            # NOW the packager must refuse.
+            $log = & pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-testnet.ps1 -OutDir $out 2>&1
+            $rc = $LASTEXITCODE
+            $text = ($log | Out-String)
+            Write-Host '--- packager output ---'
+            $text -split "`n" | ForEach-Object { Write-Host "    $($_.TrimEnd())" }
+            if ($rc -eq 0) { throw 'the packager SUCCEEDED with four unreviewed files in a deployment tree.' }
+            if ($text -notmatch 'not on the reviewed allowlist') {
+              throw "the packager failed, but not with the allowlist refusal: exit $rc"
+            }
+            foreach ($k in $planted.Keys) {
+              if ($text -notmatch [regex]::Escape($k)) { throw "the refusal did not name $k" }
+            }
+            Write-Host "PASS: refused, and named all $($planted.Count) files"
+
+            # And nothing was written: a refusal that half-packages is not a refusal.
+            if (Test-Path $out) {
+              $leaked = @(Get-ChildItem $out -Recurse -File -Force)
+              if ($leaked.Count -gt 0) {
+                throw "the packager refused but still wrote $($leaked.Count) file(s) to the output directory"
+              }
+            }
+            Write-Host 'PASS: and it wrote nothing before refusing'
+          }
+          finally {
+            foreach ($k in $planted.Keys) { Remove-Item "$lin/$k" -Force -ErrorAction SilentlyContinue }
+            Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          # The positive half: with the tree clean again the packager must work.
+          # Without this, an allowlist that refuses everything would pass above.
+          $ok = Join-Path $env:RUNNER_TEMP 'dist-allowlist-clean'
+          $log2 = & pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-testnet.ps1 -OutDir $ok 2>&1
+          $rc2 = $LASTEXITCODE
+          ($log2 | Out-String) -split "`n" | Where-Object { $_ -match 'deploy|keys|privacy' } |
+            ForEach-Object { Write-Host "    $($_.TrimEnd())" }
+          if ($rc2 -ne 0) { throw "the packager refused a CLEAN tree (exit $rc2)" }
+          if (($log2 | Out-String) -notmatch 'each one named in scripts/deployment-files\.txt') {
+            throw 'the packager did not report copying from the allowlist'
+          }
+          Remove-Item $ok -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host 'PASS: a clean tree still packages, so the refusal is selective'
+          exit 0
       - name: assemble the bundle -- THE PRIVACY SCREEN HAS NEVER RUN HERE
         shell: pwsh
         run: |
