@@ -1302,25 +1302,22 @@ jobs:
 
           # AN UNREADABLE FILE IS NOT A CLEAN ONE, and it is not a key either:
           # exit 3, its own code, so a caller can say which happened.
+          # AN EXCLUSIVE HANDLE, NOT AN ACL. Run 52749673344 tried a deny-by-ACL
+          # and reported, correctly, "NOT VERIFIED: this account can read a file
+          # it has no ACE for" -- the hosted runner's account is in
+          # Administrators, so removing its ACE denies it nothing and the
+          # property went untested. Holding the file open with FileShare.None
+          # from this very process denies the child process the read regardless
+          # of privilege, which is the condition under test.
           $sealed = "$fx\sealed.bin"
           Set-Content -Encoding ascii $sealed 'x'
-          $acl = Get-Acl $sealed
-          $acl.SetAccessRuleProtection($true, $false)
-          foreach ($ace in @($acl.Access)) { [void]$acl.RemoveAccessRule($ace) }
-          $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
-            'BUILTIN\Administrators', 'ReadAndExecute', 'Allow')))
-          Set-Acl -Path $sealed -AclObject $acl
-          $readable = $true
-          try { [void][IO.File]::ReadAllBytes($sealed) } catch { $readable = $false }
-          if ($readable) {
-            # The runner account is in Administrators, so it can still read it.
-            # Reaching here means the property was NOT tested, which is not a
-            # pass and is not reported as one.
-            Write-Host 'NOT VERIFIED: unreadable -- this account can read a file it has no ACE for'
-          }
-          else {
+          $handle = [IO.File]::Open($sealed, 'Open', 'Read', 'None')
+          try {
             Check 'a file nobody can read' 3 'never screened' @($sealed)
             Check 'unreadable among clean files' 3 'could not be screened' @("$fx\clean.md", $sealed)
+          }
+          finally {
+            $handle.Close()
           }
 
           if ($failures.Count -gt 0) {
@@ -1331,6 +1328,14 @@ jobs:
           }
           Write-Host ''
           Write-Host 'PASS: every category refused for its own reason, clean files accepted, unreadable not passed'
+          # EXPLICIT, AND THE WHOLE STEP TURNS ON IT. `shell: pwsh` runs
+          # `pwsh -command ". '<script>'"` and the step's status is whatever
+          # $LASTEXITCODE holds at the end -- and the last child invocation above
+          # is a screen that is SUPPOSED to exit 1 or 3. Run 52749673344 printed
+          # every PASS, including this line, and then failed the step with exit
+          # code 1 from the control that had just succeeded. ci.yml's
+          # unsuitable-TEMP step carries the same note for the same reason.
+          exit 0
 
       # AND WITH NO SHELL ON PATH AT ALL. The claim is that the screen needs
       # none; this is the attempt to show it rather than assert it. If bash is
@@ -1361,6 +1366,7 @@ jobs:
             exit 1
           }
           Write-Host 'PASS: with no shell on PATH the screen still finds a key and still clears a clean file'
+          exit 0
 
       - name: no key material may survive this job
         if: always()
