@@ -1117,6 +1117,17 @@ jobs:
             # SHA256SUMS.txt is the one exception and it is a derived file: it
             # is written after the enumeration, cannot list its own digest, and
             # carries digests and paths only.
+            #
+            # THIS CONTROL ALREADY EARNED ITS KEEP. Its first run, 52802492435,
+            # failed with one item of difference -- `manifest.json =>`, on disk
+            # and absent from the manifest. It was written at the END of the
+            # packager, after the enumeration, after SHA256SUMS.txt and after
+            # both screens, so a provenance document stating the commit, the
+            # network and the toolchain shipped covered by none of them. On
+            # Windows there is no archive, so SHA256SUMS.txt is the only thing a
+            # signature covers. Recorded as S-44 and corrected by generating the
+            # manifest before the checksums. The exception list stays at ONE
+            # name, asserted below, so a third file cannot quietly join it.
             $bundle = Join-Path $env:RUNNER_TEMP 'vxpack-temp\dist-focused'
             $sumsFile = @(Get-ChildItem -LiteralPath $bundle -Recurse -Filter SHA256SUMS.txt |
                           Sort-Object { $_.FullName.Split('\').Count } | Select-Object -First 1)
@@ -1125,9 +1136,11 @@ jobs:
             $listed = @(Get-Content -LiteralPath $sumsFile[0].FullName |
                         Where-Object { $_.Trim() } |
                         ForEach-Object { ($_ -split '\s+', 2)[1] } | Sort-Object)
+            $exempt = @('SHA256SUMS.txt')
+            if ($exempt.Count -ne 1) { throw "the exception list has grown to $($exempt.Count) names" }
             $onDisk = @(Get-ChildItem -LiteralPath $relRoot -Recurse -File -Force |
                         ForEach-Object { $_.FullName.Substring($relRoot.Length + 1).Replace('\', '/') } |
-                        Where-Object { $_ -ne 'SHA256SUMS.txt' } | Sort-Object)
+                        Where-Object { $exempt -notcontains $_ } | Sort-Object)
             Write-Host ("manifest lists {0}; {1} file(s) on disk besides the manifest" -f $listed.Count, $onDisk.Count)
             if ($listed.Count -lt 4) { throw "only $($listed.Count) manifest entries; the comparison would be vacuous" }
             $diff = Compare-Object $listed $onDisk
@@ -1135,15 +1148,26 @@ jobs:
               $diff | Format-Table -AutoSize | Out-String | Write-Host
               throw 'the bundle and its manifest do not hold the same files'
             }
-            # And the screens covered exactly that set, so "screened" means the
-            # bundle rather than a subset of it.
-            if ($out -notmatch ("keys +screening {0} file" -f $listed.Count)) {
-              throw "the key screen did not report screening $($listed.Count) files, which is what the bundle holds"
+            # And the screens covered that set, so "screened" means the bundle
+            # rather than a subset of it. ONE allowance, and it is named rather
+            # than fudged: SHA256SUMS.txt.UNSIGNED is written after the screens,
+            # because whether it exists at all depends on whether signing
+            # succeeded -- so the packager appends its digest to the manifest by
+            # hand (its own comment says why) and it is listed but not screened.
+            # It is a notice about the manifest and carries no copied content.
+            $lateNotices = @($listed | Where-Object { $_ -eq 'SHA256SUMS.txt.UNSIGNED' }).Count
+            $wantScreened = $listed.Count - $lateNotices
+            Write-Host ("manifest {0} = screened {1} + {2} late notice(s)" -f $listed.Count, $wantScreened, $lateNotices)
+            foreach ($which in 'keys', 'privacy') {
+              if ($out -notmatch ("{0} +screening {1} file" -f $which, $wantScreened)) {
+                throw "the $which screen did not report screening $wantScreened files, which is what the bundle holds besides the late notice"
+              }
             }
-            if ($out -notmatch ("privacy +screening {0} file" -f $listed.Count)) {
-              throw "the privacy screen did not report screening $($listed.Count) files"
+            # manifest.json specifically, because it is the one that was missing.
+            if ($listed -notcontains 'manifest.json') {
+              throw 'manifest.json is not covered by SHA256SUMS.txt (S-44)'
             }
-            Write-Host "PASS: bundle, manifest and both screens cover the same $($listed.Count) files -- nothing entered unlisted or unscreened"
+            Write-Host "PASS: bundle, manifest and both screens cover the same files -- nothing entered unlisted or unscreened"
           } finally {
             Remove-LocalUser -Name $acct -ErrorAction SilentlyContinue
             Write-Host "--- removed $acct"

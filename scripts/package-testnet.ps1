@@ -419,6 +419,77 @@ if (-not $bundleNetwork) {
     throw "could not read the network from the generated template, so the manifest cannot state one"
 }
 
+# ---- provenance manifest --------------------------------------------------
+# MOVED ABOVE THE CHECKSUMS, 2026-12-30, and that is the whole correction.
+# manifest.json was written at the END of this script -- after the enumeration,
+# after SHA256SUMS.txt, and after both screens. So it shipped inside the bundle
+# while being covered by NONE of them: not hashed into the release manifest, not
+# privacy-screened, not key-screened. On Windows there is no archive, so
+# SHA256SUMS.txt is the only thing a signature covers, and a provenance document
+# stating the commit, the network and the toolchain travelled beside it
+# unauthenticated -- alter it and `sha256sum -c SHA256SUMS.txt` still passes.
+#
+# The script already applied this exact reasoning to the UNSIGNED notice a few
+# lines below ("otherwise removing the notice leaves the manifest still valid")
+# and simply never applied it here. package-testnet.sh does not have the gap:
+# its manifest.json sits inside the .tar.gz that the outer SHA256SUMS.txt
+# covers, and its screens run after the manifest is written, so it is screened
+# there. One more platform asymmetry in the same family as S-42, found by the
+# control that asserts the bundle and its manifest hold the same files.
+#
+# Nothing in the manifest depends on the checksums, so moving it up is safe:
+# the Windows manifest records no digest of SHA256SUMS.txt (the shell one does,
+# which is why that script must exclude it and this one need not).
+
+# ---- manifest -------------------------------------------------------------
+# The pinned channel, read the way package-testnet.sh reads it. 'unknown' only
+# if rust-toolchain.toml is missing or unreadable, which is itself a problem --
+# so it is said on the console as well as recorded in the manifest, rather than
+# appearing as a quiet string a reader could skim past.
+$pinnedToolchain = 'unknown'
+$pinPath = Join-Path $root 'rust-toolchain.toml'
+try {
+    $pinText = Get-Content -LiteralPath $pinPath -Raw -ErrorAction Stop
+    if ($pinText -match '(?m)^\s*channel\s*=\s*"([^"]+)"') { $pinnedToolchain = $Matches[1] }
+}
+catch { }
+if ($pinnedToolchain -eq 'unknown') {
+    Write-Host "TOOLCHAIN  rust-toolchain.toml gave no pinned channel; the manifest will say"
+    Write-Host "           'unknown' rather than name a compiler this bundle cannot vouch for."
+}
+else {
+    Write-Host "toolchain  pinned channel $pinnedToolchain, from rust-toolchain.toml"
+}
+
+$commit = (& git -C $root rev-parse HEAD 2>$null)
+if ($LASTEXITCODE -ne 0 -or -not $commit) { $commit = 'unknown' }
+$dirty = (& git -C $root status --porcelain 2>$null)
+$manifest = [ordered]@{
+    name            = 'veltris-testnet'
+    version         = $version
+    network         = $bundleNetwork
+    commit          = $commit.Trim()
+    tree_clean      = [string]::IsNullOrWhiteSpace(($dirty -join ''))
+    # THE PIN, NOT WHATEVER RUSTC IS ON THIS PATH -- package-testnet.sh's own
+    # reasoning, and this script did not follow it: it ran `rustc --version`,
+    # which reports the packager's shell rather than the toolchain the binaries
+    # were built with. Those differ whenever PATH does, and a manifest stating a
+    # compiler that did not build the binaries is a FALSE provenance claim,
+    # which is worse than an absent one. rustup builds with the pin; the pin is
+    # in the repository; so the pin is what the manifest records, under the
+    # same field name the shell packager uses.
+    #
+    # The probe also threw outright under the isolated non-elevated packaging
+    # account, where rustc is not on PATH because the toolchain lives in
+    # another profile -- but that was the symptom, not the defect.
+    rust_toolchain_pinned = $pinnedToolchain
+    built_on        = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    host_os         = [System.Environment]::OSVersion.VersionString
+    binaries        = $binaries
+    reproducible    = 'see docs/release/Reproducible-Builds.md; requires scripts/build-release.ps1'
+}
+Write-Utf8 (Join-Path $OutDir 'manifest.json') ($manifest | ConvertTo-Json -Depth 4)
+
 # ---- checksums ------------------------------------------------------------
 # -Force: without it Get-ChildItem omits hidden files, so a hidden file would
 # ship inside the bundle with no checksum line and no screening. Copy-Item
@@ -563,54 +634,6 @@ nothing in this repository generates one.
     Add-Content -LiteralPath $sumsPath -Value ("{0}  SHA256SUMS.txt.UNSIGNED" -f $un) -NoNewline:$false -Encoding ascii
 }
 
-# ---- manifest -------------------------------------------------------------
-# The pinned channel, read the way package-testnet.sh reads it. 'unknown' only
-# if rust-toolchain.toml is missing or unreadable, which is itself a problem --
-# so it is said on the console as well as recorded in the manifest, rather than
-# appearing as a quiet string a reader could skim past.
-$pinnedToolchain = 'unknown'
-$pinPath = Join-Path $root 'rust-toolchain.toml'
-try {
-    $pinText = Get-Content -LiteralPath $pinPath -Raw -ErrorAction Stop
-    if ($pinText -match '(?m)^\s*channel\s*=\s*"([^"]+)"') { $pinnedToolchain = $Matches[1] }
-}
-catch { }
-if ($pinnedToolchain -eq 'unknown') {
-    Write-Host "TOOLCHAIN  rust-toolchain.toml gave no pinned channel; the manifest will say"
-    Write-Host "           'unknown' rather than name a compiler this bundle cannot vouch for."
-}
-else {
-    Write-Host "toolchain  pinned channel $pinnedToolchain, from rust-toolchain.toml"
-}
-
-$commit = (& git -C $root rev-parse HEAD 2>$null)
-if ($LASTEXITCODE -ne 0 -or -not $commit) { $commit = 'unknown' }
-$dirty = (& git -C $root status --porcelain 2>$null)
-$manifest = [ordered]@{
-    name            = 'veltris-testnet'
-    version         = $version
-    network         = $bundleNetwork
-    commit          = $commit.Trim()
-    tree_clean      = [string]::IsNullOrWhiteSpace(($dirty -join ''))
-    # THE PIN, NOT WHATEVER RUSTC IS ON THIS PATH -- package-testnet.sh's own
-    # reasoning, and this script did not follow it: it ran `rustc --version`,
-    # which reports the packager's shell rather than the toolchain the binaries
-    # were built with. Those differ whenever PATH does, and a manifest stating a
-    # compiler that did not build the binaries is a FALSE provenance claim,
-    # which is worse than an absent one. rustup builds with the pin; the pin is
-    # in the repository; so the pin is what the manifest records, under the
-    # same field name the shell packager uses.
-    #
-    # The probe also threw outright under the isolated non-elevated packaging
-    # account, where rustc is not on PATH because the toolchain lives in
-    # another profile -- but that was the symptom, not the defect.
-    rust_toolchain_pinned = $pinnedToolchain
-    built_on        = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    host_os         = [System.Environment]::OSVersion.VersionString
-    binaries        = $binaries
-    reproducible    = 'see docs/release/Reproducible-Builds.md; requires scripts/build-release.ps1'
-}
-Write-Utf8 (Join-Path $OutDir 'manifest.json') ($manifest | ConvertTo-Json -Depth 4)
 
 Write-Host ""
 Get-ChildItem -Path $OutDir -Recurse -File |
