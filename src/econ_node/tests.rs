@@ -9210,11 +9210,61 @@ mod public_release {
             if mine_template(&candidate, 0, 1, stop).is_ok() {
                 continue;
             }
-            let before = crate::block_template::mining_progress::attempted();
-            if mine_template(&candidate, 0, max_hashes, stop).is_ok() {
-                let cost =
-                    crate::block_template::mining_progress::attempted().saturating_sub(before);
-                return Some((candidate, cost));
+            // SD647 -- THIS CALL'S OWN COST, NOT THE PROCESS'S. Until
+            // 2026-12-31 the cost here was the delta of
+            // `mining_progress::attempted()` across the call. That counter is
+            // ONE process-global `AtomicU64` -- its own documentation says
+            // "nonces this PROCESS has tried" -- and libtest runs this suite
+            // on many threads, so every other mining test's nonces landed in
+            // the delta. `sq793` documents exactly that hazard in capitals
+            // ("THE NONCE COUNTS ABOVE ARE UPPER BOUNDS AND NOT THIS TEST'S
+            // OWN WORK"), and this helper -- added on 2026-12-29 as the S-37
+            // correction -- used that counter for an UPPER bound anyway.
+            //
+            // On hosted Linux in run 52840893634 the delta read 425 against a
+            // bound of 250 and failed the assertion, while `grind` had in
+            // fact honoured the bound: it returned `Found`, and its loop is
+            // `while hashes < max_hashes` with one increment per nonce, so it
+            // tried at most 250 nonces of its own. The product was never out
+            // of bounds; the instrument was measuring the wrong thing.
+            //
+            // `grind` returns the count for THIS search. Taking the cost from
+            // there measures exactly the quantity the bound is about and is
+            // immune to the other threads. THE BOUND IS UNCHANGED at the
+            // caller's `max_hashes`, no threshold was raised, and `assemble`
+            // is still required to succeed, so the helper returns precisely
+            // what it returned before -- only the measurement is now this
+            // call's own.
+            let global_before = crate::block_template::mining_progress::attempted();
+            match crate::block_template::grind(&candidate.mining_template(), 0, max_hashes, stop) {
+                crate::block_template::GrindOutcome::Found { nonce, hashes, .. } => {
+                    // THE EVIDENCE FOR THE PARAGRAPH ABOVE, PRINTED WHERE THE
+                    // NEXT READER WILL SEE IT RATHER THAN ARGUED. The global
+                    // delta is read but NEVER asserted on. When the two agree,
+                    // nothing else was mining; when the global figure is the
+                    // larger, another thread's nonces are in it, which is the
+                    // whole reason this helper no longer measures that way. A
+                    // run of the full suite is expected to disagree, and that
+                    // disagreement is not a defect -- it is the inflation
+                    // being observed directly.
+                    let global_delta = crate::block_template::mining_progress::attempted()
+                        .saturating_sub(global_before);
+                    eprintln!(
+                        "SD647 cost measurement: this search tried {hashes} nonce(s) (grind's \
+                         own count, the figure the bound is checked against); the \
+                         process-global counter moved {global_delta} over the same window. A \
+                         larger global figure means other threads were mining, which is \
+                         exactly what broke the previous measurement."
+                    );
+                    assert!(
+                        candidate.assemble(nonce).is_some(),
+                        "grind found nonce {nonce} for this template and assembly then failed, \
+                         which is an internal inconsistency and says nothing about the bound"
+                    );
+                    return Some((candidate, hashes));
+                }
+                crate::block_template::GrindOutcome::Exhausted { .. }
+                | crate::block_template::GrindOutcome::Interrupted { .. } => continue,
             }
         }
         None

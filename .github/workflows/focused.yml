@@ -2283,3 +2283,126 @@ jobs:
           echo "   the compressed bytes; extraction used the system tar, not a crate."
           echo " - that the byte-identical port survives at the tip. It holds at d2ebef1;"
           echo "   9736307 is rustfmt only and says so."
+
+  sd647-template-cost-under-parallel-mining:
+    name: SD647 - the template cost is this search's own, under parallel mining
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: the condition the isolated control could never reproduce
+        run: |
+          set -euo pipefail
+          # WHY THIS JOB EXISTS, AND WHY THE EXISTING CONTROL WAS BLIND TO IT.
+          # `mining-round-deadline` runs sd644 ALONE -- one test, one process,
+          # nothing else mining. Its cost was the delta of
+          # `mining_progress::attempted()`, ONE process-global AtomicU64, and in
+          # isolation that delta IS this search's own work, so the broken
+          # measurement looked correct and passed every focused run. Measured
+          # locally on 2026-12-31: 82 nonces tried, global delta 82 -- equal,
+          # because nothing else was mining.
+          #
+          # In the full library suite libtest runs many threads, other mining
+          # tests increment the same counter, and the delta carries their
+          # nonces too. Run 52840893634's Linux job measured 425 against a
+          # bound of 250 and failed -- while `grind` had in fact honoured the
+          # bound: its loop is `while hashes < max_hashes` with one increment
+          # per nonce, so a call that returned `Found` tried at most 250 nonces
+          # of its own. The product was never out of bounds; the instrument was.
+          #
+          # So the control has to run sd644 WITH other mining tests in the same
+          # process, on several threads. That is this step.
+          cargo test --locked --lib -- --test-threads=4 \
+            econ_node::tests::public_release::sd644 \
+            econ_node::tests::public_release::a_mining_round_stops_at_its_deadline \
+            sq793 \
+            2>&1 | tee sd647-parallel.log || true
+          if ! grep -q 'sd644_the_round_test_uses_only_a_template_whose_cost_it_has_measured \.\.\. ok' sd647-parallel.log; then
+            echo "::error::sd644 did not run by name and pass under parallel mining load."
+            grep -E 'test result:|^error|panicked' sd647-parallel.log || echo '(nothing to show)'
+            exit 1
+          fi
+          if grep -qE 'test result: FAILED' sd647-parallel.log; then
+            echo "::error::another test in the parallel mining set failed."
+            sed -n '/^failures:$/,+8p' sd647-parallel.log || true
+            exit 1
+          fi
+          if ! grep -qE 'running 3 tests' sd647-parallel.log; then
+            echo "::error::three filters were given and three tests did not run, so this step"
+            echo "::error::did NOT reproduce parallel mining. Verified locally on cargo 1.97.0"
+            echo "::error::that libtest accepts multiple filters; check the selection, and do"
+            echo "::error::not treat a single-test pass as this control."
+            grep -E '^running ' sd647-parallel.log || echo '(no running line)'
+            exit 1
+          fi
+          echo "sd644 passed with two other mining tests live in the same process."
+
+      - name: the full library suite, which is the workload that actually failed
+        run: |
+          set -euo pipefail
+          # THE TARGETED SET ABOVE IS NOT THE PROOF. 52840893634 failed under
+          # the whole suite, so the whole suite is what has to pass. This is a
+          # focused Linux control, NOT an acceptance run: one platform, one
+          # job, and it establishes nothing about Windows or about any other
+          # acceptance criterion.
+          cargo test --locked --no-fail-fast --lib 2>&1 | tee sd647-full.log || true
+          if grep -qE 'test result: FAILED' sd647-full.log; then
+            echo "::error::the library suite failed under the correction."
+            sed -n '/^failures:$/,+10p' sd647-full.log || true
+            exit 1
+          fi
+          # A COMPILE FAILURE MUST NOT READ AS A PASS. No FAILED line is also
+          # what a tree that never built produces, which is the zero-test false
+          # positive this project rejects by standing requirement.
+          if ! grep -qE 'test result: ok\. [0-9]+ passed' sd647-full.log; then
+            echo "::error::no passing test result line at all -- the suite did not run."
+            tail -n 40 sd647-full.log || true
+            exit 1
+          fi
+          grep -E 'test result: ok\. [0-9]{3,} passed' sd647-full.log || true
+          echo "The full library suite passed on hosted Linux under the correction."
+
+      - name: what the run actually measured, printed rather than argued
+        if: always()
+        run: |
+          set -uo pipefail
+          # THE DIAGNOSTIC IS REPORTED, NEVER ASSERTED ON. The helper prints
+          # both figures: `grind`'s own count, which the bound is checked
+          # against, and the process-global delta over the same window. A
+          # global figure LARGER than the search's own count is the inflation
+          # being observed directly rather than inferred.
+          found=0
+          for f in sd647-parallel.log sd647-full.log; do
+            [ -f "$f" ] || continue
+            if grep -q 'SD647 cost measurement' "$f"; then
+              found=1
+              echo "--- $f ---"
+              grep -h 'SD647 cost measurement' "$f" | head -n 20
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "The diagnostic did not appear, and that is EXPECTED here: cargo captures"
+            echo "stderr for a PASSING test unless --nocapture is given. Its absence is not"
+            echo "evidence either way. The correction rests on the structural argument and on"
+            echo "the recorded failure in run 52840893634, not on this line."
+          fi
+
+      - name: what this job did NOT establish
+        if: always()
+        run: |
+          echo "NOT established by this job:"
+          echo " - anything about Windows. sd644 PASSED on windows-latest in 52840893634"
+          echo "   (2,688 passed, 0 failed, 20 ignored); the failure was Linux-only in that"
+          echo "   run, and the defect is a thread race, so a pass on one platform proves"
+          echo "   nothing about the other."
+          echo " - that the inflation cannot recur elsewhere. Four other sites diff"
+          echo "   mining_progress::attempted() across a window; none of them asserts an"
+          echo "   UPPER bound on the delta, which is why only this one failed. The reader"
+          echo "   at tests.rs:9353 uses the delta to CLASSIFY an already-failing case, so"
+          echo "   inflation there would mislabel a failure message. That is RECORDED as a"
+          echo "   limitation, not fixed here."
+          echo " - that run 52840893634 is void. Its Linux failure stands in the record"
+          echo "   exactly as it was, and so does the advisory net-sim failure (S-46)."
+          echo " - that one passing run closes an intermittent. It does not."
