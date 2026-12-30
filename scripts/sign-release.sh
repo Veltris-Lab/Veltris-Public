@@ -62,6 +62,36 @@ done
 
 refuse() { echo "error: $1; nothing was signed" >&2; exit "${2:-2}"; }
 
+# DEFENCE IN DEPTH, NOT A REPLACEMENT for scripts/check-private-keys.sh. That
+# screen judges a file by its CONTENTS and never by its name -- deliberately,
+# so that a private key renamed to anything at all is still caught -- and it
+# stays the primary protection on this path. Renaming a key does not defeat the
+# release and must not.
+#
+# THIS CATCHES THE CONVERSE, AND NOTHING ELSE DID HERE. The content screen reads
+# three categories: PEM armour, a minisign or signify secret key, and an
+# unencrypted Veltris wallet store. A DER or PKCS#12 container -- .p12, .pfx,
+# .jks, .keystore -- is binary, carries none of those markers, and is skipped by
+# the text categories outright (`grep -I`). So a key in one of those formats
+# passed this screen. sign-release.ps1 has refused them BY NAME since
+# 2026-12-27 and this path never did, which made the protection asymmetric by
+# platform: the same release directory was refused on Windows and signed on
+# Linux. The patterns below are that script's, exactly.
+#
+# Nothing in a release bundle legitimately bears these names.
+key_named_like() {
+    local name pat
+    name="${1##*/}"
+    for pat in '*.key' '*.pem' '*.p12' '*.pfx' '*.jks' '*.keystore' \
+               '*.vwlt' '*.wallet' 'id_rsa*' 'id_dsa*' 'id_ecdsa*' 'id_ed25519*'; do
+        # shellcheck disable=SC2254  # $pat is a glob on purpose
+        case "$name" in
+            $pat) printf '%s\n' "$pat"; return 0 ;;
+        esac
+    done
+    return 1
+}
+
 # ---- 1 inputs -----------------------------------------------------------------
 command -v minisign >/dev/null ||
     refuse "minisign is not on PATH (Debian: apt install minisign)"
@@ -90,6 +120,12 @@ esac
 # later printed or published, as one.
 "$root/scripts/check-private-keys.sh" "$public" >/dev/null 2>&1 ||
     refuse "$public carries private-key material; pass the PUBLIC key file"
+# And by name, independently, as sign-release.ps1 does. Release-Authentication.md
+# section 3 names the public key `<name>.pub`; a secret key handed in here is the
+# mistake this refuses before minisign is ever invoked.
+if named="$(key_named_like "$public")"; then
+    refuse "$public is named like private-key material ($named); pass the PUBLIC key file (<name>.pub)"
+fi
 if [ -z "$comment" ]; then
     version="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$root/Cargo.toml" | head -n 1)"
     comment="veltris ${version:-unknown}"
@@ -173,6 +209,23 @@ if [ "$screen_code" -ne 0 ]; then
     fi
     printf '%s\n' "This release is NOT authenticated: it could not be screened in full." >"$unsigned"
     refuse "the release directory could not be screened in full (see above); the signature was withdrawn" 1
+fi
+
+# AND BY NAME, after the content screen so that "carries private-key material"
+# keeps precedence when both fire. Same placement as sign-release.ps1: the
+# signature is on disk by now and is withdrawn, with the UNSIGNED notice still
+# beside it, exactly as the content screen above does it.
+named_like=()
+for f in "${files[@]}"; do
+    if pat="$(key_named_like "$f")"; then
+        named_like+=("${f#"$dir"/} is named like private-key material ($pat)")
+    fi
+done
+if [ "${#named_like[@]}" -ne 0 ]; then
+    rm -f -- "$sig"
+    printf '%s\n' "${named_like[@]}" >&2
+    printf '%s\n' "This release is NOT authenticated: a file beside it is named like private-key material." >"$unsigned"
+    refuse "the release directory holds a file named like private-key material; the signature was withdrawn" 1
 fi
 
 # Authenticated only now.

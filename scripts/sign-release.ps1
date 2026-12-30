@@ -132,116 +132,23 @@ if (Test-Inside $secretReal $root) {
 
 # ---- the signing-path key screen --------------------------------------------
 #
-# NOT A REPLACEMENT FOR scripts/check-private-keys.sh, which stays the
-# authoritative scanner and covers more. This covers the categories that can
-# plausibly appear on this path: PEM private-key blocks, a minisign secret key,
-# and a Veltris wallet store holding secret keys in the clear. It is stated as
-# that rather than as parity, because claiming a parity nobody has measured is
-# how a screen comes to be trusted for something it does not do.
-#
-# Patterns are built so this file does not match itself.
-function Find-PrivateKeyMaterial([string]$path) {
-    $pem = 'BEGIN [A-Z ]*PRIVATE [K]EY'
-    # A MINISIGN SECRET KEY, AND NOT A MINISIGN SIGNATURE. Measured with
-    # minisign 2.0.1 on 2026-12-26:
-    #
-    #   secret key   untrusted comment: minisign2 encrypted secret key
-    #   SIGNATURE    untrusted comment: signature from minisign2 secret key
-    #
-    # Both end in "secret key", so the obvious pattern matches a signature as
-    # well -- and the first run of this script with a real key proved it.
-    # Having signed SHA256SUMS.txt and verified the result, the closing rescan
-    # found SHA256SUMS.txt.minisig, called it a secret key, and WITHDREW THE
-    # SIGNATURE IT HAD JUST MADE. Signing could never succeed. The stub used
-    # for the earlier refusal checks never produces a signature, so nothing
-    # short of a real key could have shown this.
-    #
-    # So a signature is excluded two ways: by its "signature from" wording, and
-    # by the `trusted comment:` line that every minisign signature carries and
-    # a secret key never does. Either would do; both are here because getting
-    # this wrong either blocks every release or lets a secret key through.
-    $secret = '^untrusted comment:.*[s]ecret key\s*$'
+# MOVED, UNCHANGED, to scripts/check-private-keys.ps1 and dot-sourced from
+# there. Find-PrivateKeyMaterial and Test-KeyFileName were defined here and
+# nowhere else, so scripts/package-testnet.ps1 could not reach them and fell
+# back to the bash screen -- which, on a host with no shell, it skipped while
+# reporting that it had skipped it, and then produced the bundle anyway. One
+# implementation, reachable from both Windows paths, is the fix; this script's
+# behaviour is not altered by the move. The functions' own commentary, which
+# records two defects a real signing run found, moved with them.
+. (Join-Path $PSScriptRoot 'check-private-keys.ps1')
 
-    # ONE read. A file that cannot be read is NOT clean: it is reported as
-    # unscreened and refused by every caller, because a verdict nobody could
-    # reach must never read as a pass.
-    try {
-        $b = [IO.File]::ReadAllBytes($path)
+# A SCREEN THAT DID NOT LOAD IS NOT A SCREEN. Dot-sourcing a file that is
+# missing or unparsable would leave the functions undefined, and every call
+# below would throw somewhere less legible than here.
+foreach ($fn in 'Find-PrivateKeyMaterial', 'Test-KeyFileName') {
+    if (-not (Get-Command $fn -CommandType Function -ErrorAction SilentlyContinue)) {
+        Deny "the key screens could not be loaded from scripts/check-private-keys.ps1 ($fn is not defined)"
     }
-    catch {
-        # The inner exception names the real fault (IOException,
-        # UnauthorizedAccessException); PowerShell's own wrapper does not.
-        $e = $_.Exception
-        if ($e.InnerException) { $e = $e.InnerException }
-        return "could not be read, so it was never screened ($($e.GetType().Name))"
-    }
-
-    # A Veltris wallet store with plaintext secret keys. Reads the magic, the
-    # version and the flag -- never a secret byte.
-    if ($b.Length -ge 8) {
-        if ([Text.Encoding]::ASCII.GetString($b, 0, 4) -eq 'VWLT') {
-            if (($b[6] -band 1) -eq 0) {
-                return 'a Veltris wallet store that is not encrypted'
-            }
-        }
-    }
-
-    # Text categories. A file that is not valid UTF-8 is not text at all, which
-    # is ordinary for the executables in a release and is NOT a screening
-    # failure. Any OTHER fault here is one, and is reported as such.
-    try {
-        $text = (New-Object System.Text.UTF8Encoding($false, $true)).GetString($b)
-    }
-    catch [System.Text.DecoderFallbackException] {
-        return $null
-    }
-    catch {
-        return "could not be decoded, so the text screens never ran ($($_.Exception.GetType().Name))"
-    }
-    $lines = $text -split "`n"
-
-    # NO PROPERTY ACCESS ON A PIPELINE RESULT. This was
-    #
-    #     $isSignature = ($lines | Where-Object { $_ -match '^trusted comment:' }).Count -gt 0
-    #
-    # which THROWS under the Set-StrictMode -Version 2.0 this script sets at the
-    # top -- `.Count` is not found on the pipeline's result -- and the catch that
-    # used to wrap the whole text block swallowed the exception and returned
-    # "clean". EVERY text screen was inert: a minisign secret key, and a PEM
-    # private-key block, both passed. Established 2026-12-27 from hosted run
-    # 52046570964, where this script signed a release with a secret key sitting
-    # in the directory, and reproduced locally in both PowerShell hosts. It was
-    # introduced by the fix for the opposite defect (a signature mistaken for a
-    # key, which withdrew a good signature), so a repair silently disabled the
-    # screen it was repairing. A plain loop has no property to be missing.
-    $isSignature = $false
-    foreach ($line in $lines) {
-        if ($line -match '^trusted comment:') { $isSignature = $true; break }
-    }
-
-    foreach ($line in $lines) {
-        if ($line -match $pem) { return 'a PEM private-key block' }
-        if ((-not $isSignature) -and ($line -notmatch 'signature from') -and
-            ($line -match $secret)) {
-            return 'a minisign secret key'
-        }
-    }
-
-    return $null
-}
-
-# DEFENCE IN DEPTH, NOT A REPLACEMENT for the content screen above. Renaming a
-# private key to an arbitrary extension defeats this and must not defeat the
-# release: the content screen catches it whatever it is called. This catches the
-# converse -- a file whose name says key material, whose content this screen
-# cannot classify. Nothing in a release bundle legitimately bears these names.
-function Test-KeyFileName([string]$name) {
-    foreach ($pat in @(
-            '*.key', '*.pem', '*.p12', '*.pfx', '*.jks', '*.keystore',
-            '*.vwlt', '*.wallet', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*')) {
-        if ($name -like $pat) { return $pat }
-    }
-    return $null
 }
 
 $found = Find-PrivateKeyMaterial $PublicKey

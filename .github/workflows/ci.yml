@@ -1207,6 +1207,22 @@ jobs:
             ./scripts/sign-release.sh --dir "$dir" --force \
               --secret-key "$keys/ci.key" --public-key "$keys/ci.pub" >/dev/null
           }
+          # AND A CONTROL THAT MUST BE ACCEPTED, for the negative half of 8b.
+          # "Refuses everything" passes every refusal control there is.
+          accepted() { # label, command...
+            local label="$1" out code=0
+            shift
+            out="$("$@" 2>&1)" || code=$?
+            if [ "$code" -ne 0 ]; then
+              echo "$label: refused what it must accept" >&2
+              printf '%s\n' "$out" >&2; exit 1
+            fi
+            test -e "$dir/SHA256SUMS.txt.minisig" ||
+              { echo "$label: exit 0 but no signature was produced" >&2; exit 1; }
+            test ! -e "$dir/SHA256SUMS.txt.UNSIGNED" ||
+              { echo "$label: signed, but the UNSIGNED notice is still there" >&2; exit 1; }
+            echo "PASS: $label -- signed"
+          }
 
           # 3. A SECRET KEY HANDED IN AS THE PUBLIC ONE. Refused before signing,
           #    so the existing signature is expected to survive this one.
@@ -1261,6 +1277,46 @@ jobs:
             rm -f "$dir/sealed.bin"
             resign
           fi
+
+          # 8a. A BINARY KEY CONTAINER, WHICH THE CONTENT SCREEN CANNOT SEE.
+          #     scripts/check-private-keys.sh judges a file by its contents, and
+          #     reads three categories: PEM armour, a minisign or signify secret
+          #     key, and an unencrypted Veltris wallet store. A DER or PKCS#12
+          #     container -- .p12, .pfx, .jks, .keystore -- carries none of those
+          #     markers and is binary, so the text categories skip it outright
+          #     (`grep -I`). Controls 4-7 above all plant PEM-or-minisign
+          #     material, so none of them could ever have found this.
+          #
+          #     MEASURED, NOT ASSUMED. Run against the frozen candidate's own
+          #     scripts/sign-release.sh on 2026-12-30, this exact input produced
+          #     "signed ... exit=0" with the .p12 sitting in the release
+          #     directory. sign-release.ps1 has refused these BY NAME since
+          #     2026-12-27, so the same directory was refused on Windows and
+          #     signed on Linux: the protection was asymmetric by platform, which
+          #     is what this control and the name screen it exercises close.
+          head -c 512 /dev/urandom >"$dir/leaked.p12"
+          refused "container-by-name" "named like private-key material" \
+            ./scripts/sign-release.sh --dir "$dir" --force \
+              --secret-key "$keys/ci.key" --public-key "$keys/ci.pub"
+          withdrawn "container-by-name"
+          rm -f "$dir/leaked.p12"
+          resign
+
+          # 8b. THE NEGATIVE CONTROL, AND IT IS WHAT MAKES 8a MEAN ANYTHING.
+          #     The SAME shape of bytes under a neutral name must still SIGN.
+          #     Refused here, the name screen is simply refusing too much and 8a
+          #     says nothing about names; signed here, the content screen
+          #     genuinely cannot see those bytes, which is precisely why a name
+          #     screen has to exist beside it. Control 5 keeps the other half
+          #     honest -- a REAL key renamed to NOTES.txt is still caught by
+          #     content -- so the name screen has not become the only defence
+          #     and renaming a key still does not defeat the release.
+          head -c 512 /dev/urandom >"$dir/opaque.bin"
+          accepted "container-bytes-under-a-neutral-name" \
+            ./scripts/sign-release.sh --dir "$dir" --force \
+              --secret-key "$keys/ci.key" --public-key "$keys/ci.pub"
+          rm -f "$dir/opaque.bin"
+          resign
 
           # 9. AND A LEGITIMATE RELEASE STILL SIGNS AND STILL VERIFIES BY THE
           #    PUBLISHED COMMAND, so none of the above left the script broken.

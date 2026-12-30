@@ -448,17 +448,70 @@ switch ($LASTEXITCODE) {
         throw 'the bundle could not be screened for identifying detail (see above); it is not safe to publish'
     }
 }
-# Private-key material: the shared screen is a shell script. Where no shell is
-# present this says so rather than implying the bundle was screened --
-# sign-release.ps1 screens the whole release directory recursively when the
-# release is signed, so a SIGNED Windows release is covered either way, and an
-# unsigned one is not claimed to be.
+# Private-key material.
+#
+# THIS USED TO DEPEND ON A SHELL, AND SKIPPED THE SCREEN WHEN THERE WAS NONE.
+# The shared screen is scripts/check-private-keys.sh, which is bash, so this
+# block ran it when `bash` happened to be on PATH and otherwise printed
+#
+#     keys       NOT SCREENED here (no shell); the signing step screens ...
+#
+# and CARRIED ON to write the manifest and exit 0 with a finished bundle. Two
+# things were wrong with that. The notice told the truth about itself and
+# nothing about the outcome: what came out was a complete, publishable bundle
+# that had never been screened for private keys. And the sentence it offered in
+# consolation is conditional -- sign-release.ps1 does screen the whole release
+# directory, but only when the release is signed, and this notice was printed on
+# the unsigned path too, where there is no signing step to cover anything. The
+# ordinary Windows host has no shell, so that was the ordinary case, not the
+# exotic one.
+#
+# Now the PowerShell screen ALWAYS runs: same implementation sign-release.ps1
+# has used on the signing path since 2026-12-27, moved to
+# scripts/check-private-keys.ps1 so both paths share it, and needing no shell.
+# Where a shell IS present the bash screen runs as well, because it covers more
+# (signify keys, reviewed exceptions). The absence of either is a refusal, never
+# a pass, and no path through this block can reach the manifest without a
+# recorded verdict on every file.
+. (Join-Path $PSScriptRoot 'check-private-keys.ps1')
+foreach ($fn in 'Find-PrivateKeyMaterial', 'Test-KeyFileName') {
+    if (-not (Get-Command $fn -CommandType Function -ErrorAction SilentlyContinue)) {
+        throw "the key screens could not be loaded from scripts/check-private-keys.ps1 ($fn is not defined); the bundle is unscreened and not safe to publish"
+    }
+}
+# AN EMPTY FILE LIST IS NOT A CLEAN VERDICT. check-private-keys.ps1 cannot tell
+# an empty list from a dot-source, so the caller refuses it, as
+# scripts/sign-release.sh does for the same reason.
+if ($bundleFiles.Count -eq 0) {
+    throw 'the bundle holds no files at all, so nothing was screened; it is not safe to publish'
+}
+Write-Host ("keys       screening {0} file(s)" -f $bundleFiles.Count)
+$keyFindings = @()
+$keyUnscreened = @()
+foreach ($f in $bundleFiles) {
+    $rel = $f.FullName.Substring($OutDir.Length + 1).Replace('\', '/')
+    $byName = Test-KeyFileName $f.Name
+    if ($byName) { $keyFindings += "$rel is named like private-key material ($byName)" }
+    $byContent = Find-PrivateKeyMaterial $f.FullName
+    if ($byContent) {
+        if ($byContent -match 'could not be (read|decoded)') { $keyUnscreened += "$rel $byContent" }
+        else { $keyFindings += "$rel carries $byContent" }
+    }
+}
+foreach ($m in @($keyFindings) + @($keyUnscreened)) { Write-Host "           $m" }
+if ($keyFindings.Count -gt 0) {
+    throw 'the bundle carries private-key material; it is not safe to publish'
+}
+if ($keyUnscreened.Count -gt 0) {
+    throw 'the bundle could not be screened for private-key material (see above); it is not safe to publish'
+}
+Write-Host ("keys       {0} file(s) carry no private key" -f $bundleFiles.Count)
 $sh = Get-Command bash -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($sh) {
     $keyScript = (Join-Path $PSScriptRoot 'check-private-keys.sh').Replace('\', '/')
     & $sh.Source $keyScript @($bundleFiles | ForEach-Object { $_.FullName.Replace('\', '/') })
     switch ($LASTEXITCODE) {
-        0 { Write-Host ("keys       {0} file(s) carry no private key" -f $bundleFiles.Count) }
+        0 { Write-Host ("keys       and the shell screen agrees on {0} file(s)" -f $bundleFiles.Count) }
         1 { throw 'the bundle carries private-key material; it is not safe to publish' }
         default {
             throw 'the bundle could not be screened for private-key material (see above); it is not safe to publish'
@@ -466,7 +519,7 @@ if ($sh) {
     }
 }
 else {
-    Write-Host 'keys       NOT SCREENED here (no shell); the signing step screens the release directory'
+    Write-Host 'keys       no shell here, so the shell screen did not also run'
 }
 
 # A CHECKSUM FILE IS NOT A SIGNATURE, AND THE BUNDLE HAS TO SAY SO ITSELF.

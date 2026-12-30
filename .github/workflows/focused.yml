@@ -1001,6 +1001,26 @@ jobs:
               }
             }
             Write-Host 'PASS: the bundle was screened, and it says how many files'
+
+            # AND THE PRIVATE-KEY SCREEN MUST HAVE RUN TOO, which until
+            # 2026-12-30 it did not have to. The screen was bash, so the
+            # packager ran it when `bash` was on PATH and otherwise printed
+            # "keys NOT SCREENED here (no shell)" and carried on to produce the
+            # bundle and exit 0 -- on the ordinary Windows host, which has no
+            # shell, that was the ordinary outcome. This runner HAS bash, so
+            # asserting the screen ran would have passed before the fix as well
+            # and proved nothing; what cannot pass before the fix is the absence
+            # of the skip path, asserted at source in
+            # windows-key-screen-without-a-shell below.
+            foreach ($want in 'keys +screening \d+ file', 'keys +\d+ file\(s\) carry no private key') {
+              if ($out -notmatch $want) {
+                throw "the bundle private-key screen did not report running (wanted: $want)"
+              }
+            }
+            if ($out -match 'NOT SCREENED') {
+              throw 'the packager reported NOT SCREENED; a bundle nothing screened is not a screened bundle'
+            }
+            Write-Host 'PASS: the bundle was screened for private keys, and it says how many files'
           } finally {
             Remove-LocalUser -Name $acct -ErrorAction SilentlyContinue
             Write-Host "--- removed $acct"
@@ -1074,6 +1094,246 @@ jobs:
             Write-Error 'key material left behind'; exit 1
           }
           Write-Host 'no key files in the workspace or the runner temp'
+  # =====================================================================
+  # Distribution defect 1 — the Windows bundle's private-key screen depended
+  # on a shell being present, and where none was it SAID SO AND CARRIED ON.
+  #
+  # Added 2026-12-30 on correction/distribution-screens-2026-12-30. This job
+  # does not run on the frozen distribution candidate and nothing here changes
+  # it. NO THRESHOLD IS INVOLVED and no production key is used: the one real key
+  # below is generated, used and destroyed inside this job.
+  # =====================================================================
+
+  windows-key-screen-without-a-shell:
+    name: defect 1 - the Windows key screen, with no shell at all
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # THE STRUCTURAL HALF. The hosted runner HAS bash, so a behavioural
+      # assertion that the screen ran would have passed before the fix too.
+      # What cannot pass before the fix is the absence of a path that reports
+      # a skip and continues.
+      - name: the packager must have no way to skip the key screen
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # CODE ONLY, AND THE FILTER IS ITSELF ASSERTED. Both files explain the
+          # defect they close, at length and by quoting the message the old path
+          # printed, so a scan of the whole text fails on the EXPLANATION rather
+          # than on any behaviour. The <# help #> block and every `#` line come
+          # off first; a filter that removed too much would make the scan below
+          # vacuous, so the surviving line count is checked before it is used.
+          function Get-CodeLines([string]$Path, [int]$AtLeast) {
+            $raw = Get-Content -Raw $Path
+            $i = $raw.IndexOf('#>')
+            if ($i -ge 0) { $raw = $raw.Substring($i + 2) }
+            $code = @($raw -split "`r?`n" | Where-Object { $_ -notmatch '^\s*#' -and $_.Trim() })
+            if ($code.Count -lt $AtLeast) {
+              throw "only $($code.Count) code lines survived the filter for $Path (wanted >= $AtLeast); the scan would prove nothing"
+            }
+            Write-Host "  $Path : $($code.Count) code lines"
+            , $code
+          }
+
+          $pkg = Get-CodeLines 'scripts/package-testnet.ps1' 200
+          $pkgJoined = $pkg -join "`n"
+          if ($pkgJoined -match 'NOT SCREENED') {
+            throw 'package-testnet.ps1 still has a live path that reports NOT SCREENED and carries on'
+          }
+          # The screen must be dot-sourced unconditionally, at statement level,
+          # not from inside a conditional on a shell being found.
+          if ($pkgJoined -notmatch "(?m)^\. \(Join-Path \`$PSScriptRoot 'check-private-keys\.ps1'\)") {
+            throw 'package-testnet.ps1 does not dot-source check-private-keys.ps1 at statement level'
+          }
+
+          # And the screen itself must need nothing outside PowerShell.
+          $scr = Get-CodeLines 'scripts/check-private-keys.ps1' 40
+          $scrJoined = $scr -join "`n"
+          foreach ($bad in 'bash', 'sh\.exe', 'cmd\.exe', 'wsl', 'Start-Process', 'Invoke-Expression') {
+            if ($scrJoined -match $bad) {
+              throw "check-private-keys.ps1 reaches outside PowerShell in code ($bad)"
+            }
+          }
+          Write-Host 'PASS: no skip path, screen dot-sourced unconditionally, no external shell'
+
+      - name: minisign (pinned, publisher's release, hash-checked)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '2.0.1'
+          $want = 'c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9'
+          $zip = "$env:RUNNER_TEMP\minisign.zip"
+          Invoke-WebRequest -UseBasicParsing -OutFile $zip `
+            "https://github.com/jedisct1/minisign/releases/download/$ver/minisign-$ver-win64.zip"
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { Write-Error "minisign zip is $got, expected $want"; exit 1 }
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\minisign" -Force
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\minisign" -Recurse -Filter minisign.exe |
+                 Where-Object { $_.DirectoryName -match 'x86_64' } | Select-Object -First 1
+          if (-not $exe) { Write-Error 'no x86_64 minisign.exe in the archive'; exit 1 }
+          Add-Content $env:GITHUB_PATH $exe.DirectoryName
+          & $exe.FullName -v
+
+      # THE BEHAVIOURAL HALF. Every category the screen claims, each with its
+      # own stated reason, plus the two controls that keep the claim honest:
+      # a clean file must pass, and a file nobody can read must NOT pass.
+      - name: every category, each refused for its own reason
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $fx = Join-Path $env:RUNNER_TEMP 'keyfx'
+          $keys = Join-Path $env:RUNNER_TEMP 'keys'
+          New-Item -ItemType Directory -Force $fx, $keys | Out-Null
+
+          # A REAL minisign secret key, disposable: generated here, used here,
+          # destroyed in the final step. -W so no password is typed or stored,
+          # -E so it is Ed25519. Its secret contents are never printed.
+          minisign -G -W -E -p "$keys\fx.pub" -s "$keys\fx.key"
+          if ($LASTEXITCODE -ne 0) { Write-Error 'key generation failed'; exit 1 }
+          Copy-Item "$keys\fx.key" "$fx\renamed-secret.txt"
+
+          # Built from parts so this workflow file does not match the screen it
+          # is testing, the way sign-release.ps1 builds its own patterns.
+          $begin = '-----BEGIN RSA PRIVATE ' + 'KEY-----'
+          $end = '-----END RSA PRIVATE ' + 'KEY-----'
+          Set-Content -Encoding ascii "$fx\armoured.txt" @($begin, 'QUFBQQ==', $end)
+
+          # An unencrypted Veltris wallet store: magic, version 1, flag clear.
+          # Header bytes only -- there is no key in this fixture.
+          $v = New-Object byte[] 64
+          [Text.Encoding]::ASCII.GetBytes('VWLT').CopyTo($v, 0)
+          $v[4] = 1
+          [IO.File]::WriteAllBytes("$fx\ledger.dat", $v)
+
+          # A binary container. THE SAME BYTES under two names: refused by the
+          # name screen, invisible to the content screen. 8b in ci.yml's
+          # package-linux job is the Linux half of this pair.
+          $r = New-Object byte[] 512
+          [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($r)
+          [IO.File]::WriteAllBytes("$fx\leaked.p12", $r)
+          [IO.File]::WriteAllBytes("$fx\opaque.bin", $r)
+
+          Set-Content -Encoding ascii "$fx\clean.md" '# A document with no key material at all.'
+
+          $screen = Join-Path $PWD 'scripts\check-private-keys.ps1'
+          $failures = @()
+          function Check([string]$Label, [int]$WantCode, [string]$WantReason, [string[]]$Files) {
+            $out = & pwsh -NoProfile -ExecutionPolicy Bypass -File $screen @Files 2>&1 | Out-String -Width 4096
+            $code = $LASTEXITCODE
+            Write-Host "--- $Label (exit $code)"
+            $out -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { Write-Host "      $_" }
+            if ($code -ne $WantCode) {
+              $script:failures += "$Label : exit $code, wanted $WantCode"
+              return
+            }
+            if ($WantReason -and ($out -notmatch $WantReason)) {
+              $script:failures += "$Label : exit $WantCode but not for the stated reason ($WantReason)"
+              return
+            }
+            Write-Host "    PASS: $Label"
+          }
+
+          # 0 = clean. Without this every refusal below would also pass a screen
+          # that simply refuses everything.
+          Check 'a clean document' 0 '' @("$fx\clean.md")
+          Check 'a PEM private-key block' 1 'a PEM private-key block' @("$fx\armoured.txt")
+          Check 'a real secret key renamed to .txt' 1 'a minisign secret key' @("$fx\renamed-secret.txt")
+          Check 'an unencrypted wallet store, neutral name' 1 'wallet store that is not encrypted' @("$fx\ledger.dat")
+          Check 'a binary container, by name' 1 'named like private-key material \(\*\.p12\)' @("$fx\leaked.p12")
+          # THE NEGATIVE CONTROL: identical bytes, neutral name, must PASS.
+          Check 'the same bytes under a neutral name' 0 '' @("$fx\opaque.bin")
+
+          # MORE THAN ONE FILE AT A TIME. With a plain positional [string[]] the
+          # second path failed to bind, PowerShell exited 1, and every caller
+          # here reads 1 as "carries private-key material" -- a release with no
+          # key in it reported as carrying one, and only the first file ever
+          # read. Found locally 2026-12-30 before this was wired to anything.
+          Check 'several clean files at once' 0 '\b2 file\(s\) carry no private key' @("$fx\clean.md", "$fx\opaque.bin")
+          Check 'a key among clean files' 1 'a PEM private-key block' @("$fx\clean.md", "$fx\armoured.txt", "$fx\opaque.bin")
+
+          # AN UNREADABLE FILE IS NOT A CLEAN ONE, and it is not a key either:
+          # exit 3, its own code, so a caller can say which happened.
+          $sealed = "$fx\sealed.bin"
+          Set-Content -Encoding ascii $sealed 'x'
+          $acl = Get-Acl $sealed
+          $acl.SetAccessRuleProtection($true, $false)
+          foreach ($ace in @($acl.Access)) { [void]$acl.RemoveAccessRule($ace) }
+          $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+            'BUILTIN\Administrators', 'ReadAndExecute', 'Allow')))
+          Set-Acl -Path $sealed -AclObject $acl
+          $readable = $true
+          try { [void][IO.File]::ReadAllBytes($sealed) } catch { $readable = $false }
+          if ($readable) {
+            # The runner account is in Administrators, so it can still read it.
+            # Reaching here means the property was NOT tested, which is not a
+            # pass and is not reported as one.
+            Write-Host 'NOT VERIFIED: unreadable -- this account can read a file it has no ACE for'
+          }
+          else {
+            Check 'a file nobody can read' 3 'never screened' @($sealed)
+            Check 'unreadable among clean files' 3 'could not be screened' @("$fx\clean.md", $sealed)
+          }
+
+          if ($failures.Count -gt 0) {
+            Write-Host ''
+            $failures | ForEach-Object { Write-Host "FAIL: $_" }
+            Write-Error "$($failures.Count) of the key-screen controls did not hold"
+            exit 1
+          }
+          Write-Host ''
+          Write-Host 'PASS: every category refused for its own reason, clean files accepted, unreadable not passed'
+
+      # AND WITH NO SHELL ON PATH AT ALL. The claim is that the screen needs
+      # none; this is the attempt to show it rather than assert it. If bash is
+      # still reachable after PATH is cut back, the attempt FAILED to establish
+      # the condition and says so -- it does not report a pass it did not earn.
+      - name: the same screen with bash removed from PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $fx = Join-Path $env:RUNNER_TEMP 'keyfx'
+          $screen = Join-Path $PWD 'scripts\check-private-keys.ps1'
+          $pwshDir = Split-Path (Get-Command pwsh).Source
+          $env:PATH = $pwshDir
+          $stillThere = Get-Command bash -CommandType Application -ErrorAction SilentlyContinue
+          if ($stillThere) {
+            Write-Host "NOT VERIFIED: bash is still reachable at $($stillThere.Source) with PATH cut to $pwshDir,"
+            Write-Host '              so this step did not establish the no-shell condition. The source-level'
+            Write-Host '              control in the first step of this job is what stands.'
+            exit 0
+          }
+          Write-Host "no bash on PATH ($pwshDir only)"
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File $screen "$fx\armoured.txt"
+          $a = $LASTEXITCODE
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File $screen "$fx\clean.md"
+          $b = $LASTEXITCODE
+          if ($a -ne 1 -or $b -ne 0) {
+            Write-Error "with no shell the screen gave $a for a key and $b for a clean file; wanted 1 and 0"
+            exit 1
+          }
+          Write-Host 'PASS: with no shell on PATH the screen still finds a key and still clears a clean file'
+
+      - name: no key material may survive this job
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($d in 'keys', 'keyfx') {
+            Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP $d) -ErrorAction SilentlyContinue
+          }
+          $bad = @()
+          foreach ($r in @((Get-Location).Path, $env:RUNNER_TEMP) | Where-Object { $_ }) {
+            Write-Host "sweeping $r"
+            $bad += @(Get-ChildItem -LiteralPath $r -Recurse -Force `
+                        -Include '*.key','*.minisig2','*.pub','*.p12' -ErrorAction SilentlyContinue)
+          }
+          if ($bad.Count -gt 0) {
+            $bad | ForEach-Object { Write-Host $_.FullName }
+            Write-Error 'key material left behind'; exit 1
+          }
+          Write-Host 'no key files in the workspace or the runner temp'
+
   shell-lint:
     name: shellcheck every script a participant runs
     runs-on: ubuntu-latest
