@@ -1,0 +1,1 @@
+8ef203da21f72fa1d97f2a9bf28c28a7b8e339d5780cd7f669fc47150a0129d0 *veltris-testnet-fixture-linux-x86_64.tar.gz

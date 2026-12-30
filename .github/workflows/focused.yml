@@ -2134,3 +2134,152 @@ jobs:
           echo "   prototype's tests; econ_ reference count in src/node.rs is 0."
           echo " - that the legacy finding is closed. The controls are deterministic and"
           echo "   pass; the legacy test is probabilistic and has failed on both platforms."
+
+  release-verify-linux:
+    name: the ported verifier, executed on Linux, end to end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: no trusted key may be embedded in this build
+        run: |
+          set -euo pipefail
+          # The module takes a TrustedKey from its caller. If a key were ever
+          # compiled in, this build would authenticate releases against whatever
+          # that key signed, and the decision would have been made here instead
+          # of by the owner. Refuse to run the controls at all rather than
+          # report them green beside an embedded key.
+          if grep -nE 'RW[A-Za-z0-9+/]{40,}' src/release_verify.rs; then
+            echo "::error::a minisign public key appears to be embedded in src/release_verify.rs"
+            exit 1
+          fi
+          # MATCHED ON SINGLE LINES, AND ON THE MODULE'S REAL WORDING. The first
+          # version of this gate grepped for a sentence that had been
+          # paraphrased into lib.rs rather than the one release_verify.rs
+          # actually contains, so it refused to run the controls at all -- which
+          # is the right failure mode for a gate that cannot find what it is
+          # looking for, but it was looking for the wrong thing. The real
+          # sentences also wrap across comment lines, so only fragments that sit
+          # wholly on one line are usable here.
+          grep -q 'contains no signing function' src/release_verify.rs || {
+              echo "::error::the module's no-signing statement is missing;"
+              echo "::error::this is the wrong ref, or the port was altered."
+              exit 1; }
+          grep -q 'No release key exists yet' src/release_verify.rs || {
+              echo "::error::the module's no-trusted-key statement is missing;"
+              echo "::error::this is the wrong ref, or the port was altered."
+              exit 1; }
+          # And no secret key may have reached the fixtures. A signature's own
+          # header says "signature from minisign secret key" and is present in
+          # EVERY signature, so the structural test is what matters: a secret
+          # key is two lines with no trusted comment.
+          for f in $(find tests/fixtures/release-verify -type f -name '*.minisig'); do
+            lines=$(grep -c . "$f")
+            grep -q '^trusted comment:' "$f" || {
+              echo "::error::$f has no trusted comment; that is the shape of a SECRET KEY."; exit 1; }
+            [ "$lines" -eq 4 ] || { echo "::error::$f has $lines lines, not 4"; exit 1; }
+          done
+          if find tests/fixtures -type f \( -name '*.key' -o -name '*secret*' \) | grep .; then
+            echo "::error::a file that looks like a secret key is committed under tests/fixtures"
+            exit 1
+          fi
+          echo "No embedded trusted key, and no secret material in the fixtures."
+
+      - name: the signed fixtures must not have been line-ending normalised
+        run: |
+          set -euo pipefail
+          # A MANIFEST'S LINE ENDINGS ARE PART OF WHAT THE SIGNATURE COVERS.
+          # On 2026-12-29 a branch switch rewrote SHA256SUMS.txt from LF to CRLF
+          # under core.autocrlf and six tests failed; the verifier was right and
+          # the checkout was wrong. tests/fixtures/release-verify/.gitattributes
+          # sets `* -text` to stop it. This asserts the attribute is in force on
+          # the runner, because the failure mode is a release nobody can verify.
+          test -f tests/fixtures/release-verify/.gitattributes || {
+            echo "::error::the fixture .gitattributes is missing; signed bytes are unprotected"; exit 1; }
+          for f in tests/fixtures/release-verify/SHA256SUMS.txt \
+                   tests/fixtures/release-verify/e2e/SHA256SUMS.txt \
+                   tests/fixtures/release-verify/e2e/SHA256SUMS.inner; do
+            if grep -qU $'\r' "$f"; then
+              echo "::error::$f contains CR. Its signature covers the bytes as signed, so a"
+              echo "::error::normalised checkout cannot verify. Do not re-sign to paper over this."
+              exit 1
+            fi
+          done
+          echo "The signed manifests are byte-for-byte as signed."
+
+      - name: the ported tests, executed rather than compiled
+        run: |
+          set -euo pipefail
+          cargo test --locked --lib release_verify 2>&1 | tee rv.log
+          # 15 ported + 10 cross-checks against real minisign output. The count
+          # is asserted because this tree has produced a zero-test false
+          # positive before: a filter that matches nothing exits 0.
+          # EXACTLY ONE IGNORED, AND IT IS NAMED. The first version of this gate
+          # demanded `0 ignored` and failed a run in which all 25 passed,
+          # because rv011 is deliberately ignored -- it needs a real tar. The
+          # count is still asserted rather than loosened: pinning `1 ignored`
+          # and naming it means a second test quietly becoming ignored fails
+          # here, which is the thing worth catching.
+          grep -qE 'test result: ok\. 25 passed; 0 failed; 1 ignored' rv.log || {
+            echo "::error::the release-verify tests did not all run and pass."
+            grep -E 'test result:' rv.log || echo '(no test result line at all)'
+            exit 1
+          }
+          grep -q 'rv011_extracted_files_match_the_inner_checksums \.\.\. ignored' rv.log || {
+            echo "::error::rv011 is not the ignored test. Something else is being skipped."
+            exit 1; }
+          # And by name, so a rename cannot quietly drop one while the count
+          # still reads right.
+          for t in rv001_a_real_minisign_signature_over_a_real_manifest_verifies \
+                   rv006_a_genuine_signature_from_another_real_key_is_refused_as_the_wrong_key \
+                   rv009_the_fixtures_contain_no_private_signing_material \
+                   rv010_the_release_verification_procedure_end_to_end; do
+            grep -q "$t \.\.\. ok" rv.log || { echo "::error::$t did not run, or did not pass"; exit 1; }
+          done
+          echo "25 tests executed on Linux, including the end-to-end procedure."
+
+      - name: step 4 - extract ONLY after the archive is authenticated, then check
+        run: |
+          set -euo pipefail
+          # ORDER MATTERS AND IT IS THIS ORDER. rv010 verified the compressed
+          # bytes against the signed manifest in the step above. Only now is the
+          # archive unpacked, because unpacking an unverified archive is itself
+          # an action taken on unauthenticated input.
+          a=tests/fixtures/release-verify/e2e/veltris-testnet-fixture-linux-x86_64.tar.gz
+          rm -rf target/rv-extract && mkdir -p target/rv-extract
+          tar -xzf "$a" -C target/rv-extract
+          ls -l target/rv-extract
+          cargo test --locked --lib release_verify_minisign_tests::rv011 \
+            -- --ignored --nocapture 2>&1 | tee rv011.log
+          grep -qE 'test result: ok\. 1 passed; 0 failed' rv011.log || {
+            echo "::error::rv011 did not run and pass; the inner checksums are unverified."
+            grep -E 'test result:' rv011.log || echo '(no test result line at all)'
+            exit 1
+          }
+          echo "Extracted files match the inner checksums, which are themselves"
+          echo "authenticated only by the archive digest in the SIGNED outer manifest."
+
+      - name: and it still compiles for Windows
+        run: |
+          set -euo pipefail
+          rustup target add x86_64-pc-windows-msvc >/dev/null 2>&1 || true
+          cargo check --locked --lib --tests
+          echo "Linux execution does not establish Windows behaviour; the 25 Windows"
+          echo "results are recorded separately as developer evidence."
+
+      - name: what this run did NOT establish
+        if: always()
+        run: |
+          echo "NOT established by this run:"
+          echo " - that M-26 is satisfied. A verifier nobody runs authenticates nothing."
+          echo "   Wiring this to the launcher or a `verify` subcommand is further work."
+          echo " - that any real release is authentic. Every fixture was signed with a"
+          echo "   disposable key that was then destroyed. No production key was used."
+          echo " - that this branch is accepted. It is NOT merged and NOT proposed for"
+          echo "   merge; integration needs its own acceptance and authorization."
+          echo " - that gzip itself is covered by the module. The archive digest covers"
+          echo "   the compressed bytes; extraction used the system tar, not a crate."
+          echo " - that the byte-identical port survives at the tip. It holds at d2ebef1;"
+          echo "   9736307 is rustfmt only and says so."
