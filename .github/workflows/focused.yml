@@ -588,6 +588,53 @@ jobs:
             sign >/dev/null
           fi
 
+          # AND A CONTROL THAT MUST BE ACCEPTED. "Refuses everything" passes
+          # every refusal control above; 6b below is the one it would fail.
+          accepted() { # label
+            local label="$1" out code=0
+            out="$(sign 2>&1)" || code=$?
+            if [ "$code" -ne 0 ]; then
+              echo "$label: refused what it must accept" >&2
+              printf '%s\n' "$out" >&2; exit 1
+            fi
+            test -e "$dir/SHA256SUMS.txt.minisig" ||
+              { echo "$label: exit 0 but no signature was produced" >&2; exit 1; }
+            test ! -e "$dir/SHA256SUMS.txt.UNSIGNED" ||
+              { echo "$label: signed, but the UNSIGNED notice is still there" >&2; exit 1; }
+            echo "PASS: $label -- signed"
+          }
+
+          # 6a. A BINARY KEY CONTAINER, WHICH THE CONTENT SCREEN CANNOT SEE.
+          #     Controls 2-5 all plant PEM-or-minisign material, so none of them
+          #     could ever have found this one. check-private-keys.sh reads
+          #     three categories -- PEM armour, a minisign or signify secret key,
+          #     an unencrypted Veltris wallet store -- and a DER or PKCS#12
+          #     container carries none of those markers and is binary, so the
+          #     text categories skip it outright.
+          #
+          #     MEASURED, NOT ASSUMED. Against the frozen candidate's own
+          #     scripts/sign-release.sh on 2026-12-30 this exact input produced
+          #     "signed ... exit 0" with the .p12 in the release directory, while
+          #     sign-release.ps1 had refused it by name since 2026-12-27: the
+          #     same directory was refused on Windows and signed on Linux.
+          head -c 512 /dev/urandom >"$dir/leaked.p12"
+          refused "container-by-name" "named like private-key material"
+          rm -f "$dir/leaked.p12"
+          sign >/dev/null
+
+          # 6b. THE NEGATIVE CONTROL, AND IT IS WHAT MAKES 6a MEAN ANYTHING.
+          #     The SAME shape of bytes under a neutral name must still SIGN.
+          #     Refused here, the name screen is simply refusing too much and 6a
+          #     says nothing about names; signed here, the content screen
+          #     genuinely cannot see those bytes, which is exactly why a name
+          #     screen has to sit beside it. Control 3 keeps the other half
+          #     honest -- a REAL key renamed to NOTES.txt is still caught by
+          #     content -- so the name screen has not become the only defence.
+          head -c 512 /dev/urandom >"$dir/opaque.bin"
+          accepted "container-bytes-under-a-neutral-name"
+          rm -f "$dir/opaque.bin"
+          sign >/dev/null
+
           # 7. A SECRET KEY HANDED IN AS THE PUBLIC ONE, refused before signing.
           code=0
           out="$(./scripts/sign-release.sh --dir "$dir" --force \
