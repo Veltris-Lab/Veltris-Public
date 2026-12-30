@@ -93,6 +93,61 @@ version="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$root/Cargo.toml" | head 
 [ -n "$version" ] || die "could not read version from Cargo.toml" 2
 name="veltris-testnet-$version-linux-x86_64"
 
+# ---- what may be packaged, decided BEFORE anything is written ----------------
+# THE ORDER HERE IS THE POINT. This validation used to sit where the deployment
+# files are copied, by which time the binaries and every document had been
+# written. Focused run 52815159377 caught the Windows equivalent: the refusal
+# was correct and still left 28 files of a half-built bundle behind. A packager
+# that refuses should leave nothing, so the decision is made here and the
+# copying happens below.
+#
+# COPIED FROM A LIST, NOT A GLOB. The trees used to come from
+# `deploy/testnet/config/*` and friends, which ship whatever is on disk. Neither
+# the manifest nor the private-key screens closes that: the manifest proves a
+# file is listed and screened, which an unwanted file would also be, and the
+# screens are not universal (`.ppk`, `secring`, `.kdbx`, `.asc` are measured as
+# undetected). Shared with package-testnet.ps1 so the two bundles cannot
+# disagree about what the deployment files are.
+deploy_list="$root/scripts/deployment-files.txt"
+[ -f "$deploy_list" ] || die "scripts/deployment-files.txt is missing. It is the allowlist for the deployment trees; without it nothing is packaged, because a glob is what it replaced."
+
+deploy_wanted=()
+while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    [ -n "$line" ] && deploy_wanted+=("$line")
+done <"$deploy_list"
+[ "${#deploy_wanted[@]}" -gt 0 ] || die "scripts/deployment-files.txt lists no files. An empty allowlist would ship an empty deployment tree silently."
+
+# Every listed path must exist, so the list cannot rot unnoticed.
+deploy_absent=()
+for rel in "${deploy_wanted[@]}"; do
+    [ -f "$root/$rel" ] || deploy_absent+=("$rel")
+done
+if [ "${#deploy_absent[@]}" -gt 0 ]; then
+    die "deployment-files.txt lists ${#deploy_absent[@]} file(s) that are not in the tree: ${deploy_absent[*]}"
+fi
+
+# And the trees must contain nothing else. The whole tree is checked, Windows
+# subdirectory included -- a stray file there is just as wrong even though a
+# Linux bundle would not ship it.
+deploy_unexpected=()
+while IFS= read -r f; do
+    rel="${f#"$root"/}"
+    found=0
+    for want in "${deploy_wanted[@]}"; do
+        [ "$rel" = "$want" ] && { found=1; break; }
+    done
+    [ "$found" -eq 0 ] && deploy_unexpected+=("$rel")
+done < <(find "$root/deploy/testnet" "$root/deploy/public-testnet" -type f 2>/dev/null | LC_ALL=C sort)
+if [ "${#deploy_unexpected[@]}" -gt 0 ]; then
+    printf 'REFUSED: %d file(s) in the deployment trees are not on the reviewed allowlist:\n' \
+        "${#deploy_unexpected[@]}" >&2
+    printf '  %s\n' "${deploy_unexpected[@]}" >&2
+    die "Nothing is packaged. Either the file does not belong there -- delete it -- or it is a deliberate addition, in which case add it to scripts/deployment-files.txt in a reviewed commit that says what a participant needs it for."
+fi
+echo "allowlist  ${#deploy_wanted[@]} deployment file(s) named in scripts/deployment-files.txt, and the trees hold nothing else"
+
 mkdir -p "$out_dir"
 out_dir="$(cd "$out_dir" && pwd -P)"
 bundle="$out_dir/$name"
@@ -187,45 +242,11 @@ done
 # list is the rule -- it refuses everything it does not name. Shared with
 # package-testnet.ps1 so the two bundles cannot disagree about what deployment
 # files are.
-deploy_list="$root/scripts/deployment-files.txt"
-[ -f "$deploy_list" ] || die "scripts/deployment-files.txt is missing. It is the allowlist for the deployment trees; without it nothing is packaged, because a glob is what it replaced."
-
-deploy_wanted=()
-while IFS= read -r line || [ -n "$line" ]; do
-    line="${line%%#*}"
-    line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-    [ -n "$line" ] && deploy_wanted+=("$line")
-done <"$deploy_list"
-[ "${#deploy_wanted[@]}" -gt 0 ] || die "scripts/deployment-files.txt lists no files. An empty allowlist would ship an empty deployment tree silently."
-
-# Every listed path must exist, so the list cannot rot unnoticed.
-deploy_absent=()
-for rel in "${deploy_wanted[@]}"; do
-    [ -f "$root/$rel" ] || deploy_absent+=("$rel")
-done
-if [ "${#deploy_absent[@]}" -gt 0 ]; then
-    die "deployment-files.txt lists ${#deploy_absent[@]} file(s) that are not in the tree: ${deploy_absent[*]}"
-fi
-
-# And the trees must contain nothing else. An unexpected file FAILS the run rather
-# than being quietly skipped: a silent skip hides that somebody put it there. The
-# whole tree is checked, Windows subdirectory included -- a stray file there is
-# just as wrong even though a Linux bundle would not ship it.
-deploy_unexpected=()
-while IFS= read -r f; do
-    rel="${f#"$root"/}"
-    found=0
-    for want in "${deploy_wanted[@]}"; do
-        [ "$rel" = "$want" ] && { found=1; break; }
-    done
-    [ "$found" -eq 0 ] && deploy_unexpected+=("$rel")
-done < <(find "$root/deploy/testnet" "$root/deploy/public-testnet" -type f 2>/dev/null | LC_ALL=C sort)
-if [ "${#deploy_unexpected[@]}" -gt 0 ]; then
-    printf 'REFUSED: %d file(s) in the deployment trees are not on the reviewed allowlist:\n' \
-        "${#deploy_unexpected[@]}" >&2
-    printf '  %s\n' "${deploy_unexpected[@]}" >&2
-    die "Nothing is packaged. Either the file does not belong there -- delete it -- or it is a deliberate addition, in which case add it to scripts/deployment-files.txt in a reviewed commit that says what a participant needs it for."
-fi
+# The list was read and the trees were checked at the top of this script, before
+# anything was written -- deploy_wanted is already populated and already
+# verified. A refusal has to happen before the first install(1), not here.
+[ "${#deploy_wanted[@]}" -gt 0 ] ||
+    die "the deployment allowlist was not validated at the top of this script; the ordering that guarantees a clean refusal has been broken."
 
 # Copy exactly the listed paths, minus the Windows scripts, which a Linux bundle
 # does not carry. That exclusion is the ONE difference between the two platforms'

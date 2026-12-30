@@ -88,6 +88,61 @@ Write-Host "veltris - public testnet bundle"
 Write-Host "version    $version"
 Write-Host "out        $OutDir"
 
+# ---- what may be packaged, decided BEFORE anything is written ---------------
+# THE ORDER HERE IS THE POINT. The deployment allowlist used to be validated
+# where the deployment files are copied, about 180 lines below -- by which time
+# the binaries and every document had already been written. Focused run
+# 52815159377 caught that: the refusal was correct and still left 28 files of a
+# half-built bundle in the output directory. A packager that refuses should
+# leave nothing behind, so the decision is made here and the copying happens
+# later.
+$deployList = Join-Path $PSScriptRoot 'deployment-files.txt'
+if (-not (Test-Path $deployList)) {
+    throw "scripts/deployment-files.txt is missing. It is the allowlist for the deployment trees; without it nothing is packaged, because a recursive copy is what it replaced."
+}
+$deployWanted = @(
+    [System.IO.File]::ReadAllLines($deployList) |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -and -not $_.StartsWith('#') }
+)
+if ($deployWanted.Count -eq 0) {
+    throw "scripts/deployment-files.txt lists no files. An empty allowlist would ship an empty deployment tree silently."
+}
+
+# Every listed path must exist, so the list cannot rot unnoticed.
+$deployMissing = @($deployWanted | Where-Object { -not (Test-Path (Join-Path $root $_) -PathType Leaf) })
+if ($deployMissing.Count -gt 0) {
+    throw ("deployment-files.txt lists {0} file(s) that are not in the tree: {1}" -f
+        $deployMissing.Count, ($deployMissing -join ', '))
+}
+
+# And the trees must contain nothing else. An unexpected file FAILS the run
+# rather than being quietly skipped: a silent skip hides that somebody put it
+# there, which is the whole thing being guarded against.
+$deployFound = @()
+foreach ($dr in @('deploy/testnet', 'deploy/public-testnet')) {
+    $drPath = Join-Path $root $dr
+    if (Test-Path $drPath) {
+        $deployFound += @(
+            Get-ChildItem $drPath -Recurse -File -Force |
+                ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\', '/').Replace('\', '/') }
+        )
+    }
+}
+$deployUnexpected = @($deployFound | Where-Object { $deployWanted -notcontains $_ } | Sort-Object)
+if ($deployUnexpected.Count -gt 0) {
+    throw (@(
+        "REFUSED: {0} file(s) in the deployment trees are not on the reviewed allowlist:" -f $deployUnexpected.Count
+        $deployUnexpected | ForEach-Object { "  $_" }
+        ""
+        "Nothing is packaged. Either the file does not belong there -- delete it --"
+        "or it is a deliberate addition, in which case add it to"
+        "scripts/deployment-files.txt in a reviewed commit that says what a"
+        "participant needs it for."
+    ) -join "`n")
+}
+Write-Host "allowlist  $($deployWanted.Count) deployment file(s) named in scripts/deployment-files.txt, and the trees hold nothing else"
+
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'docs') | Out-Null
 # Everything below derives paths inside the bundle from $OutDir, so it must
@@ -228,51 +283,11 @@ foreach ($d in $docs) {
 # Neither can the private-key screens -- they are not universal, and `.ppk`,
 # `secring`, `.kdbx` and `.asc` are measured as undetected. A list refuses
 # everything it does not name, which is the property wanted here.
-$deployList = Join-Path $PSScriptRoot 'deployment-files.txt'
-if (-not (Test-Path $deployList)) {
-    throw "scripts/deployment-files.txt is missing. It is the allowlist for the deployment trees; without it nothing is packaged, because a recursive copy is what it replaced."
-}
-$deployWanted = @(
-    [System.IO.File]::ReadAllLines($deployList) |
-        ForEach-Object { $_.Trim() } |
-        Where-Object { $_ -and -not $_.StartsWith('#') }
-)
-if ($deployWanted.Count -eq 0) {
-    throw "scripts/deployment-files.txt lists no files. An empty allowlist would ship an empty deployment tree silently."
-}
-
-# Every listed path must exist, so the list cannot rot unnoticed.
-$deployMissing = @($deployWanted | Where-Object { -not (Test-Path (Join-Path $root $_) -PathType Leaf) })
-if ($deployMissing.Count -gt 0) {
-    throw ("deployment-files.txt lists {0} file(s) that are not in the tree: {1}" -f
-        $deployMissing.Count, ($deployMissing -join ', '))
-}
-
-# And the trees must contain nothing else. An unexpected file FAILS the run
-# rather than being quietly skipped: a silent skip hides that somebody put it
-# there, which is the whole thing being guarded against.
-$deployRoots = @('deploy/testnet', 'deploy/public-testnet')
-$deployFound = @()
-foreach ($dr in $deployRoots) {
-    $drPath = Join-Path $root $dr
-    if (Test-Path $drPath) {
-        $deployFound += @(
-            Get-ChildItem $drPath -Recurse -File -Force |
-                ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\', '/').Replace('\', '/') }
-        )
-    }
-}
-$deployUnexpected = @($deployFound | Where-Object { $deployWanted -notcontains $_ } | Sort-Object)
-if ($deployUnexpected.Count -gt 0) {
-    throw (@(
-        "REFUSED: {0} file(s) in the deployment trees are not on the reviewed allowlist:" -f $deployUnexpected.Count
-        $deployUnexpected | ForEach-Object { "  $_" }
-        ""
-        "Nothing is packaged. Either the file does not belong there -- delete it --"
-        "or it is a deliberate addition, in which case add it to"
-        "scripts/deployment-files.txt in a reviewed commit that says what a"
-        "participant needs it for."
-    ) -join "`n")
+# The list was read and the trees were checked at the top of this script, before
+# anything was written -- $deployWanted is already populated and already verified.
+# A refusal has to happen before the first Copy-Item, not here.
+if (-not $deployWanted -or $deployWanted.Count -eq 0) {
+    throw 'the deployment allowlist was not validated at the top of this script; the ordering that guarantees a clean refusal has been broken.'
 }
 
 # Copy exactly the listed paths.
