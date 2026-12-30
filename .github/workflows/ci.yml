@@ -1079,9 +1079,15 @@ jobs:
           # that refuses everything would pass the half above.
           cleanup
           trap - EXIT
-          ./scripts/package-testnet.sh --out-dir dist-allowlist-clean >/tmp/al.log 2>&1 || {
-            echo 'the packager refused a CLEAN tree' >&2; cat /tmp/al.log >&2; exit 1; }
-          grep -E 'deploy ' /tmp/al.log | sed 's/^/    /'
+          set +e
+          ./scripts/package-testnet.sh --out-dir dist-allowlist-clean >/tmp/al.log 2>&1
+          rc2=$?
+          set -e
+          # PRINT IT WHATEVER HAPPENED, for the reason the Windows half records:
+          # a filtered failure message leaves nothing to diagnose from.
+          echo '--- clean-tree packager output, in full ---'
+          sed 's/^/    /' /tmp/al.log
+          [ "$rc2" -eq 0 ] || { echo "the packager refused a CLEAN tree (exit $rc2)" >&2; exit 1; }
           grep -q 'each one named in scripts/deployment-files.txt' /tmp/al.log ||
             { echo 'the packager did not report copying from the allowlist' >&2; exit 1; }
           rm -rf dist-allowlist-clean
