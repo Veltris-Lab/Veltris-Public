@@ -111,7 +111,25 @@ These are architectural requirements, not aspirations:
 
 ## Current status
 
-Pre-release. The public testnet is not running, and there is no mainnet.
+**Updated 2026-12-31.**
+
+The public testnet `veltris-public-testnet-1` **exists**. Its genesis ceremony
+was held, it produced its first block, and that history is preserved:
+
+| | |
+| --- | --- |
+| network | `veltris-public-testnet-1` |
+| genesis | `005f52bbf8b19404486ab415fa43616e3b496f3f2f0d60f99cb3fccfce05a0ab` |
+| height reached | 1 |
+| issuance | 100 VLTR |
+| genesis allocation | **none** |
+
+**It is not currently running, no independent miner ever joined it, and its
+intended operating period was never completed.** Restoring that same network is
+prepared and awaiting authorization
+([procedure](docs/release/Public-Testnet-Activation-Procedure-2026-12-31.md)).
+No second public testnet will be created: starting a fresh one would erase the
+only real operating record this project has.
 
 **What exists and has been exercised:**
 
@@ -120,11 +138,13 @@ Pre-release. The public testnet is not running, and there is no mainnet.
   transactions and blocks over the connections it opens, which is what a node
   behind NAT needs; this is tested locally, **not yet across real NAT routers**.
 - **A wallet inside the node**, **encrypted at rest** with a passphrase when you
-  choose it: `veltris-node address` prints the payout address, `veltris-node
-  status` the balance, `veltris-node send` pays — the last two answered by the
-  running node. No separate wallet application, no HD derivation.
-- **The public testnet profile** — fair-launch genesis rules, real difficulty —
-  waiting for its genesis ceremony and its seed operators.
+  choose it. `veltris-node address` prints the payout address and
+  `veltris-node status` the balance. **`send` is refused on the public testnet**
+  — see below.
+- **A Windows participant package**, built and run end to end on 2026-12-31:
+  setup, wallet creation, environment check, start, CPU mining, status, the
+  read-only status surface, wallet backup, and recovery after an unclean stop.
+  **It is not signed.** It ships `SHA256SUMS.txt.UNSIGNED` and says so.
 - **Deployment** as a service with install, upgrade and rollback scripts,
   validated on **Debian 13**
   ([M3B report](docs/release/M3B-Linux-Validation-Report.md)).
@@ -135,13 +155,59 @@ Pre-release. The public testnet is not running, and there is no mainnet.
 
 **What does not exist yet, or has not been shown:**
 
-- The public testnet's genesis, its seed nodes, and a published seed list.
+- **Spending.** Participant transaction signing is not accepted, so the node
+  refuses to sign on the public testnet. You can mine, receive, read balances
+  and follow the chain. [SIGNING-TRUST.md](docs/SIGNING-TRUST.md) explains why
+  and exactly what would change it. **This is deliberate, not a missing
+  setting.**
+- A published seed list. The release carries none, so a node cannot find a peer
+  on its own yet.
 - Validation across separate hosts, real NAT routers and the open internet.
-- A published release, or the release-signing key.
+- A **signed** release, or any release-signing key.
 - GPU or pool mining for `veltris-node` — see [Mining](#mining).
-- Windows and macOS releases.
-- An independent external security audit.
-- Anything about mainnet.
+- A macOS release.
+- **An independent external security audit.** None has taken place. Internal and
+  AI-assisted review is not an audit and is not presented as one.
+- Any mainnet. `mainnet_launchable` is **false**, and the requirements that keep
+  it false are listed in [Mainnet-Criteria](docs/Mainnet-Criteria.md).
+
+### Decentralization, stated plainly
+
+When the testnet is restored it will start with **one bootstrap node, run by the
+project.** If it is down, the network is down. That is what a founder-operated
+start means, and it is not decentralization. The governance amendment of
+2026-12-31 moved the operator-count, independent-infrastructure and
+sustained-operation requirements to later milestones **and marked none of them
+satisfied**; see
+[Launch-Governance-Amendment-2026-12-31.md](docs/release/Launch-Governance-Amendment-2026-12-31.md),
+which records each amendment's accepted risk and the evidence still required.
+
+---
+
+## Taking part
+
+Nothing here asks for money and nothing here is promised in return. Test coins
+have no value, there is no sale, no allocation, no airdrop and no donation
+request. There is no reward for volunteering.
+
+**To mine**, once the testnet is restored and a bootstrap address is published:
+download the package for your system, run `veltris setup`, then `veltris doctor`,
+back up your wallet, get a peer address, and start with mining on. The whole
+path is in [START-HERE.md](START-HERE.md); it needs no Rust, no compiler, no
+VirtualBox and no Git. **Do not mine before you have a peer** — a node with
+nobody to talk to builds a private chain that is discarded the moment it
+connects.
+
+**To run a node without mining**, see [Run-a-Node](docs/Run-a-Node.md).
+
+**To review the code**, [the volunteer security review](#volunteer-security-review--open-now)
+is open and is the one thing this project most needs and least has. The
+limitations of what has been reviewed are stated in
+[KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) and
+[SECURITY-AUDIT.md](SECURITY-AUDIT.md).
+
+**To report a vulnerability**, follow [SECURITY.md](SECURITY.md). Please do not
+open a public issue for a security problem.
 
 ---
 
@@ -149,13 +215,19 @@ Pre-release. The public testnet is not running, and there is no mainnet.
 
 `veltris-node` mines on the CPU, one core, when started with `--mine` — **the
 only mining path for this release.** [Mine VLTR](docs/testnet/Mine-VLTR.md)
-walks through it.
+walks through it, and the packaged launcher does it for you.
+
+The node counts the nonces it tries and reports the running total as
+`hashes_attempted` on its read-only status page (`/status`, bound to this
+computer only). **It does not report a hashrate**; divide by `uptime_secs` if
+you want one. That page carries network and chain telemetry only — no address,
+no balance, no key.
 
 The repository also contains a CUDA implementation of VeltrisHash and external
 `miner`, `gpu-miner` and `pool` programs. **Those belong to the earlier
 prototype stack** ([below](#the-earlier-prototype-stack)) and speak an API that
-`veltris-node` does not serve: there is no GPU or pool mining for the public
-testnet.
+`veltris-node` does not serve: **there is no GPU or pool mining**, and a modern
+CPU is faster than a GPU on this proof of work anyway.
 
 ---
 
