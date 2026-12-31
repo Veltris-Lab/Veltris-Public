@@ -2406,3 +2406,325 @@ jobs:
           echo " - that run 52840893634 is void. Its Linux failure stands in the record"
           echo "   exactly as it was, and so does the advisory net-sim failure (S-46)."
           echo " - that one passing run closes an intermittent. It does not."
+
+  # ===== S-48: THE CORRECTED sq811, UNDER THE ACCOUNT THAT FAILED IT =========
+  #
+  # Acceptance run 52871029309 failed on windows-latest at
+  # src\econ_node\tests.rs:20996 with `PRECONDITION: the operation retired
+  # behind a tombstone: Os { code: 2, kind: NotFound }`. That is a PRECONDITION,
+  # not the property: the security assertion below it never executed, so
+  # sq811's property is NOT VERIFIED by that run rather than broken, and the
+  # run printed nothing that could say which half had broken.
+  #
+  # THE ENVIRONMENT IS THE POINT. That failure happened in the step named
+  # `cargo test under an isolated non-elevated account (Windows)`, which runs
+  # each test binary as a freshly created standard account, with a TEMP that
+  # account owns outright, at `--test-threads=2`. A run as the runner account
+  # with the runner's TEMP is a different environment and would not be an
+  # answer. This job reproduces that environment and nothing else about the
+  # acceptance.
+  #
+  # NOTHING IS RELAXED. The security assertion is untouched; the two
+  # preconditions are now MEASURED and printed, and this job demands the
+  # evidence lines rather than inferring them from an exit code.
+  sd648-sq811-windows:
+    name: S-48 - sq811's preconditions, under the account that failed it
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: the corrected instrument, as an isolated non-elevated account
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # 1. Compile as the runner, which owns the toolchain. Only the lib
+          #    binary: sq811 and its siblings all live in src\econ_node\tests.rs.
+          Write-Host '--- compiling the lib test binary as the runner account'
+          $json = cargo test --locked --lib --no-run --message-format=json 2>$null
+          if ($LASTEXITCODE -ne 0) { throw 'compilation failed; nothing was run.' }
+          $bins = @()
+          foreach ($line in $json) {
+            if (-not $line.StartsWith('{')) { continue }
+            try { $m = $line | ConvertFrom-Json } catch { continue }
+            if ($m.reason -eq 'compiler-artifact' -and $m.executable -and $m.profile.test) {
+              $bins += $m.executable
+            }
+          }
+          $bins = @($bins | Sort-Object -Unique)
+          # The path comes from cargo's own output, never from globbing
+          # target\debug\deps: a glob picks up a stale binary and reports a pass
+          # for code that is no longer here.
+          if ($bins.Count -ne 1) { throw "expected exactly one lib test binary, cargo named $($bins.Count)." }
+          $bin = $bins[0]
+          Write-Host "--- $bin"
+
+          # 2. The same isolated standard account the acceptance step builds.
+          #    The password is generated here, used here, and never printed or
+          #    persisted; Windows needs something to authenticate a logon with.
+          $raw = New-Object byte[] 32
+          [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($raw)
+          $pw = [Convert]::ToBase64String($raw) + '!Aa9'
+          $sec = ConvertTo-SecureString $pw -AsPlainText -Force
+          $acct = 'vxsq811'
+          Get-LocalUser -Name $acct -ErrorAction SilentlyContinue | Remove-LocalUser -ErrorAction SilentlyContinue
+          New-LocalUser -Name $acct -Password $sec -AccountNeverExpires -PasswordNeverExpires `
+                        -UserMayNotChangePassword -Description 'Veltris focused: sq811 unelevated' | Out-Null
+          Add-LocalGroupMember -Group 'Users' -Member $acct -ErrorAction SilentlyContinue
+          $inAdmin = (Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue |
+                      Where-Object { $_.Name -like "*\$acct" })
+          if ($inAdmin) { throw "$acct ended up in Administrators; that would defeat the purpose of this job." }
+          $sid = (Get-LocalUser -Name $acct).SID
+          Write-Host "--- created $acct ($($sid.Value)), member of Users only"
+
+          $ws = $env:GITHUB_WORKSPACE
+          $a = Get-Acl -Path $ws
+          $a.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $sid, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+          Set-Acl -Path $ws -AclObject $a
+
+          $tmp = Join-Path $env:RUNNER_TEMP 'vxsq811-temp'
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $t = Get-Acl -Path $tmp
+          $t.SetAccessRuleProtection($true, $false)
+          foreach ($r in @($t.Access)) { [void]$t.RemoveAccessRule($r) }
+          $t.SetOwner($sid)
+          $t.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+          Set-Acl -Path $tmp -AclObject $t
+          $t = Get-Acl -Path $tmp
+          if (-not $t.AreAccessRulesProtected) { throw "the test account's TEMP still inherits." }
+          if ($t.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
+            throw "the test account's TEMP is not owned by that account."
+          }
+          Write-Host "--- $tmp : owner $acct, inheritance broken, $($t.Access.Count) ACE(s)"
+
+          # 3. Three runs as that account, at the acceptance step's thread count.
+          $cred = New-Object System.Management.Automation.PSCredential($acct, $sec)
+          $i = 0
+          function Invoke-AsAccount([string]$label, [string]$filterArgs) {
+            $script:i++
+            $n = $script:i
+            $out = Join-Path $env:RUNNER_TEMP "sq811-$n.out"
+            $err = Join-Path $env:RUNNER_TEMP "sq811-$n.err"
+            $wrap = Join-Path $env:RUNNER_TEMP "sq811-$n.cmd"
+            @(
+              '@echo off',
+              "set TEMP=$tmp",
+              "set TMP=$tmp",
+              "cd /d `"$ws`"",
+              "`"$bin`" $filterArgs"
+            ) | Set-Content -Path $wrap -Encoding ascii
+            $acl2 = Get-Acl -Path $wrap
+            $acl2.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'ReadAndExecute', 'Allow')))
+            Set-Acl -Path $wrap -AclObject $acl2
+            Write-Host "--- [$label] $filterArgs"
+            $p = Start-Process -FilePath $wrap -Credential $cred -Wait -PassThru `
+                               -RedirectStandardOutput $out -RedirectStandardError $err `
+                               -WindowStyle Hidden
+            # Write-Host, not the pipeline: anything written to output here
+            # would be returned alongside the hashtable and silently corrupt it.
+            $text = ''
+            if (Test-Path $out) {
+              $text = (Get-Content $out -Raw)
+              Get-Content $out | ForEach-Object { Write-Host "    $_" }
+            }
+            if ((Test-Path $err) -and (Get-Item $err).Length -gt 0) {
+              Get-Content $err | ForEach-Object { Write-Host "    [stderr] $_" }
+              $text = $text + "`n" + (Get-Content $err -Raw)
+            }
+            return @{ code = $p.ExitCode; text = $text }
+          }
+
+          # 3a. THE TEST THAT FAILED, with its diagnostics shown.
+          $r1 = Invoke-AsAccount 'sq811' 'sq811_a_failed_answer_is_not_a_measurement_that_nothing_was_signed --exact --test-threads=2 --nocapture'
+          # 3b + 3c. The sibling controls, which share the fixture. sq7* reaches
+          #    sq720/sq723/sq741/sq750/sq753/sq78x/sq79x and sq8* reaches
+          #    sq80x/sq81x/sq83x/sq87x -- every one of the 24 sites that plants
+          #    `0..=MAX_RESULTS_KEPT`, and more besides. Deliberately broader
+          #    than the 24: a control that stops controlling is the thing to
+          #    catch, and naming only the 24 would miss its neighbours.
+          $r2 = Invoke-AsAccount 'siblings sq7*' 'sq7 --test-threads=2'
+          $r3 = Invoke-AsAccount 'siblings sq8*' 'sq8 --test-threads=2'
+
+          # 4. Remove the account whatever happened, so no logon identity is
+          #    left behind on the image.
+          Remove-LocalUser -Name $acct -ErrorAction SilentlyContinue
+          Write-Host "--- removed $acct"
+
+          # 5. THE VERDICT, read from the output rather than from exit codes
+          #    alone. An exit code of 0 with no test executed is a zero-test
+          #    false positive and is refused here.
+          $bad = @()
+          foreach ($pair in @(@('sq811', $r1), @('sq7*', $r2), @('sq8*', $r3))) {
+            $label = $pair[0]; $r = $pair[1]
+            $line = ([regex]::Matches($r.text, 'test result:.*')) | ForEach-Object { $_.Value }
+            Write-Host "--- $label exit=$($r.code)"
+            if (-not $line) { $bad += "$label produced no 'test result:' line at all"; continue }
+            foreach ($l in $line) { Write-Host "    $l" }
+            $m = [regex]::Match($r.text, 'test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored')
+            if (-not $m.Success) { $bad += "$label : could not parse its result line"; continue }
+            $passed = [int]$m.Groups[1].Value
+            $failed = [int]$m.Groups[2].Value
+            if ($passed -eq 0) { $bad += "$label ran 0 tests; refusing to call that a pass" }
+            if ($failed -ne 0) { $bad += "$label had $failed failing test(s)" }
+            if ($r.code -ne 0) { $bad += "$label exited $($r.code)" }
+          }
+
+          # THE TWO PRECONDITIONS, MEASURED. Not 'the test passed, so they must
+          # have held' -- the line prints the actual counts.
+          $pre = [regex]::Match($r1.text, 'SD648 PRECONDITIONS MET: results=(\d+) cap=(\d+) topped_up=(\d+) oldest_is_subject=(\w+)')
+          if (-not $pre.Success) {
+            $bad += 'sq811 did not print SD648 PRECONDITIONS MET, so nothing is established about either precondition'
+          } else {
+            $results_n = [int]$pre.Groups[1].Value
+            $cap = [int]$pre.Groups[2].Value
+            $topped = [int]$pre.Groups[3].Value
+            $oldest = $pre.Groups[4].Value
+            Write-Host "--- PRECONDITION 1: $results_n results against a cap of $cap (over the cap: $($results_n -gt $cap))"
+            Write-Host "--- PRECONDITION 2: the answer under test is the oldest entry: $oldest"
+            Write-Host "--- the measured top-up added $topped extra answers to get there"
+            if ($results_n -le $cap) { $bad += "the directory was NOT over the cap ($results_n vs $cap); the prune evicts nothing and the assertion would test nothing" }
+            if ($oldest -ne 'true') { $bad += 'the answer under test was not the oldest entry; the evicted prefix never reaches it' }
+            if ($topped -gt 0) {
+              Write-Host "::notice::THE CORRECTION WAS LOAD-BEARING HERE: the fixed filler count left the"
+              Write-Host "::notice::directory at or under the cap, and the measured top-up is what got it"
+              Write-Host "::notice::over. That is the mechanism sq723's note records, now OBSERVED on this"
+              Write-Host "::notice::platform rather than argued from source."
+            } else {
+              Write-Host "::notice::The top-up added nothing on this run, so the fixed count happened to"
+              Write-Host "::notice::suffice here. That does NOT establish that it sufficed in 52871029309,"
+              Write-Host "::notice::and it does not identify the cause of that failure."
+            }
+          }
+
+          # AND THAT THE SECURITY PROPERTY WAS ACTUALLY JUDGED.
+          $asserted = [regex]::Match($r1.text, 'SD648 SECURITY ASSERTION REACHED AND HELD: tombstone signing=(\S+)')
+          if (-not $asserted.Success) {
+            $bad += 'sq811 never printed that the security assertion was reached; its property is NOT VERIFIED by this job'
+          } else {
+            Write-Host "--- SECURITY ASSERTION REACHED, tombstone signing=$($asserted.Groups[1].Value)"
+            Write-Host "--- a terminal Failed answer was therefore NOT promoted to a never-signed measurement"
+          }
+
+          if ($bad.Count -gt 0) {
+            foreach ($b in $bad) { Write-Host "::error::$b" }
+            throw "S-48 focused verification FAILED: $($bad.Count) problem(s) above."
+          }
+          Write-Host 'S-48 focused verification passed, with both preconditions measured and the security assertion shown to have been reached.'
+
+      - name: what this job did NOT establish
+        if: always()
+        run: |
+          echo "NOT established by this job:"
+          echo " - the CAUSE of the failure in acceptance run 52871029309. Three mechanisms"
+          echo "   produce a missing tombstone and that run printed nothing that separates"
+          echo "   them. S-48 stays OPEN until a failure names its own mechanism."
+          echo " - that the finding cannot recur. 23 of the 24 sibling sites still plant a"
+          echo "   fixed filler count; only sq723 and sq811 measure it. That shared fixture"
+          echo "   limitation is RECORDED, and the siblings are not swept."
+          echo " - anything about resource contention, which is asserted nowhere here because"
+          echo "   no run has produced evidence for it."
+          echo " - anything about Linux, or about the relay intermittent, or about S-46."
+          echo " - acceptance. This is a focused control under one step's environment, not a"
+          echo "   regression, and it authorizes nothing."
+        shell: bash
+
+  # ===== THE RELAY INTERMITTENT: THE LEDGER OF THE PAIR UNDER TEST ===========
+  #
+  # `a_running_node_answers_send_with_the_right_exit_codes_and_relays_it` has
+  # failed on hosted Linux four times, always with one string:
+  # `A never became ready: not-synchronized: no peer has answered within 300s`.
+  # The pair's own state at the moment it gave up was never recorded, so every
+  # failure could only be attributed to the open intermittent.
+  #
+  # SD645 IS NOT AN ANSWER ABOUT THAT PAIR. It passed in the same test binary
+  # as the fourth failure, which rules out a blanket inability to peer on that
+  # host and says nothing about the two processes that actually failed.
+  #
+  # THREE ATTEMPTS, DECLARED IN ADVANCE, AND THE JOB FAILS WHEN THE TEST FAILS.
+  # Three is the bound: this is not a rerun-until-green. Each attempt prints
+  # the full ledger whether it passes or fails, and on a panic the nodes' own
+  # logs are printed too -- the first time they will have been read at all.
+  #
+  # NO THRESHOLD IS TOUCHED. The 60s deadline, the refusal classes, the exit
+  # codes and the mempool check are exactly as they were.
+  sd650-relay-ledger:
+    name: relay intermittent - ledger (attempt ${{ matrix.attempt }} of 3)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: build the node the test spawns
+        run: cargo build --locked --bin veltris-node
+
+      - name: the relay test, with its own pair's ledger
+        run: |
+          set -uo pipefail
+          # THE TEST ALONE. sd645 is deliberately NOT run first: its result is
+          # not evidence about this pair and running it would invite exactly the
+          # inference this job exists to stop making.
+          set +e
+          cargo test --locked --test econ_node_send \
+            a_running_node_answers_send_with_the_right_exit_codes_and_relays_it \
+            -- --exact --nocapture 2>&1 | tee relay.log
+          rc=${PIPESTATUS[0]}
+          set -e
+
+          echo "=== THE TEN OBSERVABLES, AS THE PAIR REPORTED THEM ==============="
+          grep -E '^(SD650|    [ab]\||--- node log|kept for inspection|node log )' relay.log \
+            || echo '(no ledger lines; the test did not reach its wait loop)'
+          echo "=== END OF LEDGER ==============================================="
+
+          echo "attempt ${{ matrix.attempt }}: cargo exit $rc"
+          if [ "$rc" -eq 0 ]; then
+            grep -qE 'test result: ok\. 1 passed; 0 failed' relay.log || {
+              echo "::error::exit 0 without the one test running; refusing a zero-test pass."
+              grep -E 'test result:' relay.log || echo '(no test result line at all)'
+              exit 1
+            }
+            echo "::notice::attempt ${{ matrix.attempt }} PASSED. One passing attempt does not close an"
+            echo "::notice::intermittent and nothing here should be read as closing it."
+            exit 0
+          fi
+
+          # IT FAILED. Say which leg, from the ledger, not from a guess.
+          if grep -q 'A never became ready' relay.log; then
+            echo "::error::READINESS LEG: A refused to spend because it had not heard from B inside"
+            echo "::error::60s. The property -- exit codes and relay -- is NOT VERIFIED by this"
+            echo "::error::attempt and is NOT failed. Read last_peer_answered_secs first: null"
+            echo "::error::throughout means no peer ever answered A; a number with"
+            echo "::error::synchronized=false means A heard from B and still refused."
+          elif grep -q 'B never received the payment' relay.log; then
+            echo "::error::RELAY LEG: A accepted and signed the payment -- exit 0 with a txid -- and"
+            echo "::error::it never reached B's mempool. This is a DIFFERENT finding from every"
+            echo "::error::hosted failure recorded so far, and a far more serious one."
+          else
+            echo "::error::NEITHER KNOWN LEG. The failure is somewhere else in this test; the"
+            echo "::error::panic below is the finding and must not be filed under the relay"
+            echo "::error::intermittent."
+          fi
+          grep -E 'panicked|assertion|EXITED|test result:' relay.log | head -n 40 || true
+          exit 1
+
+      - name: what this attempt did NOT establish
+        if: always()
+        run: |
+          echo "NOT established by this attempt:"
+          echo " - that the relay intermittent is resolved. It is OPEN, and a bounded"
+          echo "   three-attempt probe cannot close it whatever it shows."
+          echo " - that two nodes on SEPARATE HOSTS peer. Both ran on one runner over"
+          echo "   loopback; the multihost relay finding is untouched."
+          echo " - anything about S-38, which is readiness as a PREREQUISITE of a separate"
+          echo "   probe, or about S-46, which is the advisory net-sim convergence failure"
+          echo "   in the simulations job and is a different network-validation finding."
+          echo " - that the connections counter is correct. It reads 0 while peering works."

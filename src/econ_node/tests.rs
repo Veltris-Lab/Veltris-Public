@@ -21067,6 +21067,19 @@ fn sq811_a_failed_answer_is_not_a_measurement_that_nothing_was_signed() {
          prefix the cap evicts does not reach it. The order begins {:?}",
         &order[..order.len().min(3)]
     );
+    // SD648 EVIDENCE, PRINTED ON SUCCESS TOO. A hosted run that passes tells
+    // the reader nothing about WHICH preconditions it met, and both of them
+    // were asserted only a moment ago against values no log ever carried. The
+    // focused Windows job greps for this line, so a pass is evidence that the
+    // directory really was over the cap and the answer under test really was
+    // its oldest entry -- not an inference from an exit code.
+    println!(
+        "SD648 PRECONDITIONS MET: results={} cap={} topped_up={} oldest_is_subject={}",
+        order.len(),
+        send_req::MAX_RESULTS_KEPT,
+        topped_up,
+        order.first().map(String::as_str) == Some(id.as_str())
+    );
     let late = unix_now() + send_req::REQUEST_TTL_SECS + 1;
     a.process_send_requests(late).unwrap();
 
@@ -21112,6 +21125,17 @@ fn sq811_a_failed_answer_is_not_a_measurement_that_nothing_was_signed() {
         !tomb.signing.proves_non_execution(),
         "and nothing derived from it may license a claim of non-execution: \
          {tomb:?}"
+    );
+    // AND THAT THE SECURITY PROPERTY WAS ACTUALLY JUDGED. In acceptance run
+    // 52871029309 this test failed at a PRECONDITION, so the two assertions
+    // above never executed and the property was NOT VERIFIED rather than
+    // broken. Nothing in that run could show the difference. This line can:
+    // it is printed only after both assertions have held.
+    println!(
+        "SD648 SECURITY ASSERTION REACHED AND HELD: tombstone signing={:?} \
+         proves_non_execution={}",
+        tomb.signing,
+        tomb.signing.proves_non_execution()
     );
 
     // ---- AND THE REPLY THAT COMES OUT OF IT ----------------------------

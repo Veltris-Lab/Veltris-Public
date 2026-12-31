@@ -134,6 +134,33 @@ impl Drop for Running {
         }
         if std::thread::panicking() {
             eprintln!("kept for inspection: {}", self.root.display());
+            // SD650: ON A HOSTED RUNNER NOBODY EVER SEES THAT DIRECTORY. All
+            // four hosted failures of the relay test printed the path and the
+            // machine was destroyed minutes later, so the nodes' own logs --
+            // the one place a dial, a refusal or a disconnect is written down
+            // -- have never once been read. Print their tails instead of
+            // naming a directory that no longer exists.
+            for name in ["b", "a"] {
+                let log = self.root.join(name).join("node.log");
+                if !log.exists() {
+                    continue;
+                }
+                match std::fs::read_to_string(&log) {
+                    Err(e) => eprintln!("node log {name}: unreadable ({e})"),
+                    Ok(body) => {
+                        let lines: Vec<&str> = body.lines().collect();
+                        let from = lines.len().saturating_sub(60);
+                        eprintln!(
+                            "--- node log {name}: {} lines, last {}:",
+                            lines.len(),
+                            lines.len() - from
+                        );
+                        for l in &lines[from..] {
+                            eprintln!("    {name}| {l}");
+                        }
+                    }
+                }
+            }
         } else {
             let _ = std::fs::remove_dir_all(&self.root);
         }
@@ -385,6 +412,65 @@ fn sd645_two_nodes_on_this_host_peer_before_the_relay_test_is_judged() {
     }
 }
 
+/// SD650 -- ONE LINE OF WHAT A NODE ITSELF REPORTS, FOR THE LEDGER BELOW.
+///
+/// Every field here comes from `/status` as `Observation::status_json` emits
+/// it. None of it is inferred and none of it is asserted on: the point is that
+/// a failure of the relay test can name a mechanism instead of leaving one
+/// string behind.
+fn observables(tag: &str, observe: u16, elapsed: f64) -> String {
+    match status_body(observe) {
+        None => format!(
+            "{elapsed:>5.1}s {tag}: /status DID NOT ANSWER -- the observe listener is not up, \
+             or the process is gone; read the liveness column before anything else"
+        ),
+        Some(body) => format!(
+            "{elapsed:>5.1}s {tag}: synchronized={} height={:?} connections={:?} \
+             header_pulls_answered={:?} last_peer_answered_secs={} \
+             relay_sessions_completed={:?} mempool_txs={:?} peers_configured={:?} \
+             uptime_secs={:?}",
+            body.contains("\"synchronized\":true"),
+            status_u64(&body, "height"),
+            status_u64(&body, "connections"),
+            status_u64(&body, "header_pulls_answered"),
+            if body.contains("\"last_peer_answered_secs\":null") {
+                String::from("null(NO PEER HAS EVER ANSWERED)")
+            } else {
+                format!("{:?}", status_u64(&body, "last_peer_answered_secs"))
+            },
+            status_u64(&body, "relay_sessions_completed"),
+            status_u64(&body, "mempool_txs"),
+            status_u64(&body, "peers_configured"),
+            status_u64(&body, "uptime_secs"),
+        ),
+    }
+}
+
+/// Whether a port accepts at all, which is listener readiness and nothing
+/// more. A port that accepts while `/status` stays silent is a node that has
+/// bound its socket and not finished starting; a port that refuses is a node
+/// that never bound it or has died. The two are told apart by the liveness
+/// column, not by this.
+fn accepting(port: u16) -> bool {
+    TcpStream::connect(("127.0.0.1", port)).is_ok()
+}
+
+/// Whether each child is still running, and with what code if not. A relay
+/// failure whose node EXITED is a crash, and reporting it as the same
+/// intermittent as a node that ran the whole window and never synchronized
+/// would merge two different findings.
+fn liveness(children: &mut [Child], names: &[&str]) -> String {
+    let mut out = Vec::new();
+    for (c, n) in children.iter_mut().zip(names) {
+        out.push(match c.try_wait() {
+            Ok(None) => format!("{n}=running"),
+            Ok(Some(st)) => format!("{n}=EXITED({:?})", st.code()),
+            Err(e) => format!("{n}=unknown({e})"),
+        });
+    }
+    out.join(" ")
+}
+
 #[test]
 fn a_running_node_answers_send_with_the_right_exit_codes_and_relays_it() {
     let root = scratch("live");
@@ -404,6 +490,34 @@ fn a_running_node_answers_send_with_the_right_exit_codes_and_relays_it() {
     running.children.push(start(&b));
     running.children.push(start(&a));
 
+    // ===== SD650: THE LEDGER OF *THIS* PAIR ==============================
+    //
+    // This test has failed on hosted Linux four times and every failure left
+    // exactly one string behind: `A never became ready: not-synchronized: no
+    // peer has answered within 300s`. Nothing about the pair's own state at
+    // the moment it gave up was ever recorded, so each failure could only be
+    // attributed to the open intermittent and never to a mechanism.
+    //
+    // SD645 IS NOT EVIDENCE ABOUT THIS PAIR. It measures the same topology
+    // separately and passed in the same test binary as the fourth failure,
+    // which is worth knowing and is NOT readiness of these two processes:
+    // different ports, different start times, a different runner minute. So
+    // the ledger below is read from the pair under test, on every iteration
+    // of its own wait.
+    //
+    // NOTHING HERE CHANGES WHAT THE TEST REQUIRES. The 60s deadline, the exit
+    // codes, the refusal classes and the mempool check are untouched; only
+    // what is printed when they are not met. This fixture does not mine --
+    // `init` sets `mining.enabled = false` and `fund` pays from the published
+    // private-testnet genesis allocation -- so block availability here is the
+    // genesis block, and `height` is RECORDED rather than waited on.
+    let mut ledger: Vec<String> = vec![format!(
+        "pair under test: A observe={} p2p={} relay={} | B observe={} p2p={} relay={} \
+         | mining disabled in this fixture; A's funds are the genesis allocation",
+        p[5], p[3], p[4], p[2], p[0], p[1]
+    )];
+    let began = Instant::now();
+
     // Until A has heard from B it refuses, with the reason, and exits 1.
     let deadline = Instant::now() + Duration::from_secs(60);
     let sent = loop {
@@ -411,16 +525,57 @@ fn a_running_node_answers_send_with_the_right_exit_codes_and_relays_it() {
             &["send", "--to", &to, "--amount", "2.5", "--wait", "20"],
             &a,
         );
-        if out.status.code() == Some(0) {
+        let el = began.elapsed().as_secs_f64();
+        let code = out.status.code();
+        let first = text(&out.stderr)
+            .lines()
+            .next()
+            .unwrap_or("(no stderr)")
+            .trim()
+            .to_string();
+        ledger.push(format!(
+            "{el:>5.1}s submission: send exit={code:?} first-stderr-line={first}"
+        ));
+        ledger.push(format!(
+            "{} | listeners A p2p={} relay={} observe={}",
+            observables("A", p[5], el),
+            accepting(p[3]),
+            accepting(p[4]),
+            accepting(p[5])
+        ));
+        ledger.push(format!(
+            "{} | listeners B p2p={} relay={} observe={}",
+            observables("B", p[2], el),
+            accepting(p[0]),
+            accepting(p[1]),
+            accepting(p[2])
+        ));
+        ledger.push(format!(
+            "{el:>5.1}s processes: {}",
+            liveness(&mut running.children, &["B", "A"])
+        ));
+        if code == Some(0) {
             break out;
         }
         let err = text(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert_eq!(out.status.code(), Some(1), "{err}\n{}", ledger.join("\n"));
         assert!(
             err.contains("not-synchronized") || err.contains("not running"),
-            "only readiness may refuse this: {err}"
+            "only readiness may refuse this: {err}\n{}",
+            ledger.join("\n")
         );
-        assert!(Instant::now() < deadline, "A never became ready: {err}");
+        assert!(
+            Instant::now() < deadline,
+            "A never became ready: {err}\n\
+             SD650 LEDGER OF THE PAIR UNDER TEST -- read it before attributing this to the \
+             open relay intermittent, and do not raise the deadline. If \
+             `last_peer_answered_secs` stayed null throughout, NO PEER EVER ANSWERED A and \
+             the question is what B did; if it is a number while `synchronized` stayed \
+             false, A DID hear from B and still refused to spend, which is a different \
+             mechanism. If either process EXITED, this is a crash and not an intermittent. \
+             `connections` is not a liveness signal and reads 0 even when peering works.\n{}",
+            ledger.join("\n")
+        );
         std::thread::sleep(Duration::from_millis(500));
     };
     let stdout = text(&sent.stdout);
@@ -429,9 +584,34 @@ fn a_running_node_answers_send_with_the_right_exit_codes_and_relays_it() {
 
     // Out through the connection A opened, into B's mempool.
     let deadline = Instant::now() + Duration::from_secs(60);
+    let mut spins = 0usize;
     while mempool_txs(p[2]).unwrap_or(0) < 1 {
-        assert!(Instant::now() < deadline, "B never received the payment");
+        // Every fourth spin, so a 60s wait leaves a readable ledger rather
+        // than 240 lines of it.
+        if spins % 4 == 0 {
+            ledger.push(observables(
+                "B(relay leg)",
+                p[2],
+                began.elapsed().as_secs_f64(),
+            ));
+        }
+        spins += 1;
+        assert!(
+            Instant::now() < deadline,
+            "B never received the payment. A ACCEPTED AND SIGNED IT -- exit 0 with a txid, \
+             above -- so this is the relay leg on its own and NOT the readiness refusal that \
+             every hosted failure of this test has reported so far. They are different \
+             findings and must not be recorded as one.\n{}",
+            ledger.join("\n")
+        );
         std::thread::sleep(Duration::from_millis(250));
+    }
+    // PRINTED ON SUCCESS TOO. A pair that becomes ready at 1s and one that
+    // becomes ready at 55s are different facts about this fixture, and only
+    // one of them is comfortable on a runner whose load varies.
+    println!("SD650 ledger of the pair under test:");
+    for line in &ledger {
+        println!("SD650   {line}");
     }
 
     // A refusal is exit 1 with its class.
