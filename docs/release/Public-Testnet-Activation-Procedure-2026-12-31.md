@@ -38,7 +38,7 @@ and it did not make the network ready. See
 
 ## 1. Pre-activation gates
 
-Every gate is **pass or stop**. A gate that cannot be evaluated is a stop, not a
+Every gate is **pass or stop**, except G8, which was amended on 2026-12-31 into a recording obligation and no longer blocks activation. A gate that cannot be evaluated is a stop, not a
 pass — "not verified" has never been a synonym for "fine". The status column is
 as of 2026-12-31 and must be re-evaluated at the time of activation, because
 several of these can regress.
@@ -122,16 +122,31 @@ in the project: a held port was reported as a running node.
 answers HTTP/1.1, and `init --observe` now switches it on for participants —
 but no bootstrap is running.
 
-### G8 — A participant who is not the owner can synchronize from it
+### G8 — Independent synchronization — RECORDED WHEN IT HAPPENS, NOT A GATE
 
-This is the gate the whole restoration is for, and it is the one that cannot be
-satisfied on this computer. A second VM here is not an independent operator.
+**Amended 2026-12-31 on the owner's instruction: this is no longer a
+pre-activation gate.** Its original form required an independent participant to
+exist *before* the network could be made available, which is circular —
+nobody can join a network that is withheld until somebody joins it. The
+instruction was to make an appropriately limited and safe experimental network
+available for participation without waiting for one, to record genuine
+independent connectivity when a real participant joins, and not to claim that it
+has already occurred.
 
-- [ ] one machine that is not the owner's reaches the bootstrap
-- [ ] it synchronizes to the recorded tip
-- [ ] it reports the same genesis
+So this is a **recording obligation**, and the things to record are:
 
-**Status: NOT DONE, and BLOCKED on a person who is not the owner.**
+- [ ] a machine that is not the owner's reached the bootstrap — with the date, and nothing identifying whose machine it is
+- [ ] whether it synchronized to the recorded tip
+- [ ] whether it reported the same genesis
+
+**Status: HAS NOT HAPPENED.** No independent participant has ever connected to
+this network, and its intended operating period was never completed. That is
+what the public material says and it stays that way until the three lines above
+can be filled in from an actual event.
+
+What changed is that activation no longer waits on it. What did not change is
+that it cannot be claimed before it occurs, and that a second virtual machine on
+this computer will never be the thing that fills it in.
 
 ### G9 — The published bootstrap address is authenticated
 
