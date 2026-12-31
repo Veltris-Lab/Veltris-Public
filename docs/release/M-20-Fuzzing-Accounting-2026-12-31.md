@@ -114,6 +114,30 @@ had spent 69 minutes and found a defect in the instrument that was watching.
 That is still worth having: the instrument would have failed the same way on
 every subsequent run, including a 168-hour one.
 
+### The correction verified, and one number worth knowing before committing a week
+
+Run `52987973688`, at `fb636e6`: **all 23 targets, 181 seconds each, clean.**
+Twenty-three `Done` lines, no crash, no artifact. **119,716,363 executions** for
+4,163 CPU-seconds — 0.69% of a CPU-week, which is what the probe was budgeted
+for and all it is claimed to be.
+
+What the per-target rates show is worth recording before 168 CPU-hours are
+committed, because equal time does not buy equal coverage:
+
+| target | executions in 181 s | rate |
+| --- | --- | --- |
+| `merkle_proof` | 12,322,545 | ~68,000/s |
+| `pool_share` | 11,287,223 | ~62,000/s |
+| `explorer_decode` | 294,393 | ~1,600/s |
+| **`index_recovery`** | **1,330** | **~7/s** |
+
+`index_recovery` is roughly ten thousand times slower per execution than the
+fastest target — it does filesystem work per input, so a 3 h 40 m shard buys it
+about 92,000 executions where `merkle_proof` would get nine hundred million. That
+is not a defect and the plan is not being redesigned around it. It is a limit on
+what a uniform CPU-week actually buys, and stating it now is better than
+discovering it in the receipt.
+
 ## The bounded plan for the CPU-week, on free hosted infrastructure
 
 This repository is public, so GitHub-hosted standard runners cost nothing. The
