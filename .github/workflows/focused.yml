@@ -2540,7 +2540,8 @@ jobs:
           }
 
           # 3a. THE TEST THAT FAILED, with its diagnostics shown.
-          $r1 = Invoke-AsAccount 'sq811' 'sq811_a_failed_answer_is_not_a_measurement_that_nothing_was_signed --exact --test-threads=2 --nocapture'
+          # THE FILTER MUST BE THE FULL MODULE PATH. On 2026-12-31 this line named the
+          # bare function and ran 0 tests: libtest's --exact matches the WHOLE path,           # econ_node::tests::<fn>, and a bare name matches nothing at all. The job           # refused to call that a pass, which is why the fault is visible rather than           # silent -- but the finding went unmeasured for a full run because of it.           $r1 = Invoke-AsAccount 'sq811' 'econ_node::tests::sq811_a_failed_answer_is_not_a_measurement_that_nothing_was_signed --exact --test-threads=2 --nocapture'
           # 3b + 3c. The sibling controls, which share the fixture. sq7* reaches
           #    sq720/sq723/sq741/sq750/sq753/sq78x/sq79x and sq8* reaches
           #    sq80x/sq81x/sq83x/sq87x -- every one of the 24 sites that plants
