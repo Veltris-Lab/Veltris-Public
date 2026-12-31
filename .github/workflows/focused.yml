@@ -23,6 +23,17 @@ name: focused
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: >-
+          One job key to run on its own, or empty for all of them. A focused
+          check that can only be dispatched as all seventeen jobs is not a
+          focused check: on 2026-12-31 a single misfiltered test filter cost
+          a multi-hour run of everything, and re-measuring it would have cost
+          another. Use the key, not the display name, e.g.
+          sd648-sq811-windows.
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -35,6 +46,7 @@ env:
 jobs:
   # 2 + 3 together: neither needs anything built.
   privacy-controls:
+    if: ${{ inputs.only == '' || inputs.only == 'privacy-controls' }}
     name: privacy screens (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -58,6 +70,7 @@ jobs:
           echo "no fixture directory left behind"
 
   privacy-shipped-docs:
+    if: ${{ inputs.only == '' || inputs.only == 'privacy-shipped-docs' }}
     name: the shipped documents, screened as this account
     runs-on: ubuntu-latest
     steps:
@@ -95,6 +108,7 @@ jobs:
   # ci.yml still rehearses signing on the real artifacts; this answers only
   # whether the screen refuses what it must, with the real minisign.
   signing-screen:
+    if: ${{ inputs.only == '' || inputs.only == 'signing-screen' }}
     name: release signing screen (real minisign, pwsh 7)
     runs-on: windows-latest
     steps:
@@ -256,6 +270,7 @@ jobs:
 
   # 4: is the genesis budget exceeded by the work, or by sharing the runner?
   genesis-timing:
+    if: ${{ inputs.only == '' || inputs.only == 'genesis-timing' }}
     name: genesis proof-of-work cost, measured alone
     runs-on: windows-latest
     steps:
@@ -330,6 +345,7 @@ jobs:
           Write-Host 'the budget. See docs/release/Genesis-Verification-Performance.md.'
 
   node-deadlines:
+    if: ${{ inputs.only == '' || inputs.only == 'node-deadlines' }}
     name: the two node tests, measured alone and unelevated
     runs-on: windows-latest
     steps:
@@ -465,6 +481,7 @@ jobs:
           Write-Host 'with the full-suite failures, and a failure that disappears alone is'
           Write-Host 'NOT thereby resolved -- it is a difference to explain.'
   linux-signing:
+    if: ${{ inputs.only == '' || inputs.only == 'linux-signing' }}
     name: release signing screen (real minisign, shell path)
     runs-on: ubuntu-latest
     steps:
@@ -697,6 +714,7 @@ jobs:
   #    in the final distributable archive -- the bytes someone downloads, not an
   #    intermediate staging directory?
   archive-authentication:
+    if: ${{ inputs.only == '' || inputs.only == 'archive-authentication' }}
     name: the final archive, tampered with seven ways
     runs-on: ubuntu-latest
     steps:
@@ -932,6 +950,7 @@ jobs:
           fi
           echo "no key files in the workspace"
   windows-packaging:
+    if: ${{ inputs.only == '' || inputs.only == 'windows-packaging' }}
     name: the real Windows bundle, screened and signed
     runs-on: windows-latest
     env:
@@ -1363,6 +1382,7 @@ jobs:
   # =====================================================================
 
   windows-key-screen-without-a-shell:
+    if: ${{ inputs.only == '' || inputs.only == 'windows-key-screen-without-a-shell' }}
     name: defect 1 - the Windows key screen, with no shell at all
     runs-on: windows-latest
     steps:
@@ -1880,6 +1900,7 @@ jobs:
           Write-Host 'no key files in the workspace or the runner temp'
 
   shell-lint:
+    if: ${{ inputs.only == '' || inputs.only == 'shell-lint' }}
     name: shellcheck every script a participant runs
     runs-on: ubuntu-latest
     steps:
@@ -1914,6 +1935,7 @@ jobs:
   # =====================================================================
 
   mining-round-deadline:
+    if: ${{ inputs.only == '' || inputs.only == 'mining-round-deadline' }}
     name: S-37 - the round's deadline, with its prerequisite bounded
     runs-on: ubuntu-latest
     steps:
@@ -1979,6 +2001,7 @@ jobs:
           echo "   stands in the record exactly as it was."
 
   send-relay-prerequisite:
+    if: ${{ inputs.only == '' || inputs.only == 'send-relay-prerequisite' }}
     name: S-38 - is it the relay, or is it readiness
     runs-on: ubuntu-latest
     steps:
@@ -2059,6 +2082,7 @@ jobs:
           echo " - anything about the three historical failures, which stand in the record."
 
   legacy-stress-controls:
+    if: ${{ inputs.only == '' || inputs.only == 'legacy-stress-controls' }}
     name: the retired prototype's nonce controls, both platforms
     runs-on: ${{ matrix.os }}
     strategy:
@@ -2136,6 +2160,7 @@ jobs:
           echo "   pass; the legacy test is probabilistic and has failed on both platforms."
 
   release-verify-linux:
+    if: ${{ inputs.only == '' || inputs.only == 'release-verify-linux' }}
     name: the ported verifier, executed on Linux, end to end
     runs-on: ubuntu-latest
     steps:
@@ -2285,6 +2310,7 @@ jobs:
           echo "   9736307 is rustfmt only and says so."
 
   sd647-template-cost-under-parallel-mining:
+    if: ${{ inputs.only == '' || inputs.only == 'sd647-template-cost-under-parallel-mining' }}
     name: SD647 - the template cost is this search's own, under parallel mining
     runs-on: ubuntu-latest
     steps:
@@ -2428,6 +2454,7 @@ jobs:
   # preconditions are now MEASURED and printed, and this job demands the
   # evidence lines rather than inferring them from an exit code.
   sd648-sq811-windows:
+    if: ${{ inputs.only == '' || inputs.only == 'sd648-sq811-windows' }}
     name: S-48 - sq811's preconditions, under the account that failed it
     runs-on: windows-latest
     steps:
@@ -2659,6 +2686,7 @@ jobs:
   # NO THRESHOLD IS TOUCHED. The 60s deadline, the refusal classes, the exit
   # codes and the mempool check are exactly as they were.
   sd650-relay-ledger:
+    if: ${{ inputs.only == '' || inputs.only == 'sd650-relay-ledger' }}
     name: relay intermittent - ledger (attempt ${{ matrix.attempt }} of 3)
     runs-on: ubuntu-latest
     strategy:
