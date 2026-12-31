@@ -205,12 +205,30 @@ for u in "$(id -un 2>/dev/null || true)" "${USER:-}" "${LOGNAME:-}" "${SUDO_USER
     add_path username "/$u/"
     add username "$u@" fold
     add username "~$u" fold
+    # A LABELLED NEEDLE WHOSE VALUE IS ITS OWN LABEL CARRIES NO INFORMATION.
+    # On an account named "user", `user=user` is nine bytes that x86-64 emits
+    # as CODE: b9 75 73 65 72 is `mov ecx, 'user'` and 3d 75 73 65 72 is
+    # `cmp eax, 'user'`, the opcode for `cmp eax, imm32` being 0x3D -- ASCII
+    # `=`. On 2026-12-31 the PowerShell counterpart refused a correct release
+    # bundle over exactly that, at offset 544239 of veltris-node.exe. Same
+    # class as the bare-form fault above, one layer down. The skipped needles
+    # are PRINTED as a coverage gap, never dropped in silence, and every path
+    # needle still carries the account name.
     for lbl in 'user' 'username' 'owner' 'author' 'login' 'account' 'logname'; do
+        if [ "$(printf '%s' "$lbl" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$u" | tr 'A-Z' 'a-z')" ]; then
+            label_gaps="${label_gaps:-}${label_gaps:+ }${lbl}=${u}"
+            continue
+        fi
         add username "$lbl: $u" fold
         add username "$lbl=$u" fold
     done
     add username "by $u" fold
 done
+if [ -n "${label_gaps:-}" ]; then
+    echo "privacy   COVERAGE GAP, named rather than dropped silently: $label_gaps"
+    echo "privacy   the value IS the label, so the needle matches generic text and"
+    echo "privacy   compiled code alike. Path coverage is untouched."
+fi
 
 for h in "$(hostname 2>/dev/null || true)" "$(uname -n 2>/dev/null || true)" "${COMPUTERNAME:-}"; do
     for name in "$h" "${h%%.*}"; do

@@ -106,6 +106,15 @@ own clean shutdown, and starting again picks up where it left off. That is the
 only way to stop it: nothing here will kill the process for you, because a node
 ended from outside has to recover on its next start.
 
+> **Mine only once you have a peer.** A node with nobody to talk to still mines,
+> and fast: measured on 2026-12-31, a fresh node produced eight blocks in forty
+> seconds and showed a balance to match. **None of it is real.** It is a private
+> chain of your own, built on the same genesis as everyone else's, and the first
+> time you connect to the network your node will discard it and take the longer
+> chain instead. The coins go with it. Get a peer address first (step 4 says what
+> to ask for), check that `status` reports `peers 1 connected` and `sync`
+> something other than "no peer is connected", and mine after that.
+
 The node keeps that window. To look at it while it runs, open a second terminal
 the same way as in step 2, and choose **4** in its menu, or run:
 
@@ -117,6 +126,18 @@ That shows what the node is actually doing: height, tip, peers, whether it is
 synchronizing, your balance and whether mining is on. It reads this from the node
 itself, so a different program sitting on the same port is never reported as a
 healthy Veltris node.
+
+It does not show a hashrate. The node counts the nonces it has tried and reports
+the running total on its own read-only status page, which `setup` switches on
+for you:
+
+```powershell
+curl.exe http://127.0.0.1:29446/status
+```
+
+`hashes_attempted` is that total since the node started. Nothing turns it into a
+rate for you yet; divide by `uptime_secs` if you want one. That page is bound to
+this computer only, is read-only, and carries no address, balance or key.
 
 ## 6. Back up the wallet
 

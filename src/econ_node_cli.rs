@@ -103,6 +103,12 @@ OPTIONS:
                       With `wallet encrypt` when stdin is not a terminal:
                       acknowledge the plaintext backup. At a terminal you
                       type `write plaintext backup` instead.
+    --observe         With `init`: switch the read-only operator surface on in
+                      the config this run writes (/health /status /metrics,
+                      bound to 127.0.0.1). The default stays off. Without it
+                      `status` cannot verify a running node and reports
+                      neither peers nor synchronization state. Carries no
+                      address, balance or key.
     --write-plaintext With `wallet decrypt`: required, in every mode, to write
                       the wallet's keys unencrypted. At a terminal you also
                       type `write plaintext wallet`.
@@ -172,6 +178,25 @@ struct Options {
     passphrase_fd: Option<i32>,
     plaintext_backup: Option<PathBuf>,
     acknowledge_plaintext_backup: bool,
+    /// `init --observe`: turn the read-only operator surface on in the config
+    /// this run writes.
+    ///
+    /// THE DEFAULT STAYS OFF. `ServicesSettings::default()` keeps
+    /// `observe_enabled = false` -- "a node that nobody monitors should not be
+    /// carrying a listener nobody asked for" -- and that decision is not
+    /// touched here. This flag exists because a PARTICIPANT needs the
+    /// opposite: with the surface off, `veltris status` can only say that
+    /// something holds the port, which proves nothing about what it is, and it
+    /// shows neither peer count nor synchronization state on a perfectly
+    /// healthy node. Measured on 2026-12-31: with it on, the same node reports
+    /// `running -- 0.1.37 up 19s`, `peers 0 configured, 0 connected` and `sync
+    /// not synchronizing -- no peer is connected`.
+    ///
+    /// IT EXPOSES NOTHING NEW. The surface binds to 127.0.0.1, is read-only,
+    /// and its whole body is network and chain telemetry -- no address, no
+    /// balance, no key, nothing from the wallet. Checked against a live node
+    /// rather than assumed.
+    observe: bool,
     write_plaintext: bool,
     /// `--txid`, for the `tx` verb.
     txid: Option<String>,
@@ -204,6 +229,7 @@ fn parse(args: &[String]) -> Result<(String, Options), String> {
         passphrase_fd: None,
         plaintext_backup: None,
         acknowledge_plaintext_backup: false,
+        observe: false,
         write_plaintext: false,
         txid: None,
         verify_file: None,
@@ -335,6 +361,7 @@ fn parse(args: &[String]) -> Result<(String, Options), String> {
                 ));
             }
             "--acknowledge-plaintext-backup" => opts.acknowledge_plaintext_backup = true,
+            "--observe" => opts.observe = true,
             "--write-plaintext" => opts.write_plaintext = true,
             "--mine" => opts.mine = Some(true),
             "--no-mine" => opts.mine = Some(false),
@@ -415,6 +442,26 @@ fn run(args: &[String]) -> Result<(), String> {
                     opts.dir.display(),
                     config.network
                 ));
+            }
+            // `--observe`: turn the read-only surface on in the config this
+            // run just wrote, and say so on stdout so it is never a silent
+            // change. Done HERE rather than by changing
+            // `ServicesSettings::default()`, because off-by-default is a
+            // deliberate decision for operators and it stands untouched; and
+            // done by the node rather than by the launcher, because the
+            // launcher writes no config and a second writer of node.toml is a
+            // second thing that can disagree with the first.
+            if opts.observe {
+                let path = NodeConfig::path_in(&opts.dir);
+                let mut cfg = NodeConfig::load(&path).map_err(|e| format!("{e}"))?;
+                if !cfg.services.observe_enabled {
+                    cfg.services.observe_enabled = true;
+                    cfg.save(&path).map_err(|e| format!("{e}"))?;
+                }
+                println!(
+                    "observe        on, http://{}:{} (/health /status /metrics, read-only)",
+                    cfg.services.observe_bind, cfg.services.observe_port
+                );
             }
             println!(
                 "{} {}",

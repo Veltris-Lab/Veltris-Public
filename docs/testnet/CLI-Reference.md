@@ -28,6 +28,25 @@ COMMANDS:
     start     Run the node: serve peers, sync, optionally mine.
     status    Print the node's state and exit.
     check     Validate node.toml and report problems, without starting.
+    verify-chain
+              Deeply verify the chain in this data directory and exit, without
+              starting. Checks every persisted block body -- record CRC, the
+              header and body decode, the Merkle binding, and that each record's
+              key equals the recomputed proof-of-work hash -- and then replays
+              the economic branch from genesis and requires it to reproduce the
+              persisted UTXO state and issuance. Opening a chain does NOT do
+              either of these: a chain can open and report a correct height and
+              tip with no body ever validated. Read-only; writes nothing and
+              takes the chain only as a reader. Needs the node stopped.
+    export-static
+              Write a publishable snapshot of this chain: --out <DIR>, and
+              optionally --recent <N> blocks (default 25). Produces
+              index.html and chain.json. The page is self-contained with no
+              scripts and no external requests, and neither file carries a
+              wallet, an address, a peer, a port or a path on this computer,
+              so publishing them to a static host exposes nothing of it.
+              Both say plainly that they are a snapshot and when it was
+              taken. Read-only; needs the node stopped.
     genesis   Print this network's genesis and allocation, and exit.
     address   Print the node wallet's payout address, and exit.
     send      Pay from the running node's wallet: --to <ADDRESS> --amount <VLTR>.
@@ -81,6 +100,12 @@ OPTIONS:
                       With `wallet encrypt` when stdin is not a terminal:
                       acknowledge the plaintext backup. At a terminal you
                       type `write plaintext backup` instead.
+    --observe         With `init`: switch the read-only operator surface on in
+                      the config this run writes (/health /status /metrics,
+                      bound to 127.0.0.1). The default stays off. Without it
+                      `status` cannot verify a running node and reports
+                      neither peers nor synchronization state. Carries no
+                      address, balance or key.
     --write-plaintext With `wallet decrypt`: required, in every mode, to write
                       the wallet's keys unencrypted. At a terminal you also
                       type `write plaintext wallet`.

@@ -292,6 +292,7 @@ impl ObserveHandle {
             uptime_secs: self.started.elapsed().as_secs(),
             p2p: self.facts.p2p.clone(),
             relay: self.facts.relay.clone(),
+            hashes_attempted: crate::block_template::mining_progress::attempted(),
             sample_micros: sampled.elapsed().as_micros().min(u64::MAX as u128) as u64,
         })
     }
@@ -337,6 +338,17 @@ pub struct Observation {
     /// How long taking this reading cost, including both lock holds. Reported
     /// because a monitoring endpoint that is itself expensive is a problem, and
     /// an operator should be able to see it rather than infer it.
+    /// Nonces this node's process has tried since it started, so a
+    /// participant can see that mining is actually doing work.
+    ///
+    /// IT IS THE PROCESS'S TOTAL, NOT ONE SEARCH'S. `mining_progress` keeps a
+    /// single process-global counter, which for a node process is exactly its
+    /// own mining -- but anything that mines twice in one process sees both.
+    /// That distinction IS S-47: an instrument read this counter as though it
+    /// were its own search's and measured 425 hashes against a budget of 250.
+    /// Reported here as a TOTAL with the rate left to the reader, so nothing
+    /// downstream can mistake it for a measurement of a single attempt.
+    pub hashes_attempted: u64,
     pub sample_micros: u64,
 }
 
@@ -393,7 +405,7 @@ impl Observation {
                 "\"connections\":{},\"uptime_secs\":{},\"p2p\":{},\"relay\":{},",
                 "\"synchronized\":{},\"last_peer_answered_secs\":{},",
                 "\"header_pulls_answered\":{},\"relay_sessions_completed\":{},",
-                "\"sample_micros\":{}}}"
+                "\"hashes_attempted\":{},\"sample_micros\":{}}}"
             ),
             quote(self.network),
             quote(self.version),
@@ -413,6 +425,7 @@ impl Observation {
                 .unwrap_or_else(|| String::from("null")),
             self.header_pulls_answered,
             self.relay_sessions_completed,
+            self.hashes_attempted,
             self.sample_micros,
         )
     }

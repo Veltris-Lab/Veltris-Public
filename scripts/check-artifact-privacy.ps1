@@ -141,6 +141,7 @@ Add-Needle 'rustup-home' (Resolve-Or $rustupHome)
 # screen's own documentation. Path coverage is untouched: a name in a home path
 # is still carried by /home/<name>/, \Users\<name>\, the home and checkout
 # categories, and the any-home pattern.
+$labelGaps = @()
 foreach ($u in @($env:USERNAME, $env:USER) | Where-Object { $_ } | Select-Object -Unique) {
     Add-Needle 'username' "\Users\$u\"
     Add-Needle 'username' "/home/$u/"
@@ -148,11 +149,43 @@ foreach ($u in @($env:USERNAME, $env:USER) | Where-Object { $_ } | Select-Object
     Add-Needle 'username' "/$u/"
     Add-Needle 'username' "$u@"
     Add-Needle 'username' "~$u"
+    # A LABELLED NEEDLE WHOSE VALUE IS ITS OWN LABEL CARRIES NO INFORMATION.
+    # On an account named "User", `user=User` case-folds to the nine bytes
+    # `user=user` -- and x86-64 emits exactly those bytes as CODE, not as a
+    # string: `b9 75 73 65 72` is `mov ecx, 'user'` and `3d 75 73 65 72` is
+    # `cmp eax, 'user'`, because the opcode for `cmp eax, imm32` is 0x3D,
+    # which is ASCII `=`. On 2026-12-31 that refused a correct release bundle
+    # over offset 544239 of veltris-node.exe -- the inlined comparison that
+    # matches the word "user" -- while the other three binaries were clean and
+    # no path needle matched anywhere. It is the same fault as the bare-needle
+    # fault above, one layer down.
+    #
+    # IT IS NAMED, NOT DROPPED SILENTLY. A screen that quietly stops screening
+    # something is worse than one that fails, so the skipped needles are
+    # printed as a coverage gap and nobody can read a pass as though they had
+    # been applied. PATH COVERAGE IS UNTOUCHED: \Users\<name>\, /home/<name>/,
+    # /Users/<name>/, /<name>/, ~<name>, <name>@, "by <name>", the home,
+    # checkout, cargo-home and rustup-home categories and the any-home pattern
+    # all still carry this account name, and those are the shapes an actual
+    # build-path leak takes.
     foreach ($lbl in @('user', 'username', 'owner', 'author', 'login', 'account', 'logname')) {
+        if ($lbl -ieq $u) {
+            $labelGaps += "${lbl}: $u"
+            $labelGaps += "$lbl=$u"
+            continue
+        }
         Add-Needle 'username' "${lbl}: $u"
         Add-Needle 'username' "$lbl=$u"
     }
     Add-Needle 'username' "by $u"
+}
+if ($labelGaps.Count -gt 0) {
+    Write-Host 'privacy   COVERAGE GAP, named rather than dropped silently:'
+    foreach ($g in $labelGaps) {
+        Write-Host "privacy     [$g] not screened -- the value IS the label, so the"
+        Write-Host "privacy     needle matches generic text and compiled code alike"
+    }
+    Write-Host 'privacy   path coverage is untouched; see the note above this block'
 }
 foreach ($h in @($env:COMPUTERNAME, [System.Net.Dns]::GetHostName()) | Where-Object { $_ } | Select-Object -Unique) {
     if ($h -eq 'localhost') { continue }

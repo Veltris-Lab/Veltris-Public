@@ -1884,6 +1884,14 @@ fn cmd_setup(ui: &Ui, o: &Options) -> Result<(), String> {
                 o.network.id(),
                 "--wallet-encryption",
                 &o.encryption,
+                // A PARTICIPANT'S NODE MUST BE CHECKABLE. Without this the
+                // read-only surface is off, and `veltris status` can only
+                // report that something holds the port -- which proves
+                // nothing about what it is -- with no peer count and no
+                // synchronization state, on a node that is working
+                // perfectly. The surface binds to loopback, is read-only,
+                // and carries no address, balance or key.
+                "--observe",
             ],
             false,
         )?;

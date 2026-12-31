@@ -1664,6 +1664,7 @@ fn routing_is_decided_without_a_node() {
         uptime_secs: 60,
         p2p: Some("127.0.0.1:1".to_string()),
         relay: None,
+        hashes_attempted: 41,
         sample_micros: 9,
     };
     assert_eq!(route("GET", "/health", Some(&o)).code, 200);
@@ -1684,6 +1685,11 @@ fn routing_is_decided_without_a_node() {
     // an upgrade cannot be verified and a half-upgraded fleet is invisible
     // (Phase 126 M4).
     assert!(json.contains("\"version\":\"9.9.9\""), "{json}");
+    // The mining total reaches the surface. A participant reads mining
+    // progress from this and nothing else, so a field that silently stopped
+    // being written would leave `veltris status` reporting a healthy node
+    // that appears to be doing no work at all.
+    assert!(json.contains("\"hashes_attempted\":41"), "{json}");
     let metrics = o.metrics_text();
     assert!(
         metrics.contains("veltris_build_info{version=\"9.9.9\",network=\"veltris-private-testnet-1\",genesis=\"aa\"} 1"),
