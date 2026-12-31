@@ -243,6 +243,17 @@ pub fn p2p_message(data: &[u8]) {
     let _ = serde_json::from_slice::<crate::p2p::Message>(data);
 }
 
+/// Whether `out` DISCLOSED `key`, as opposed to echoing it back: the output
+/// contains it and the request did not.
+///
+/// Shared by [`rpc_route`] and [`explorer_decode`] rather than written out at
+/// each call site, so that `tests/rpc_route_echo_triage.rs` exercises the same
+/// code the fuzz targets run and not a copy of it. A predicate asserted in one
+/// place and re-implemented in another is two predicates.
+pub fn key_disclosed(out: &str, url: &str, body: &str, key: &str) -> bool {
+    out.contains(key) && !(body.contains(key) || url.contains(key))
+}
+
 /// RPC request routing over byte-derived (method, url, body): no panic, valid
 /// status, and never leaks the node's private key.
 pub fn rpc_route(data: &[u8]) {
@@ -253,9 +264,34 @@ pub fn rpc_route(data: &[u8]) {
             (100..600).contains(&status),
             "route returned an invalid status {status}"
         );
+        // DISCLOSURE, NOT ECHO. This assertion used to read
+        // `!out.contains(key)`, and run 52980429838 -- the first cargo-fuzz
+        // execution this repository has ever had -- made it fire on target
+        // `rpc_route` after 59,217 executions. IT WAS NOT A LEAK. An
+        // instrumented `contains` feeds its operand into libFuzzer's
+        // dictionary, so the fuzzer learned the key's hex from THIS
+        // comparison (the run's log shows the 64-hex token arriving as
+        // `DE: "b60dc8..."`), wrote it into the request body, and
+        // `POST /mining/submit` answered
+        //   {"error":"invalid block JSON: invalid type: string \"<hex>\",
+        //    expected u64 at line 1 column 67"}
+        // because serde_json quotes the offending value. Reproduced in
+        // tests/rpc_route_echo_triage.rs, which prints that response.
+        //
+        // The wallet here is `Wallet::generate()`, so the key is new every
+        // process and cannot have come from a corpus: the only way it can be
+        // in an input is that it was read out of a comparison in this file.
+        //
+        // So the check now tests the property it was always meant to test:
+        // the key must not appear in the output UNLESS the caller put it in
+        // the request. Someone who already holds the key being shown it again
+        // is not a disclosure. A real disclosure -- the key in the output
+        // when it was never in the request -- still fails here, which is the
+        // whole of what this check is for.
+        let key = wallet.private_key_hex();
         assert!(
-            !out.contains(&wallet.private_key_hex()),
-            "RPC output leaked the node private key"
+            !key_disclosed(&out, &url, &body, &key),
+            "RPC output leaked the node private key, and the request did not contain it"
         );
     });
 }
@@ -270,9 +306,15 @@ pub fn explorer_decode(data: &[u8]) {
             !html.contains("<script>"),
             "explorer emitted an unescaped <script> tag"
         );
+        // Same distinction as `rpc_route` above, and for the same reason:
+        // the explorer renders the request it was given, so a key the caller
+        // supplied can come back in an error or an echoed parameter without
+        // anything having been disclosed. A key in the page that was never in
+        // the request still fails.
+        let key = wallet.private_key_hex();
         assert!(
-            !html.contains(&wallet.private_key_hex()),
-            "explorer leaked the node private key"
+            !key_disclosed(&html, &url, &body, &key),
+            "explorer leaked the node private key, and the request did not contain it"
         );
     });
 }
