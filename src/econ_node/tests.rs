@@ -20989,11 +20989,109 @@ fn sq811_a_failed_answer_is_not_a_measurement_that_nothing_was_signed() {
         )
         .unwrap();
     }
+
+    // ===== SD648: THE PRUNE MUST BE MEASURED OVER THE CAP, NEVER ASSUMED ====
+    //
+    // THIS TEST FAILED ON HOSTED WINDOWS IN ACCEPTANCE RUN 52871029309 with
+    // `PRECONDITION: the operation retired behind a tombstone: Os { code: 2,
+    // kind: NotFound }`, AND IT COULD NOT SAY WHICH HALF HAD BROKEN. That is
+    // the defect being corrected here: a missing file was the only evidence a
+    // reader got, and three different causes produce it.
+    //
+    // `sq723` ALREADY CARRIES THIS CORRECTION FOR THE SAME SHAPE, and its own
+    // note records the mechanism it was written for: the cap evicts only what
+    // is BEYOND it, `MAX_RESULTS_KEPT` is 256, and planting
+    // `0..=MAX_RESULTS_KEPT` assumes how many the pass collects. On Windows it
+    // collected two, which leaves EXACTLY the cap, an empty evicted prefix,
+    // and a product that was behaving correctly -- keeping 256 of 256 is
+    // precisely what a cap of 256 means.
+    //
+    // WHAT THIS DOES NOT CLAIM. It does not establish that the count was the
+    // cause of the recorded failure; the run printed nothing that could
+    // distinguish the count from the two production paths that leave a
+    // retirement incomplete on purpose. It makes the next failure name its own
+    // cause instead of presenting as a missing file. NOTHING IS RELAXED: the
+    // security assertion below is untouched and still demands that a `Failed`
+    // answer is not promoted to a `never-signed` MEASUREMENT.
+    let order_now = || -> Vec<String> {
+        send_req::Queue::open(&sdir)
+            .expect("the send queue must be openable")
+            .ids_of_kind("result")
+            .expect("the send queue must be listable")
+    };
+    let mut topped_up = 0usize;
+    while order_now().len() <= send_req::MAX_RESULTS_KEPT {
+        topped_up += 1;
+        assert!(
+            topped_up < 64,
+            "could not get the result directory over the cap of {} after {} \
+             extra answers; the prune is removing them as fast as they are \
+             written, which is a different defect from the one under test",
+            send_req::MAX_RESULTS_KEPT,
+            topped_up
+        );
+        let filler = send_req::new_request_id();
+        let body = SendResultFile {
+            version: send_req::SEND_VERSION,
+            id: filler.clone(),
+            status: SendStatus::Failed,
+            txid: None,
+            to: None,
+            amount_stardust: None,
+            fee_stardust: None,
+            change_stardust: None,
+            error: None,
+            height: 0,
+            processed_unix: unix_now(),
+        };
+        std::fs::write(
+            sdir.join(format!("{filler}.result")),
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap();
+    }
+    let order = order_now();
+    assert!(
+        order.len() > send_req::MAX_RESULTS_KEPT,
+        "PRECONDITION: the prune needs something BEYOND the cap before it \
+         evicts anything. It sees {} results against a cap of {}, so the \
+         evicted prefix is empty and the security assertion below would be \
+         testing nothing",
+        order.len(),
+        send_req::MAX_RESULTS_KEPT
+    );
+    assert_eq!(
+        order.first().map(String::as_str),
+        Some(id.as_str()),
+        "PRECONDITION: the answer under test must be the OLDEST entry, or the \
+         prefix the cap evicts does not reach it. The order begins {:?}",
+        &order[..order.len().min(3)]
+    );
     let late = unix_now() + send_req::REQUEST_TTL_SECS + 1;
     a.process_send_requests(late).unwrap();
 
-    let tomb_bytes = std::fs::read(sdir.join(format!("{id}.tomb")))
-        .expect("PRECONDITION: the operation retired behind a tombstone");
+    let tomb_bytes = std::fs::read(sdir.join(format!("{id}.tomb"))).unwrap_or_else(|e| {
+        // WHICH HALF BROKE, PRINTED RATHER THAN LEFT TO THE NEXT READER TO
+        // GUESS. The directory was over the cap and the answer under test was
+        // its oldest entry -- both asserted above -- so if the tombstone is
+        // still absent, the prune reached the answer and the RETIREMENT did
+        // not complete. Two production paths leave it incomplete on purpose:
+        // a `.signed` lookup that could not be made, where
+        // `holds_established(..).unwrap_or(true)` leaves the pair alone, and
+        // a tombstone publication that did not commit. The file facts below
+        // separate them, and neither is a product defect.
+        panic!(
+            "PRECONDITION: the operation retired behind a tombstone: {e}. \
+             Operation {id}: .result present {}, .signed present {}, .op \
+             present {}. Files in the send directory: {}. The retention pass \
+             returned Ok and the preconditions above held, so this is the \
+             retirement not completing, not the prune failing to reach it",
+            sdir.join(format!("{id}.result")).exists(),
+            sdir.join(format!("{id}.signed")).exists(),
+            sdir.join(format!("{id}.op")).exists(),
+            std::fs::read_dir(&sdir).map(|d| d.count()).unwrap_or(0),
+        )
+    });
     let tomb: send_req::OperationTombstone = serde_json::from_slice(&tomb_bytes).unwrap();
 
     // ---- THE SECURITY ASSERTION ----------------------------------------
