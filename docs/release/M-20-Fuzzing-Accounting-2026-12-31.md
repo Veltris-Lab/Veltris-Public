@@ -64,6 +64,56 @@ every plan below is void and the first real task is the build, not the fuzzing.
 The probe is about 69 minutes of fuzzing. That is 0.68% of a CPU-week and is not
 presented as progress toward it.
 
+### What the probe found
+
+**It builds.** `cargo-fuzz` compiled this crate under nightly with libFuzzer's
+sanitizer and fuzzed at ~29,000 executions a second. The unknown is retired, and
+retired positively: the CPU-week plan below is reachable.
+
+**And it found a crash on its thirteenth target, `rpc_route`, at execution
+59,217:**
+
+```
+thread '<unnamed>' panicked at src/fuzz.rs:256:9:
+RPC output leaked the node private key
+```
+
+**The output did contain the key, and it was not a disclosure.** The fixture
+wallet is `Wallet::generate()`, so its key is new in every process and cannot
+have come from a corpus — the only way it reaches an input is that something read
+it out of a comparison, and that something was the assertion itself. An
+instrumented `contains` feeds its operand into libFuzzer's dictionary, and the
+log shows the 64-hex token arriving as `DE: "b60dc834…"` shortly before the
+panic. The downloaded crash input carries that same string verbatim. Its first
+byte selects `POST /mining/submit`, whose body is parsed as a `Block`, and the
+route answers:
+
+```
+{"error":"invalid block JSON: invalid type: string \"b60dc834…\",
+ expected u64 at line 1 column 67"}
+```
+
+`serde_json` quotes the offending value. **The fuzzer put the key in and got it
+back.** Reproduced and asserted in `tests/rpc_route_echo_triage.rs`.
+
+The assertion now tests the property it was always meant to test, through one
+shared predicate: `fuzz::key_disclosed` is true when the output contains the key
+**and the request did not**. A real disclosure still fails it, and a negative
+control asserts both directions. `explorer_decode` carried the identical
+assertion and had the identical defect waiting; it is corrected the same way.
+
+Two things are recorded rather than fixed. The prototype RPC reflects arbitrary
+request content in its JSON error bodies — reachable only from `attack-sim`,
+`bench` and the fuzz module, and from **none of the four shipped participant
+binaries**, so it is not a participant exposure and the prototype is frozen. And
+ten of the 23 targets were never reached, because the job stops at the first
+crash.
+
+**None of this advances M-20.** The first cargo-fuzz run this project has ever
+had spent 69 minutes and found a defect in the instrument that was watching.
+That is still worth having: the instrument would have failed the same way on
+every subsequent run, including a 168-hour one.
+
 ## The bounded plan for the CPU-week, on free hosted infrastructure
 
 This repository is public, so GitHub-hosted standard runners cost nothing. The
