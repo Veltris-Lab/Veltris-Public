@@ -116,6 +116,15 @@ jobs:
           set -o pipefail
           corpus="corpus-$TARGET-$SHARD"
           mkdir -p "$corpus"
+          # HOW LONG IT ACTUALLY RAN, not how long it was asked to run. The
+          # accounting used to add the PLANNED seconds for every shard, so a
+          # shard that died early still contributed a full share of the
+          # CPU-week. The verdict was safe -- a non-zero exit fails the run --
+          # but the number reported beside it was wrong, and a budget figure
+          # that counts fuzzing which did not happen is the one number in this
+          # workflow nobody may round up.
+          start=$(date +%s)
+          rc=0
           # -seed differs per shard so two shards of one target are two runs,
           # not the same run recorded twice.
           cargo +nightly fuzz run "$TARGET" "$corpus" -- \
@@ -123,7 +132,10 @@ jobs:
             -rss_limit_mb=4096 \
             -timeout=25 \
             -seed="$SHARD" \
-            -print_final_stats=1 2>&1 | tee fuzz.log
+            -print_final_stats=1 2>&1 | tee fuzz.log || rc=$?
+          echo $(( $(date +%s) - start )) > elapsed.txt
+          echo "elapsed $(cat elapsed.txt)s of $SECONDS_PER_SHARD requested, exit $rc"
+          exit $rc
       - name: Summarise
         if: always()
         run: |
@@ -134,17 +146,39 @@ jobs:
             execs=$(grep -oE 'Done [0-9]+ runs' fuzz.log 2>/dev/null | tail -n 1 | grep -oE '[0-9]+' || true)
           fi
           [ -n "${execs:-}" ] || execs=0
+          # A HARNESS FAULT IS NOT A FINDING, AND MUST NOT BE SCORED AS ONE.
+          #
+          # The first dispatch of this workflow reported `crash=yes` for both
+          # `wallet_json` shards. It was not a crash in anything being tested:
+          # `scratch_dir` in src/fuzz.rs created a directory per execution and
+          # removed none, so after 10,185,603 executions the runner's disk was
+          # full and the harness panicked with StorageFull. Reading that as a
+          # crash in the wallet parser would have been a false finding, and the
+          # fail-closed accounting below would have been right for the wrong
+          # reason.
+          #
+          # So the environment faults are classified FIRST and separately. They
+          # still fail the shard -- coverage that did not happen has not
+          # happened -- but they are named as what they are.
+          harness=no
+          if grep -qiE 'StorageFull|No space left on device|Cannot allocate memory|out of memory' fuzz.log 2>/dev/null; then
+            harness=yes
+          fi
           crash=no
-          if grep -qiE 'ERROR: libFuzzer|panicked at|SUMMARY: .*Sanitizer' fuzz.log 2>/dev/null; then
+          if [ "$harness" = "no" ] \
+             && grep -qiE 'ERROR: libFuzzer|panicked at|SUMMARY: .*Sanitizer' fuzz.log 2>/dev/null; then
             crash=yes
           fi
+          df -h / | sed 's/^/df: /' || true
           mkdir -p summary
           {
             echo "target=$TARGET"
             echo "shard=$SHARD"
             echo "seconds=$SECONDS_PER_SHARD"
+            echo "elapsed=$(cat elapsed.txt 2>/dev/null || echo 0)"
             echo "executions=$execs"
             echo "crash=$crash"
+            echo "harness_fault=$harness"
             echo "step_outcome=${{ steps.run.outcome }}"
             echo "commit=$GITHUB_SHA"
             echo "run_id=$GITHUB_RUN_ID"
@@ -181,23 +215,31 @@ jobs:
           set -u
           expected="${{ needs.plan.outputs.expected_jobs }}"
           budget="${{ needs.plan.outputs.budget_seconds }}"
-          total_sec=0; total_exec=0; seen=0; crashes=0; nonzero=0
+          total_sec=0; total_planned=0; total_exec=0; seen=0; crashes=0; nonzero=0; faults=0
           : > rows.txt
           while IFS= read -r f; do
             t=$(sed -n 's/^target=//p' "$f"); s=$(sed -n 's/^shard=//p' "$f")
             sec=$(sed -n 's/^seconds=//p' "$f"); ex=$(sed -n 's/^executions=//p' "$f")
             cr=$(sed -n 's/^crash=//p' "$f"); oc=$(sed -n 's/^step_outcome=//p' "$f")
+            el=$(sed -n 's/^elapsed=//p' "$f"); hf=$(sed -n 's/^harness_fault=//p' "$f")
+            # A summary written before `elapsed` existed has none. Count it as
+            # ZERO rather than as its planned share: an unknown duration is not
+            # evidence of coverage.
+            [ -n "${el:-}" ] || el=0
             seen=$(( seen + 1 ))
-            total_sec=$(( total_sec + sec ))
+            total_sec=$(( total_sec + el ))
+            total_planned=$(( total_planned + sec ))
             total_exec=$(( total_exec + ex ))
             [ "$cr" = "yes" ] && crashes=$(( crashes + 1 ))
+            [ "$hf" = "yes" ] && faults=$(( faults + 1 ))
             [ "$oc" = "success" ] || nonzero=$(( nonzero + 1 ))
-            printf '| %s | %s | %s | %s | %s | %s |\n' "$t" "$s" "$sec" "$ex" "$cr" "$oc" >> rows.txt
+            printf '| %s | %s | %s | %s | %s | %s | %s |\n' \
+              "$t" "$s" "$el" "$sec" "$ex" "$cr" "$oc" >> rows.txt
           done < <(find collected -name '*.txt' -path '*summary*' | sort)
 
           verdict=FAIL
           if [ "$seen" -eq "$expected" ] && [ "$crashes" -eq 0 ] && [ "$nonzero" -eq 0 ] \
-             && [ "$total_sec" -ge 604800 ]; then
+             && [ "$faults" -eq 0 ] && [ "$total_sec" -ge 604800 ]; then
             verdict=PASS
           fi
 
@@ -209,16 +251,24 @@ jobs:
             echo "shards expected   $expected"
             echo "shards reporting  $seen"
             echo "budget planned    $budget CPU-seconds"
-            echo "budget executed   $total_sec CPU-seconds"
+            echo "budget requested  $total_planned CPU-seconds by reporting shards"
+            echo "budget MEASURED   $total_sec CPU-seconds actually spent fuzzing"
             echo "CPU-week          604800 CPU-seconds"
             echo "executions        $total_exec"
             echo "shards crashing   $crashes"
+            echo "shards w/ harness fault $faults (disk or memory exhausted: NOT a finding)"
             echo "shards not green  $nonzero"
             echo "verdict           $verdict"
             echo
-            echo "A missing shard is counted as NOT covered. The verdict is PASS"
-            echo "only when every expected shard reported, none crashed, none"
-            echo "exited non-zero, and the executed budget reaches a CPU-week."
+            echo "A missing shard is counted as NOT covered, and a shard that"
+            echo "stopped early counts only the seconds it actually ran. The"
+            echo "verdict is PASS only when every expected shard reported, none"
+            echo "crashed, none hit a harness fault, none exited non-zero, and the"
+            echo "MEASURED budget reaches a CPU-week."
+            echo
+            echo "A harness fault is an exhausted runner, not a defect in Veltris."
+            echo "It still fails the run, because fuzzing that did not happen has"
+            echo "not happened, but it must not be reported as a crash."
             echo
             echo "This covers the fuzz targets present at the commit above. It is"
             echo "not a human security review and does not satisfy M-11."
@@ -228,10 +278,10 @@ jobs:
           {
             echo "### M-20 accounting: $verdict"
             echo
-            echo "$total_sec of 604800 CPU-seconds, $seen of $expected shards, $total_exec executions, $crashes crashing."
+            echo "$total_sec of 604800 CPU-seconds MEASURED, $seen of $expected shards, $total_exec executions, $crashes crashing, $faults harness faults."
             echo
-            echo "| target | shard | seconds | executions | crash | outcome |"
-            echo "| --- | --- | --- | --- | --- | --- |"
+            echo "| target | shard | ran (s) | asked (s) | executions | crash | outcome |"
+            echo "| --- | --- | --- | --- | --- | --- | --- |"
             cat rows.txt
           } >> "$GITHUB_STEP_SUMMARY"
 
