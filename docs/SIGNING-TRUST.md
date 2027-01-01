@@ -81,10 +81,20 @@ authorization rule completely, and on a node whose wallet is already unlocked
 that is the whole distance to the key. So the node now prints the network,
 destination, amount, fee, total and asking account on **its own controlling
 terminal**, with a short confirmation code, and signs only when that code is
-typed back there. The process that asked cannot type it: `/dev/tty` is not
-reachable from the other end of a socket. A request whose fee is left to policy
-is refused outright, because a total you cannot see is a total you cannot
-approve.
+typed back there. A request whose fee is left to policy is refused outright,
+because a total you cannot see is a total you cannot approve.
+
+That last claim has a condition, and the condition is now enforced rather than
+assumed. A process at the other end of a socket cannot reach the node's
+`/dev/tty` -- unless it is running as the same account the node is, in which case
+it can read the prompt, take the code and answer its own request. So the node
+**refuses to start the boundary at all** if the authorized list names the account
+the node itself runs as. That is a configuration refusal raised where the
+operator starts the node, it names the account it found, and it says what to
+change. `win_sign_ipc` has refused the same thing on Windows since cycle 28; the
+two platforms now agree, which they did not before. The practical shape is the
+obvious one: the node runs as the account that holds the key, and whoever asks
+runs as somebody else.
 
 **None of that is turned on in the build you are running, and this document is
 not telling you how to turn it on.** `PARTICIPANT_SIGNING_ACCEPTED` is a source

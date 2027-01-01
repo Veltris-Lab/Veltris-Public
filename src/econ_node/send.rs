@@ -7075,6 +7075,34 @@ impl Node {
         operator: &mut dyn crate::econ_node::send_confirm::Operator,
         now: u64,
     ) -> Result<Handled, NodeError> {
+        // JOURNAL RECOVERY FIRST, EXACTLY AS THE ROUND LOOP REQUIRES IT.
+        //
+        // `round` refuses to handle ANY request while `send_recovered` is false,
+        // and carries a `debug_assert!` saying why: "no request may be handled
+        // while journal recovery is unresolved". That is the cycle-19 property
+        // which stops a second transaction being signed behind one instruction
+        // whose first signature this node cannot account for.
+        //
+        // This entry point reaches `handle_request` WITHOUT going through
+        // `round`, so until now it did not honour that precondition at all -- an
+        // authenticated participant could have had a request signed in exactly
+        // the state where the round loop refuses to sign anything. The bypass
+        // was mine, introduced with this entry point; the invariant is not new.
+        //
+        // Checked BEFORE the connection is accepted, so a node that cannot serve
+        // does not take a request off the socket and then decline it.
+        if !self.send_recovered {
+            return Err(NodeError::SendRecoveryUnresolved(
+                self.send_recovery_unresolved.clone().unwrap_or_else(|| {
+                    "journal recovery has not completed on this node, so no request may be \
+                     signed yet -- including an authenticated one. Nothing was read from the \
+                     socket, nothing was queued and THE WALLET WAS NOT USED. Let the node \
+                     complete a round and try again."
+                        .to_string()
+                }),
+            ));
+        }
+
         let req = boundary
             .accept_one()
             .map_err(|e| NodeError::SendBoundaryRefused(e.to_string()))?;

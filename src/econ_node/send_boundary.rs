@@ -74,7 +74,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::send_attribution::{Authorized, Refusal, SigningPolicy, authorize, peer_credentials};
+use super::send_attribution::{
+    Authorized, Principal, Refusal, SigningPolicy, authorize, peer_credentials,
+};
 
 /// The largest request the boundary will read. A send request is a few hundred
 /// bytes; this is generous by a factor of twenty and still small enough that a
@@ -178,6 +180,46 @@ impl Boundary {
         if !policy.is_enabled() {
             return Err(BoundaryError::Refused(Refusal::NotEnabled));
         }
+        // AND THE ALLOW-LIST MUST NOT NAME THIS NODE'S OWN ACCOUNT.
+        //
+        // `win_sign_ipc::create` has refused this on Windows since cycle 28 and
+        // the Unix side did not, which made the lenient side the one that
+        // mattered. Two things break when the requester is the node's own
+        // account:
+        //
+        // 1. THE CONFIRMATION. The code is shown on the node's controlling
+        //    terminal. A process on the same account can read that terminal, so
+        //    it can read the code and answer its own request -- and the
+        //    per-transaction confirmation, which exists so that holding an
+        //    authenticated socket is not the same as approving a transfer,
+        //    becomes a formality that the requester performs on itself.
+        // 2. THE SEPARATION ITSELF. The boundary's whole claim is that the
+        //    account that asks and the account that holds the key are different.
+        //    A list naming one account twice is not a separation, and a node
+        //    that accepted it would be publishing a guarantee it does not have.
+        //
+        // Checked at BIND, where the operator is starting the node and can read
+        // the answer, rather than at the first request, by which time the node
+        // has been running and the endpoint has been inviting requests.
+        let own = Self::own_principal();
+        if policy.names(&own) {
+            return Err(BoundaryError::Refused(Refusal::OwnAccountAuthorized {
+                principal: own,
+            }));
+        }
+        Self::bind_inner(socket_path, policy)
+    }
+
+    /// Everything `bind` does AFTER its two policy checks.
+    ///
+    /// Split out so `bind_unchecked` can skip exactly one check and nothing
+    /// else. It repeats the `is_enabled` check deliberately: a test-only door
+    /// that also let a disabled policy through would be two exemptions wearing
+    /// one name.
+    fn bind_inner(socket_path: &Path, policy: SigningPolicy) -> Result<Self, BoundaryError> {
+        if !policy.is_enabled() {
+            return Err(BoundaryError::Refused(Refusal::NotEnabled));
+        }
 
         let dir = socket_path.parent().ok_or_else(|| {
             BoundaryError::BadRequest("the socket path has no parent directory".to_string())
@@ -201,6 +243,40 @@ impl Boundary {
             policy,
             path: socket_path.to_path_buf(),
         })
+    }
+
+    /// The account this process runs as, as the allow-list would spell it.
+    ///
+    /// `getuid` and not `geteuid`: the allow-list is written by an operator
+    /// about accounts, and the real uid is the account the node was started as.
+    /// A node running setuid is not a configuration this boundary supports and
+    /// comparing against the effective id would quietly accept one.
+    fn own_principal() -> Principal {
+        // SAFETY: `getuid` takes no arguments, reads process state the kernel
+        // owns, and cannot fail.
+        Principal::Uid(unsafe { libc::getuid() })
+    }
+
+    /// [`Boundary::bind`] without the "not your own account" check.
+    ///
+    /// **Test-only, and it cannot establish the thing the check is about.**
+    /// Every control in this file runs as ONE account, so the only way to
+    /// exercise the ACCEPTING path at all is to authorize the account the test
+    /// is already running as -- which `bind` refuses on purpose. This exists so
+    /// the handshake, the deadlines, the byte cap and the refusal paths can be
+    /// tested, and the check it skips is itself tested in SB011.
+    ///
+    /// The same reasoning, and the same shape, as
+    /// `win_sign_ipc::SigningServer::create_unchecked`. What a green run of the
+    /// controls that use it does NOT show is that a genuinely different account
+    /// is admitted and a third refused; that needs two accounts and is measured
+    /// in the end-to-end job, not here.
+    #[cfg(test)]
+    pub(crate) fn bind_unchecked(
+        socket_path: &Path,
+        policy: SigningPolicy,
+    ) -> Result<Self, BoundaryError> {
+        Self::bind_inner(socket_path, policy)
     }
 
     /// Remove a socket file left behind by a dead node -- and REFUSE if it is
@@ -467,7 +543,7 @@ mod tests {
         let dir = scratch("sb001");
         let sock = dir.join("send.sock");
         let policy = SigningPolicy::enabled_for_control(vec![Principal::Uid(me())]);
-        let boundary = Boundary::bind(&sock, policy).expect("the boundary binds");
+        let boundary = Boundary::bind_unchecked(&sock, policy).expect("the boundary binds");
 
         let client = std::thread::spawn({
             let sock = sock.clone();
@@ -589,7 +665,7 @@ mod tests {
         let dir = scratch("sb004");
         let sock = dir.join("send.sock");
         let policy = SigningPolicy::enabled_for_control(vec![Principal::Uid(me())]);
-        let boundary = Boundary::bind(&sock, policy).expect("the boundary binds");
+        let boundary = Boundary::bind_unchecked(&sock, policy).expect("the boundary binds");
 
         let client = std::thread::spawn({
             let sock = sock.clone();
@@ -627,8 +703,8 @@ mod tests {
         let sock = dir.join("send.sock");
         let policy = || SigningPolicy::enabled_for_control(vec![Principal::Uid(me())]);
 
-        let first = Boundary::bind(&sock, policy()).expect("the first boundary binds");
-        let err = Boundary::bind(&sock, policy())
+        let first = Boundary::bind_unchecked(&sock, policy()).expect("the first boundary binds");
+        let err = Boundary::bind_unchecked(&sock, policy())
             .expect_err("a second boundary does NOT take a live endpoint");
         match err {
             BoundaryError::BadRequest(why) => assert!(
@@ -656,7 +732,7 @@ mod tests {
         );
 
         let reclaimed =
-            Boundary::bind(&stale, policy()).expect("and a stale endpoint is reclaimed");
+            Boundary::bind_unchecked(&stale, policy()).expect("and a stale endpoint is reclaimed");
         assert_eq!(reclaimed.path(), stale.as_path());
         drop(reclaimed);
         let _ = std::fs::remove_dir_all(&dir);
@@ -671,7 +747,7 @@ mod tests {
         let dir = scratch("sb006");
         let sock = dir.join("send.sock");
         let policy = SigningPolicy::enabled_for_control(vec![Principal::Uid(me())]);
-        let boundary = Boundary::bind(&sock, policy).expect("the boundary binds");
+        let boundary = Boundary::bind_unchecked(&sock, policy).expect("the boundary binds");
 
         let dmode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         let smode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
@@ -703,7 +779,7 @@ mod tests {
         let dir = scratch("sb007");
         let sock = dir.join("send.sock");
         let policy = SigningPolicy::enabled_for_control(vec![Principal::Uid(me())]);
-        let boundary = Boundary::bind(&sock, policy).expect("the boundary binds");
+        let boundary = Boundary::bind_unchecked(&sock, policy).expect("the boundary binds");
 
         // Held open, deliberately, for longer than the deadline would allow if
         // the deadline did not work.
@@ -897,7 +973,7 @@ mod tests {
         // ---- (1) AUTHENTICATED, NOT AUTHORIZED ----
         let dir = scratch("sb009a");
         let sock = dir.join("send.sock");
-        let boundary = Boundary::bind(
+        let boundary = Boundary::bind_unchecked(
             &sock,
             SigningPolicy::enabled_for_control(vec![Principal::Uid(me())]),
         )
@@ -1014,6 +1090,79 @@ mod tests {
         );
         let _ = hold.join();
         drop(boundary);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SB011 -- THE NODE'S OWN ACCOUNT MAY NOT BE ON THE LIST.
+    ///
+    /// The check that `bind_unchecked` skips, measured here so that skipping it
+    /// elsewhere is a documented exemption rather than an absent rule.
+    ///
+    /// WHY IT MATTERS, and it is not abstract: the per-transaction confirmation
+    /// code is shown on the node's controlling terminal. A process running as
+    /// the node's own account can read that terminal. Authorize that account
+    /// and the requester can read its own confirmation code and answer its own
+    /// request -- so the confirmation, which exists exactly so that holding an
+    /// authenticated socket is not the same as approving a transfer, becomes
+    /// something the requester performs on itself. `win_sign_ipc::create` has
+    /// refused the same configuration on Windows since cycle 28; until this
+    /// check existed, the two platforms disagreed and the lenient one was the
+    /// one that would ship.
+    #[test]
+    fn sb011_the_nodes_own_account_may_not_be_authorized() {
+        let dir = scratch("sb011");
+        let sock = dir.join("send.sock");
+
+        let err = Boundary::bind(
+            &sock,
+            SigningPolicy::enabled_for_control(vec![Principal::Uid(me())]),
+        )
+        .expect_err("a policy naming this node's own account must not bind");
+        match &err {
+            BoundaryError::Refused(Refusal::OwnAccountAuthorized {
+                principal: Principal::Uid(u),
+            }) => assert_eq!(*u, me(), "and the refusal names the account it found"),
+            other => panic!("expected an own-account refusal, got {other:?}"),
+        }
+        // THE OPERATOR IS TOLD WHAT TO DO ABOUT IT, not merely that it failed.
+        let said = err.to_string();
+        assert!(
+            said.contains("Authorize a DIFFERENT account"),
+            "the refusal must say what to change. Got: {said}"
+        );
+
+        // AND NO ENDPOINT WAS CREATED. A socket left behind would invite a
+        // participant to connect to a boundary that refused to start.
+        assert!(
+            !sock.exists(),
+            "a refused bind must leave no socket file behind"
+        );
+
+        // CONTROL: the same list with a DIFFERENT account binds. Without this,
+        // SB011 would also pass against a `bind` that refused everything.
+        let ok = Boundary::bind(
+            &sock,
+            SigningPolicy::enabled_for_control(vec![Principal::Uid(me().wrapping_add(1))]),
+        )
+        .expect("a policy naming another account binds");
+        assert!(sock.exists(), "and that one does create its endpoint");
+        drop(ok);
+
+        // AND THE LIST IS REJECTED EVEN WHEN IT NAMES SOMEONE ELSE AS WELL:
+        // one usable entry does not make the other one harmless.
+        let both = SigningPolicy::enabled_for_control(vec![
+            Principal::Uid(me().wrapping_add(1)),
+            Principal::Uid(me()),
+        ]);
+        let sock2 = dir.join("send2.sock");
+        assert!(
+            matches!(
+                Boundary::bind(&sock2, both),
+                Err(BoundaryError::Refused(Refusal::OwnAccountAuthorized { .. }))
+            ),
+            "a list containing this account is refused whatever else it contains"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

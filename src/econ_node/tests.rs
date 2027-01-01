@@ -27659,9 +27659,17 @@ fn sd643_a_slice_never_exceeds_the_work_the_round_has_already_done() {
 //
 // BYTE-IDENTICAL IS MEANT LITERALLY. The same serialized request -- same id,
 // same destination, same amount, same fee, same bytes -- is offered twice. The
-// second account goes FIRST, so that the refusal cannot afterwards be explained
-// away by the request having differed, and so that the admitted transfer is
-// demonstrably the one that was just refused to somebody else.
+// REFUSED account goes FIRST, so that the refusal cannot afterwards be
+// explained away by the request having differed, and so that the admitted
+// transfer is demonstrably the one that was just refused to somebody else.
+//
+// WHICH ACCOUNT IS WHICH, and this was the wrong way round until SB011.
+// `Boundary::bind` now refuses an allow-list naming the account the node itself
+// runs as, because a process on that account can read the node's terminal and
+// therefore read the confirmation code off the prompt and answer its own
+// request. So the AUTHORIZED account here is the separate one, and the account
+// this test process runs as is the one that gets refused -- which is also the
+// shape a real deployment has: the node holds the key, somebody else asks.
 //
 // WHY IT IS IGNORED BY DEFAULT. Two reasons, and both are facts about the
 // machine rather than about the code:
@@ -27671,8 +27679,9 @@ fn sd643_a_slice_never_exceeds_the_work_the_round_has_already_done() {
 //    from_config` refuses an enabling policy. There is no way to exercise the
 //    admitted half without flipping that constant, and flipping it is not
 //    something a test may do to itself.
-// 2. The refused half needs a SECOND operating-system account. The development
-//    host has one.
+// 2. The ADMITTED half needs a SECOND operating-system account -- the one that
+//    is authorized -- because the node may not authorize its own. The
+//    development host has one.
 //
 // So this runs in hosted CI, in a throwaway checkout with the constant flipped,
 // and the first thing it does is refuse to pass vacuously if either condition
@@ -27702,7 +27711,7 @@ fn m14e2e_one_log_shows_a_transfer_admitted_and_the_same_bytes_refused() {
     let second = second.trim().to_string();
     assert!(
         !second.is_empty(),
-        "M14E2E: the refused half needs a SECOND operating-system account, named by \n         VELTRIS_SB_SECOND_ACCOUNT. Without one this control would assert only that \n         our own account is allowed, which is the half that cannot fail."
+        "M14E2E: the ADMITTED half needs a SECOND operating-system account, named by \n         VELTRIS_SB_SECOND_ACCOUNT -- it is the account that gets authorized, since \n         `bind` refuses a list naming this node's own account (SB011). Without one \n         there is nobody to admit and this control would measure only the refusal."
     );
 
     let (mut a, dir) = start_node("m14_e2e_a");
@@ -27710,12 +27719,51 @@ fn m14e2e_one_log_shows_a_transfer_admitted_and_the_same_bytes_refused() {
     fund(&mut a);
     ready_deterministically(&mut a);
 
+    // ONE CLEAN ROUND FIRST, AND IT IS NOT CEREMONY.
+    //
+    // `accept_authorized_send` refuses while journal recovery is unresolved --
+    // the same precondition `round` enforces, and which this entry point did not
+    // honour until it was noticed. A real node has been running rounds long
+    // before any participant connects to its socket; a test that skipped them
+    // would be measuring the boundary in a state production never reaches.
+    let opening = a
+        .process_send_requests(unix_now())
+        .expect("M14E2E: a clean round on an empty queue");
+    assert_eq!(
+        opening.unresolved, 0,
+        "M14E2E: recovery must be settled before the boundary is asked to serve. {opening:?}"
+    );
+
     // Our own uid, read from a directory we just created rather than from any
     // library: the boundary's verdict is about what the kernel reports, and this
     // is the same kernel reporting it.
     let own_uid = std::fs::metadata(&dir)
         .expect("the data directory exists")
         .uid();
+
+    // AND THE ACCOUNT THAT WILL BE AUTHORIZED: the second one, resolved through
+    // the system's own name service rather than assumed. If the runner provisions
+    // it with a different uid than expected, the allow-list must carry the uid the
+    // kernel will actually report, not a guess.
+    let second_uid: u32 = {
+        let out = std::process::Command::new("id")
+            .args(["-u", &second])
+            .output()
+            .expect("`id -u <account>` runs on the runner");
+        assert!(
+            out.status.success(),
+            "M14E2E: `id -u {second}` failed, so the second account does not exist. \n             stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .expect("`id -u` prints a uid")
+    };
+    assert_ne!(
+        second_uid, own_uid,
+        "M14E2E: the two halves must be two DIFFERENT accounts. If the runner gave \n         the second account this process's own uid, everything below would be one \n         account talking to itself."
+    );
 
     let sock_dir = std::env::temp_dir().join(format!("vltr_m14_e2e_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&sock_dir);
@@ -27731,7 +27779,7 @@ fn m14e2e_one_log_shows_a_transfer_admitted_and_the_same_bytes_refused() {
         wallet.signing = Some(SigningTrust::AuthenticatedBoundary);
         wallet.boundary = Some(SendBoundarySettings {
             socket: sock.clone(),
-            authorized_accounts: vec![own_uid.to_string()],
+            authorized_accounts: vec![second_uid.to_string()],
         });
     }
     assert_eq!(
@@ -27750,8 +27798,8 @@ fn m14e2e_one_log_shows_a_transfer_admitted_and_the_same_bytes_refused() {
         .expect("a uid is a principal this system can report");
     assert_eq!(
         authorized,
-        vec![Principal::Uid(own_uid)],
-        "M14E2E: the allow-list must resolve to this account and no other"
+        vec![Principal::Uid(second_uid)],
+        "M14E2E: the allow-list must resolve to the SECOND account and no other"
     );
     let policy = SigningPolicy::from_config(true, authorized)
         .expect("the build gate was asserted above; if this refuses, the flip did not apply");
@@ -27767,8 +27815,25 @@ fn m14e2e_one_log_shows_a_transfer_admitted_and_the_same_bytes_refused() {
     let id = request.id.clone();
     let bytes = serde_json::to_vec(&request).expect("a request serializes");
 
-    // ---- HALF ONE: THE SECOND ACCOUNT, FIRST, WITH THOSE EXACT BYTES ----
-    let stranger = connect_as(&second, &sock, &bytes);
+    // ---- HALF ONE: OUR OWN ACCOUNT, FIRST, WITH THOSE EXACT BYTES ----
+    //
+    // The node runs as this account and holds the key. It is NOT on the
+    // allow-list and must not be: see SB011. So this is the node's own account
+    // asking the node to spend, and being told no.
+    let stranger = {
+        let sock = sock.clone();
+        let bytes = bytes.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut s = std::os::unix::net::UnixStream::connect(&sock)
+                .expect("our own account connects to the socket it owns");
+            s.write_all(&bytes).expect("send");
+            s.shutdown(std::net::Shutdown::Write).expect("half close");
+            let mut reply = String::new();
+            let _ = s.read_to_string(&mut reply);
+            reply
+        })
+    };
     let mut op = ScriptedOperator::default();
     // `Handled` has no `Debug`, so the refusal is matched rather than unwrapped.
     let refused = match a.accept_authorized_send(&boundary, &mut op, unix_now()) {
@@ -27790,10 +27855,7 @@ fn m14e2e_one_log_shows_a_transfer_admitted_and_the_same_bytes_refused() {
         !refused.contains("could not be listed") && !refused.contains("recovery stays pending"),
         "M14E2E: and must not be dressed up as a storage fault. Got: {refused}"
     );
-    let stranger = stranger
-        .wait_with_output()
-        .expect("the second account's client exits");
-    let told = String::from_utf8_lossy(&stranger.stdout).to_string();
+    let told = join_reporting(stranger, "our own account's refused client");
 
     assert!(
         refused.contains("is not in the authorized list") && refused.contains("uid "),
@@ -27801,8 +27863,7 @@ fn m14e2e_one_log_shows_a_transfer_admitted_and_the_same_bytes_refused() {
     );
     assert!(
         told.contains("refused:"),
-        "M14E2E: and the second account must be TOLD, in full, over the socket it \n         connected to. Got stdout {told:?} stderr {:?}",
-        String::from_utf8_lossy(&stranger.stderr)
+        "M14E2E: and the refused account must be TOLD, in full, over the socket it \n         connected to, rather than left to time out. Got: {told:?}"
     );
     assert_eq!(
         op.shown, None,
@@ -27819,24 +27880,39 @@ fn m14e2e_one_log_shows_a_transfer_admitted_and_the_same_bytes_refused() {
         "M14E2E: and nothing may be signed. THE WALLET WAS NOT USED."
     );
 
-    // ---- HALF TWO: OUR OWN ACCOUNT, THE SAME BYTES, ADMITTED ----
-    let ours = {
-        let sock = sock.clone();
-        let bytes = bytes.clone();
-        std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            let mut s = std::os::unix::net::UnixStream::connect(&sock).expect("connect");
-            s.write_all(&bytes).expect("send");
-            s.shutdown(std::net::Shutdown::Write).expect("half close");
-            let mut reply = String::new();
-            let _ = s.read_to_string(&mut reply);
-            reply
-        })
-    };
+    // ---- HALF TWO: THE SECOND ACCOUNT, THE SAME BYTES, ADMITTED ----
+    //
+    // A DIFFERENT OPERATING-SYSTEM ACCOUNT, in a different process, reaching
+    // this node over the socket. The kernel names it; nothing in the request
+    // says who sent it.
+    let participant = connect_as(&second, &sock, &bytes);
     let mut op = ScriptedOperator::default();
-    a.accept_authorized_send(&boundary, &mut op, unix_now())
+    let handled = a
+        .accept_authorized_send(&boundary, &mut op, unix_now())
         .expect("M14E2E: an authorized, confirmed transfer must be admitted");
-    let _ = join_reporting(ours, "the authorized client");
+    // THE DISPOSITION IS ASSERTED, NOT ASSUMED.
+    //
+    // `Ok` says the request was HANDLED, not that it was submitted: `Handled`
+    // also carries Dropped, Failed, Unresolved, Indeterminate and
+    // AdmittedUnreported, and several of those write no terminal answer at all.
+    // Without this the run failed thirty lines later inside `answer`, saying
+    // only "an answer" -- naming neither what happened nor where to look.
+    assert!(
+        matches!(handled, super::send::Handled::Submitted),
+        "M14E2E: the transfer must be SUBMITTED, not merely handled. Got {handled:?}. \n         The send directory holds: {:?}",
+        std::fs::read_dir(send_req::send_dir(&a.config().data_dir)).map(|d| d
+            .filter_map(|e| e.ok().map(|e| e.file_name()))
+            .collect::<Vec<_>>())
+    );
+    let out = participant
+        .wait_with_output()
+        .expect("the second account's client exits");
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("refused:"),
+        "M14E2E: the authorized account must not be refused. Got stdout {:?} \n         stderr {:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     // The operator was asked, and asked about THIS transfer.
     let shown = op.shown.expect("M14E2E: the operator must have been asked");

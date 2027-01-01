@@ -156,6 +156,13 @@ pub(crate) enum Refusal {
     PrincipalNotAuthorized { principal: Principal },
     /// The allow-list is empty, so enabling signing authorizes nobody.
     NoAuthorizedAccounts,
+    /// The allow-list names the account the node itself runs as.
+    ///
+    /// This is a CONFIGURATION refusal, raised where the endpoint is created and
+    /// not where a request arrives, because by the time a request arrives the
+    /// damage is done. See `Boundary::bind`, and `win_sign_ipc::create`, which
+    /// has refused the same thing on the other platform since cycle 28.
+    OwnAccountAuthorized { principal: Principal },
 }
 
 impl fmt::Display for Refusal {
@@ -184,6 +191,16 @@ impl fmt::Display for Refusal {
                 f,
                 "no accounts are authorized, so enabling participant signing \
                  authorizes nobody"
+            ),
+            Refusal::OwnAccountAuthorized { principal } => write!(
+                f,
+                "the authorized list names the account this node itself runs as \
+                 ({principal}), which defeats the separation the boundary exists \
+                 for: a process on that account can read this node's terminal, so \
+                 it can read the confirmation code off the prompt and answer its \
+                 own request. Authorize a DIFFERENT account -- the boundary \
+                 separates two accounts, and naming one of them twice is not a \
+                 separation"
             ),
         }
     }
@@ -218,6 +235,17 @@ impl SigningPolicy {
     /// to decide whether binding a socket is even meaningful.
     pub(crate) fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// Whether this policy names a principal.
+    ///
+    /// Deliberately NOT a way to authorize anything: it answers a question about
+    /// the allow-list and returns a `bool`, never an [`Authorized`]. The only
+    /// caller is the listener, checking whether the list names the account the
+    /// node itself runs as. [`authorize`] is still the one place a permission
+    /// can be produced.
+    pub(crate) fn names(&self, principal: &Principal) -> bool {
+        self.authorized.contains(principal)
     }
 
     /// A policy for controls that need to exercise [`authorize`] itself.
