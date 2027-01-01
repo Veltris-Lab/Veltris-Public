@@ -117,7 +117,15 @@ jobs:
           # most users would apply was untested on the platform most of them
           # will run. That is the S-42 platform-asymmetry shape, and it is
           # cheap to close rather than to record.
-          part="$RUNNER_TEMP/participant"
+          #
+          # NOT under $RUNNER_TEMP. The installer creates the data directory
+          # 0700 owned by the `veltris` system user and then runs `init` and
+          # `check` as that user, and $RUNNER_TEMP sits under /home/runner,
+          # which `veltris` cannot traverse -- run 53206694955 failed with
+          # "the wallet file could not be read to check its form (Permission
+          # denied)" for exactly that reason. A system path is also where a real
+          # participant installs, so the fixture is closer to the thing.
+          part="/var/lib/veltris-participant"
           sudo ./deploy/testnet/linux/install-node.sh --binary ./veltris-node \
                --wallet-encryption none --dir "$part" \
                --config ./deploy/public-testnet/node.community.toml
