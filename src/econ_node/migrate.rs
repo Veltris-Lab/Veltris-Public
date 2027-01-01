@@ -1221,7 +1221,17 @@ pub fn policy_candidate(text: &str, original: &NodeConfig) -> Result<Option<Stri
         // is what proves it changed nothing else. Writing a default here
         // would make a node.toml that says `signing = "disabled"` fail to
         // migrate, or worse, migrate with the refusal quietly lifted.
-        signing: original.wallet.and_then(|w| w.signing),
+        signing: original.wallet.as_ref().and_then(|w| w.signing),
+        // AND THE BOUNDARY TABLE IS CARRIED FOR THE SAME REASON, UNCHANGED.
+        // Resetting it to `None` here would let a migration silently remove an
+        // operator's socket path and allow-list while reporting that it changed
+        // only the storage policy -- and the comparison below would agree,
+        // because it compares against whatever this literal says.
+        boundary: original
+            .wallet
+            .as_ref()
+            .and_then(|w| w.boundary.as_ref())
+            .cloned(),
     });
     if parsed != expected {
         return Err(format!(

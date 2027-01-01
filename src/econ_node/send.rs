@@ -6944,7 +6944,9 @@ impl Node {
             .ids_of_kind("request")
             .map_err(|e| NodeError::SendQueueUnreadable(e.to_string()))?;
         for id in pending.into_iter().take(REQUESTS_PER_ROUND) {
-            match self.handle_request(&queue, &id, now_unix)? {
+            // NOTHING AUTHENTICATED ANY OF THESE. They were enumerated from a
+            // directory. See the `None` at the `validate_and_sign` call site.
+            match self.handle_request(&queue, &id, now_unix, None)? {
                 Handled::Submitted => round.submitted += 1,
                 Handled::Failed => round.failed += 1,
                 Handled::Dropped => round.dropped += 1,
@@ -7030,7 +7032,68 @@ impl Node {
         Ok(())
     }
 
-    fn handle_request(&mut self, queue: &Queue, id: &str, now: u64) -> Result<Handled, NodeError> {
+    /// Accept ONE request over the authenticated send boundary and handle it.
+    ///
+    /// M-14 item 3's other half. The refusal in `validate_and_sign` is what stops
+    /// an unattributed request; this is what lets an attributed one through, and
+    /// the two are deliberately in the same file so neither can be read without
+    /// the other.
+    ///
+    /// # Why the request still goes through the queue
+    ///
+    /// The socket establishes WHO ASKED. The queue is the node's DURABLE RECORD
+    /// of what it was asked, and every property built on that record -- the
+    /// journal, idempotency across restarts, double-spend protection, the
+    /// operation tombstones -- keys off it. Bypassing the queue to "go straight
+    /// to signing" would trade all of those for one fewer file write. So the
+    /// boundary writes the request where the node already keeps requests, and
+    /// then handles it **in this same call**, carrying the authority with it.
+    ///
+    /// # The consequence of that, stated rather than discovered
+    ///
+    /// If this process dies between the write and the handling, the request file
+    /// is left in the queue, and the ordinary round loop will find it and
+    /// **refuse** it, because that loop passes no authority. The participant
+    /// sees a refusal rather than a silent retry. That is the fail-closed
+    /// direction: nothing was signed, so nothing is in flight, and
+    /// `CYCLE-19-SIGNING-TRUST.md` §3 is about journals that *were* signed --
+    /// a different case, and still replayed.
+    #[cfg(unix)]
+    pub(crate) fn accept_authorized_send(
+        &mut self,
+        boundary: &crate::econ_node::send_boundary::Boundary,
+        now: u64,
+    ) -> Result<Handled, NodeError> {
+        let req = boundary
+            .accept_one()
+            .map_err(|e| NodeError::SendQueueUnreadable(e.to_string()))?;
+
+        // PARSED BEFORE IT IS WRITTEN ANYWHERE. A malformed request from an
+        // authorized account is still malformed, and writing it into the queue
+        // first would leave a file the round loop then has to refuse.
+        let request: SendRequestFile = serde_json::from_slice(&req.bytes).map_err(|e| {
+            NodeError::SendQueueUnreadable(format!(
+                "an authorized account sent something that is not a send request: {e}"
+            ))
+        })?;
+        let id = request.id.clone();
+
+        queue_request(&self.config.data_dir, &request)
+            .map_err(|e| NodeError::SendQueueUnreadable(e.to_string()))?;
+
+        let queue = Queue::open(&self.config.data_dir)
+            .map_err(|e| NodeError::SendQueueUnreadable(e.to_string()))?;
+        self.handle_request(&queue, &id, now, Some(&req.authority))
+    }
+
+    fn handle_request(
+        &mut self,
+        queue: &Queue,
+        id: &str,
+        now: u64,
+        // Carried, unchanged, to `validate_and_sign`. M-14 item 3.
+        authority: Option<&crate::econ_node::send_attribution::Authorized>,
+    ) -> Result<Handled, NodeError> {
         let request_leaf = leaf_for(id, "request");
         // WHICH ANSWER IS ALREADY THERE, IF ANY. CYCLE 19, PRIORITY 1.
         //
@@ -7672,6 +7735,20 @@ impl Node {
             accepted_unix,
             &terms,
             durable_signing,
+            // CARRIED, NEVER MANUFACTURED. M-14 item 3.
+            //
+            // Whatever authenticated this request -- and on the round loop's
+            // path that is nothing, because those requests were enumerated from
+            // a directory. The directory's mode establishes which account can
+            // write there and says nothing whatever about which process did;
+            // `sl001` measures exactly that.
+            //
+            // The old inference was "it is in my directory, therefore it is
+            // mine". This parameter is that inference being withdrawn rather
+            // than overridden: there is no value a call site could pass that
+            // would stand in for authentication it never performed, because
+            // `Authorized` cannot be constructed outside `authorize`.
+            authority,
         ) {
             Ok(built) => self.journal_and_submit(queue, &request, built, now, accepted_unix),
             // A TERMINAL `Failed` REQUIRES THAT NOTHING WAS SIGNED, AND THAT
@@ -7768,6 +7845,17 @@ impl Node {
         // two, and the gate below must be decided on the same record the
         // acceptance time came from. The two values travel together.
         durable_signing: SigningEvidence,
+        // WHO AUTHENTICATED THIS REQUEST, IF ANYONE. M-14 item 3.
+        //
+        // `Some` is only obtainable from `send_attribution::authorize`, which
+        // only returns one for credentials the kernel reported on an accepted
+        // connection. A caller cannot construct it: `Authorized` has a private
+        // field and no public constructor, so this parameter cannot be
+        // satisfied by a caller that simply believes it is authorized.
+        //
+        // `None` is the ordinary state of a request whose author is unknown,
+        // which is every request found in a queue directory.
+        authority: Option<&crate::econ_node::send_attribution::Authorized>,
     ) -> Result<(Transaction, u64, u64), Refusal> {
         use SendErrorClass as C;
         // THE SIGNING TRUST GATE, AND IT IS THE FIRST THING THIS FUNCTION DOES.
@@ -7800,6 +7888,39 @@ impl Node {
                  network it is REFUSED at startup rather than downgraded. The \
                  cross-account boundary that would replace it is not implemented. See \
                  docs/SIGNING-TRUST.md."
+                    .into(),
+            ));
+        }
+        // AND UNDER THE AUTHENTICATED BOUNDARY, AN UNATTRIBUTED REQUEST IS
+        // REFUSED RATHER THAN INFERRED. M-14 item 3, and this is the line that
+        // actually inverts the rule.
+        //
+        // IT IS SECOND, IMMEDIATELY AFTER THE DISABLED GATE, for the same reason
+        // that gate is first: no later check may return before it and leave the
+        // refusal depending on the order of the ones above.
+        //
+        // WHAT IT DOES NOT DO: it does not consult the queue's mode, the file's
+        // owner, the lock holder or the request's contents. Under this value the
+        // only question is whether `send_attribution::authorize` handed this call
+        // an `Authorized`, and the only way it does that is for the kernel to
+        // have named the peer on an accepted connection to the send boundary.
+        if self.config.signing_trust()
+            == crate::econ_node::config::SigningTrust::AuthenticatedBoundary
+            && authority.is_none()
+        {
+            return Err((
+                C::Unauthorized,
+                "this node accepts send requests only over its authenticated send \
+                 boundary, and nothing authenticated this one. A request found in \
+                 the queue directory has no author this node can establish: the \
+                 directory's mode says which account may write there and says \
+                 nothing about which process did, so under \
+                 `signing = \"authenticated-boundary\"` it is REFUSED rather than \
+                 assumed to be ours. The request is left unsigned and THE WALLET \
+                 WAS NOT USED -- no key was read, no passphrase was wanted, nothing \
+                 was decrypted. Connect to the socket named by \
+                 `[wallet.boundary] socket` from an account listed in \
+                 `authorized_accounts`. See docs/SIGNING-TRUST.md."
                     .into(),
             ));
         }

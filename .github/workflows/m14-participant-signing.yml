@@ -1,0 +1,253 @@
+name: M-14 participant signing (focused)
+
+# THE FOCUSED CONTROLS FOR THE PARTICIPANT-SPENDING BOUNDARY.
+#
+# This is not an acceptance run and does not authorize anything. It exists to
+# measure one thing the owner's computer cannot measure: the refusal path of the
+# inverted queue-attribution rule, which needs a SECOND operating-system account.
+# Both cycle-18 and cycle-19 signing-trust documents record that the development
+# host "has one account available to these tests", so that path could be written
+# and not observed. A hosted Linux runner provisions a second account in seconds,
+# which is the whole reason this file exists.
+#
+# PARTICIPANT_SIGNING_ACCEPTED is false in every job here. Nothing below enables
+# participant spending; the `negative-control` job flips the constant in a
+# THROWAWAY COPY, never in the tree that is built for release, and exists to
+# prove the other jobs would have noticed if it were true.
+
+on:
+  workflow_dispatch:
+    inputs:
+      second_account:
+        description: The disposable Unix account name created for the refusal path
+        required: false
+        default: veltris-b
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m14-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ------------------------------------------------------------------ LINUX
+  linux:
+    name: Linux — boundary, attribution, configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record the toolchain
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo --version
+          python3 --version
+          echo "runner account: $(id -un), primary group: $(id -gn)"
+
+      - name: Create the disposable second account
+        env:
+          SECOND: ${{ inputs.second_account }}
+        run: |
+          set -euo pipefail
+          # A LOCKED ACCOUNT WITH NO PASSWORD AND NO SHELL LOGIN. It exists to be
+          # a different uid and nothing else. This is the operator action the
+          # cycle documents said the node must never perform for itself; here an
+          # ephemeral CI runner performs it, which is what an installer would do
+          # on a participant's machine.
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$SECOND"
+          # AND IT MUST BE ABLE TO REACH THE SOCKET. The boundary directory is
+          # 0710 and the socket 0660, both owned by the node's account, so a peer
+          # needs that group to traverse and connect. Without this the refusal
+          # would come from the FILESYSTEM and not from `authorize` -- the test
+          # would pass while measuring the wrong thing.
+          sudo usermod -aG "$(id -gn)" "$SECOND"
+          echo "second account uid: $(id -u "$SECOND")"
+          sudo -n -u "$SECOND" id
+
+      - name: Build the test binary
+        run: cargo test --locked --lib --no-run
+
+      - name: SB001-SB008 — the listener
+        run: cargo test --locked --lib econ_node::send_boundary -- --nocapture
+
+      - name: SB009 — a real second account across a real socket
+        env:
+          SECOND: ${{ inputs.second_account }}
+        run: |
+          set -euo pipefail
+          # The one measurement the development host could not make. `--ignored`
+          # because it needs an account that does not exist by default, and the
+          # test SKIPS ITSELF rather than passing when the variable is unset --
+          # so this step running is the only thing that makes it meaningful.
+          # One filter only. `--exact` applies to every filter libtest is given,
+          # so passing a prefix AND the full name would leave the prefix matching
+          # nothing -- and a run that selects zero tests reports success.
+          VELTRIS_SB_SECOND_ACCOUNT="$SECOND" \
+            cargo test --locked --lib -- --ignored --nocapture --exact \
+              econ_node::send_boundary::tests::sb009_a_second_account_is_refused_and_then_authorized_over_the_socket \
+            | tee sb009.log
+
+          # AND THE RUN MUST HAVE CONTAINED THAT TEST. `0 passed` is an exit-0
+          # result, and a renamed test would give one silently.
+          grep -E 'test result: ok\. 1 passed' sb009.log
+
+      - name: SA001-SA010 — one authorization decision, both platforms
+        run: cargo test --locked --lib econ_node::send_attribution -- --nocapture
+
+      - name: ST801-ST809 — the configuration shape
+        run: cargo test --locked --lib econ_node::config::signing_trust_tests -- --nocapture
+
+      - name: The two rules this change must not have moved
+        run: |
+          set -euo pipefail
+          # SQ707: a disabled node refuses every request and never reaches the key.
+          # ST805: an already-signed journal still replays while new signing is off.
+          # Both predate this work. If either moved, the boundary was built by
+          # loosening something rather than by adding something.
+          cargo test --locked --lib sq707 -- --nocapture
+          cargo test --locked --lib st805 -- --nocapture
+
+      - name: The gate is false in this build
+        run: |
+          set -euo pipefail
+          if grep -q 'PARTICIPANT_SIGNING_ACCEPTED: bool = false' src/econ_node/send_attribution.rs; then
+            echo "PASS: participant signing is not accepted in the tree that was tested"
+          else
+            echo "FAIL: the gate is not false in this tree"
+            grep -n 'PARTICIPANT_SIGNING_ACCEPTED' src/econ_node/send_attribution.rs
+            exit 1
+          fi
+
+  # ---------------------------------------------------------------- WINDOWS
+  windows:
+    name: Windows — the named pipe and the shared decision
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: SA001-SA010 on Windows
+        shell: bash
+        run: cargo test --locked --lib econ_node::send_attribution -- --nocapture
+
+      - name: ST801-ST809 on Windows
+        shell: bash
+        run: cargo test --locked --lib econ_node::config::signing_trust_tests -- --nocapture
+
+      - name: The 30 win_sign_ipc tests, reused and not replaced
+        shell: bash
+        run: cargo test --locked --lib win_sign_ipc -- --nocapture
+
+      - name: No boundary listener is offered here
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The Windows half of item 5 is NOT done: win_sign_ipc still has a
+          # blocking reply flush and reads before it identifies the caller. The
+          # setting is therefore refused on this platform with its own message,
+          # and ST806 asserts that message mentions the listener rather than the
+          # build constant. This step records that the platform difference is
+          # deliberate and visible, not an accident of cfg.
+          cargo test --locked --lib econ_node::config::signing_trust_tests::st806 -- --nocapture
+
+  # -------------------------------------------------------- NEGATIVE CONTROL
+  negative-control:
+    name: Negative control — the same suite must FAIL with the gate flipped
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Flip the gate in a throwaway copy and require a DIFFERENT result
+        run: |
+          set -euo pipefail
+          # WITHOUT THIS JOB THE OTHERS PROVE LITTLE. A suite that passes with the
+          # gate false and ALSO passes with it true is not testing the gate. So:
+          # flip the constant, run the same tests, and require that they fail --
+          # and fail in the named places, not anywhere at all.
+          grep -q 'PARTICIPANT_SIGNING_ACCEPTED: bool = false' src/econ_node/send_attribution.rs
+          sed -i 's/PARTICIPANT_SIGNING_ACCEPTED: bool = false/PARTICIPANT_SIGNING_ACCEPTED: bool = true/' \
+            src/econ_node/send_attribution.rs
+          grep -n 'PARTICIPANT_SIGNING_ACCEPTED: bool = true' src/econ_node/send_attribution.rs
+
+          set +e
+          cargo test --locked --lib econ_node::send_attribution econ_node::config::signing_trust_tests \
+            -- --nocapture > flipped.log 2>&1
+          rc=$?
+          set -e
+          sed -n '1,400p' flipped.log
+
+          if [ "$rc" -eq 0 ]; then
+            echo "CONTROL FAILED: the suite passed with participant signing ACCEPTED."
+            echo "That means no test in it actually depends on the gate."
+            exit 1
+          fi
+          echo "the flipped build fails, exit $rc -- now checking WHERE"
+
+          # SA005 is the test whose entire subject is the shipping build refusing
+          # an enabling configuration. It must be among the failures.
+          if grep -q 'sa005_the_shipping_build_refuses_an_enabling_configuration' flipped.log; then
+            echo "PASS: the gate's own control is among the failures"
+          else
+            echo "CONTROL INCONCLUSIVE: the suite failed, but not at SA005."
+            echo "A failure somewhere else does not show that the gate is load-bearing."
+            exit 1
+          fi
+
+      - name: And the copy is discarded
+        if: always()
+        run: |
+          set -euo pipefail
+          git checkout -- src/econ_node/send_attribution.rs
+          grep -q 'PARTICIPANT_SIGNING_ACCEPTED: bool = false' src/econ_node/send_attribution.rs
+          echo "the working tree is back to the shipping value"
+
+  # ------------------------------------------------------------- ACCOUNTING
+  accounting:
+    name: Accounting
+    runs-on: ubuntu-latest
+    needs: [linux, windows, negative-control]
+    if: always()
+    steps:
+      - name: Report what was and was not established
+        run: |
+          set -euo pipefail
+          L='${{ needs.linux.result }}'
+          W='${{ needs.windows.result }}'
+          N='${{ needs.negative-control.result }}'
+          echo "linux=$L windows=$W negative-control=$N"
+          {
+            echo "# M-14 focused controls"
+            echo ""
+            echo "| job | result |"
+            echo "| --- | --- |"
+            echo "| Linux — boundary, attribution, configuration | $L |"
+            echo "| Windows — named pipe and shared decision | $W |"
+            echo "| Negative control — gate flipped | $N |"
+            echo ""
+            if [ "$L" = "success" ] && [ "$W" = "success" ] && [ "$N" = "success" ]; then
+              echo "**The focused controls pass.**"
+            else
+              echo "**The focused controls DID NOT all pass.** Read the failing job."
+            fi
+            echo ""
+            echo "## What this run does NOT establish"
+            echo ""
+            echo "- It is not an acceptance run and authorizes nothing."
+            echo "- \`PARTICIPANT_SIGNING_ACCEPTED\` is false; participants still cannot spend."
+            echo "- No independent person has reviewed this boundary (M-11)."
+            echo "- There is no per-transaction confirmation: a process running as an"
+            echo "  allow-listed account can still have a request signed, and wallet"
+            echo "  encryption is what stands between a compromised account and the key."
+            echo "- The two \`win_sign_ipc\` bounded-I/O limitations are open, so the"
+            echo "  setting is refused on Windows rather than offered half-enforced."
+            echo "- An end-to-end transfer on a disposable network is NOT run here."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$L" = "success" ] && [ "$W" = "success" ] && [ "$N" = "success" ]; then
+            exit 0
+          fi
+          exit 1

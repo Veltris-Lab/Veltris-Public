@@ -882,6 +882,7 @@ fn the_policy_edit_preserves_every_other_byte() {
     want.wallet = Some(WalletSettings {
         encryption: E::Passphrase,
         signing: None,
+        boundary: None,
     });
     assert_eq!(parsed, want);
     // Through the command, the file on disk is exactly that.

@@ -60,6 +60,22 @@ pub mod public_testnet;
 pub mod push;
 pub mod query;
 pub mod send;
+/// THE INVERTED ATTRIBUTION RULE -- the one authorization decision both
+/// platforms reach (M-14 items 2 and 3).
+///
+/// Read its header before changing either this line or
+/// [`send_boundary`]. `PARTICIPANT_SIGNING_ACCEPTED` lives there and is
+/// `false`: the whole of this module can be correct and a shipping build still
+/// signs nothing.
+pub mod send_attribution;
+/// THE AUTHENTICATED SEND BOUNDARY -- the listener that asks the kernel who
+/// connected before it reads a byte (M-14 item 1).
+///
+/// Unix only, because `SO_PEERCRED` is. The Windows half of the same decision is
+/// `win_sign_ipc` feeding
+/// [`send_attribution::windows_verified_principal`].
+#[cfg(unix)]
+pub mod send_boundary;
 pub mod sync;
 pub mod testnet;
 pub mod wallet_policy;
@@ -591,6 +607,11 @@ impl Node {
             config.wallet = Some(WalletSettings {
                 encryption: choice,
                 signing: None,
+                // `init` NEVER WRITES A BOUNDARY. Absent is its own state, and a
+                // fresh directory has not had an operator decide anything about
+                // participant signing. Writing the table here would put a policy
+                // in every new directory that nobody chose.
+                boundary: None,
             });
             config.validate()?;
             return Node::init_fresh(data_dir, config, profile, access, passphrase);

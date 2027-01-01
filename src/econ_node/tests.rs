@@ -7677,6 +7677,7 @@ mod m13_policy {
         cfg.wallet = w.map(|encryption| WalletSettings {
             encryption,
             signing: None,
+            boundary: None,
         });
         cfg.save(&path).unwrap();
     }
@@ -7732,6 +7733,7 @@ mod m13_policy {
             cfg.wallet = Some(WalletSettings {
                 encryption: w,
                 signing: None,
+                boundary: None,
             });
             let t = cfg.to_toml().unwrap();
             assert!(
@@ -10923,6 +10925,7 @@ fn sq707_disabled_signing_refuses_every_request_and_never_reaches_the_key() {
     cfg.wallet = Some(super::config::WalletSettings {
         encryption: WalletEncryption::None,
         signing: Some(SigningTrust::Disabled),
+        boundary: None,
     });
     cfg.save(&path).unwrap();
     // RELOADED FROM THE FILE, not kept in memory: what is being tested is the
@@ -10987,6 +10990,7 @@ fn sq707_disabled_signing_refuses_every_request_and_never_reaches_the_key() {
     cfg.wallet = Some(super::config::WalletSettings {
         encryption: WalletEncryption::None,
         signing: Some(SigningTrust::SameAccount),
+        boundary: None,
     });
     cfg.save(&path).unwrap();
     let mut a = Node::open(NodeConfig::load(&path).unwrap()).unwrap();
@@ -11711,6 +11715,7 @@ fn st805_a_journal_is_replayed_while_new_signing_is_disabled() {
     cfg.wallet = Some(super::config::WalletSettings {
         encryption: WalletEncryption::None,
         signing: Some(SigningTrust::Disabled),
+        boundary: None,
     });
     cfg.save(&path).unwrap();
     let mut a = Node::open(NodeConfig::load(&path).unwrap()).unwrap();

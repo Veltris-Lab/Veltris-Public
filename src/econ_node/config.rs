@@ -502,6 +502,23 @@ pub enum SigningTrust {
     /// This is the fail-closed setting for a participant build on a host
     /// where the trusted-account separation has not been established.
     Disabled,
+    /// Requests are accepted ONLY over the authenticated send boundary, from an
+    /// account the kernel names and the operator listed. M-14 item 6.
+    ///
+    /// **This is the cross-account model, and unlike `trusted-account` it is a
+    /// value only because the enforcement exists.** `send_boundary::Boundary`
+    /// asks the kernel who connected before reading a byte from them, and
+    /// `send_attribution::authorize` decides. A request found in the queue
+    /// directory is `Unattributed` and is refused under this value: presence
+    /// establishes nothing.
+    ///
+    /// What it does not do: name which *program* ran under an authorized
+    /// account, or confirm a transfer with a human. Cycle 17's operator
+    /// decision 2, the confirmation surface, is still open, so any process
+    /// running as an allow-listed account can have a request signed. Wallet
+    /// encryption remains the thing between a compromised participant account
+    /// and the key. `docs/SIGNING-TRUST.md` says so in the shipped text.
+    AuthenticatedBoundary,
 }
 
 impl SigningTrust {
@@ -510,18 +527,24 @@ impl SigningTrust {
         match self {
             SigningTrust::SameAccount => "same-account",
             SigningTrust::Disabled => "disabled",
+            SigningTrust::AuthenticatedBoundary => "authenticated-boundary",
         }
     }
 
     /// Parse `same-account` or `disabled`; nothing else.
     ///
-    /// `trusted-account` IS DELIBERATELY NOT ACCEPTED. A setting that named
-    /// the model without enforcing it would read, to an operator, as though
-    /// the separation were in force.
+    /// `trusted-account` IS STILL DELIBERATELY NOT ACCEPTED, and M-14 did not
+    /// change that. A setting that named the model without enforcing it would
+    /// read, to an operator, as though the separation were in force -- and
+    /// `trusted-account` never described this design anyway. The value that
+    /// does have enforcement behind it is spelled `authenticated-boundary`, and
+    /// it says what it is: authentication at a boundary, not a trusted account.
+    /// ST803 is unchanged.
     pub fn parse(text: &str) -> Option<SigningTrust> {
         match text {
             "same-account" => Some(SigningTrust::SameAccount),
             "disabled" => Some(SigningTrust::Disabled),
+            "authenticated-boundary" => Some(SigningTrust::AuthenticatedBoundary),
             _ => None,
         }
     }
@@ -604,12 +627,86 @@ impl SigningTrust {
             // it is where this build's own tests and fixtures run, nobody
             // else runs it, and an unset key has always meant this there.
             SigningTrust::SameAccount => Self::is_development_network(network),
+            // EVERY NETWORK, because this one is the enforcement rather than a
+            // name for its absence. The thing that stops it being used is not
+            // the network: it is `PARTICIPANT_SIGNING_ACCEPTED`, checked in
+            // `validate` and again in `signing_trust`, and the platform check
+            // beside it. Gating it by network here as well would hide the real
+            // reason behind an unrelated one.
+            SigningTrust::AuthenticatedBoundary => true,
         }
     }
 }
 
+/// The `[wallet.boundary]` table: where the authenticated send boundary listens
+/// and which accounts it will take a request from. M-14 item 6.
+///
+/// **There is exactly one way to express the policy.** The switch is
+/// `[wallet] signing = "authenticated-boundary"`; the parameters are here.
+/// Neither half means anything alone, so [`NodeConfig::validate`] refuses the
+/// switch without this table and refuses this table without the switch. A
+/// configuration that is half-written is refused rather than half-applied.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SendBoundarySettings {
+    /// The Unix-domain socket the node listens on.
+    ///
+    /// **Must be absolute.** A relative path is resolved against whatever
+    /// directory the node happened to be started from, which makes the endpoint
+    /// a different file depending on how it was launched -- and the one thing a
+    /// participant has to be able to find is where to connect.
+    pub socket: PathBuf,
+    /// The accounts that may have a request signed.
+    ///
+    /// ONE LIST, whose entries are read by shape: all digits is a Unix uid,
+    /// `S-1-...` is a Windows SID. Two keys would be two ways to say one thing
+    /// and a third state where they disagree. Anything that is neither shape is
+    /// refused by name at load, because an entry nobody can classify is an entry
+    /// nobody can audit.
+    ///
+    /// **Empty authorizes nobody and is refused**, rather than read as "no
+    /// restriction". `SA004` holds the same rule one layer down.
+    pub authorized_accounts: Vec<String>,
+}
+
+impl SendBoundarySettings {
+    /// Turn the configured account list into principals, or say which entry
+    /// could not be read.
+    ///
+    /// A uid is parsed as `u32` and nothing wider: a value that does not fit is
+    /// not a uid on any system this runs on, and accepting it would put a
+    /// number in the allow-list that can never match.
+    pub(crate) fn principals(&self) -> Result<Vec<super::send_attribution::Principal>, String> {
+        use super::send_attribution::Principal;
+        let mut out = Vec::with_capacity(self.authorized_accounts.len());
+        for entry in &self.authorized_accounts {
+            let e = entry.trim();
+            if e.is_empty() {
+                return Err(
+                    "an entry in `wallet.boundary.authorized_accounts` is empty".to_string()
+                );
+            }
+            if e.chars().all(|c| c.is_ascii_digit()) {
+                let uid: u32 = e.parse().map_err(|_| {
+                    format!("`{e}` is all digits but is not a uid this system could report")
+                })?;
+                out.push(Principal::Uid(uid));
+            } else if e.starts_with("S-1-") {
+                out.push(Principal::Sid(e.to_string()));
+            } else {
+                return Err(format!(
+                    "`{e}` is neither a Unix uid (all digits) nor a Windows SID \
+                     (`S-1-...`). An entry nobody can classify is an entry nobody \
+                     can audit, so it is refused rather than ignored"
+                ));
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// The `[wallet]` table.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WalletSettings {
     /// How the wallet file is stored.
@@ -623,6 +720,14 @@ pub struct WalletSettings {
     /// participant networks. Reading and saving a file never adds the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing: Option<SigningTrust>,
+    /// Where the authenticated send boundary listens, and whom it accepts.
+    ///
+    /// **Absent is its own state**, and absent is what every `node.toml` written
+    /// before M-14 carries. Present without
+    /// `signing = "authenticated-boundary"` is refused, and that switch without
+    /// this table is refused, so the two cannot drift apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundary: Option<SendBoundarySettings>,
 }
 
 /// A node's complete configuration.
@@ -751,7 +856,7 @@ impl NodeConfig {
     /// The wallet storage policy, or `None` when `node.toml` has no `[wallet]`
     /// table.
     pub fn wallet_encryption(&self) -> Option<WalletEncryption> {
-        self.wallet.map(|w| w.encryption)
+        self.wallet.as_ref().map(|w| w.encryption)
     }
 
     /// Who may ask this node to sign.
@@ -766,7 +871,7 @@ impl NodeConfig {
     /// THIS IS THE WHOLE ENFORCEMENT POINT. `send.rs::validate_and_sign` asks
     /// this and nothing else, as its first statement.
     pub fn signing_trust(&self) -> SigningTrust {
-        match self.wallet.and_then(|w| w.signing) {
+        match self.wallet.as_ref().and_then(|w| w.signing) {
             // FAILS CLOSED EVEN IF THE REFUSAL WAS BYPASSED. CYCLE 19,
             // PRIORITY 2.
             //
@@ -778,9 +883,53 @@ impl NodeConfig {
             // must not depend on remembering to validate is whether the
             // signing key can be reached on a participant network.
             Some(explicit) if !explicit.permitted_on(&self.network) => SigningTrust::Disabled,
+            // THE SAME SECOND LAYER, FOR THE SAME REASON, AROUND M-14's VALUE.
+            //
+            // `validate` refuses `authenticated-boundary` while
+            // `PARTICIPANT_SIGNING_ACCEPTED` is false, or on a platform with no
+            // boundary listener. A `NodeConfig` built in code reaches here
+            // without passing `validate`, so the answer is forced again here.
+            // If this arm is ever removed, a directly constructed config could
+            // reach the key on a build that has not accepted participant
+            // signing.
+            Some(SigningTrust::AuthenticatedBoundary) if !Self::boundary_signing_available() => {
+                SigningTrust::Disabled
+            }
+            // AND THE SWITCH WITHOUT ITS TABLE IS NOT A POLICY.
+            //
+            // `validate` refuses the half-written file; this makes the
+            // half-written *value* refuse too, so a config assembled in code
+            // cannot enable a boundary that has no socket and no allow-list.
+            Some(SigningTrust::AuthenticatedBoundary)
+                if self
+                    .wallet
+                    .as_ref()
+                    .and_then(|w| w.boundary.as_ref())
+                    .is_none() =>
+            {
+                SigningTrust::Disabled
+            }
             Some(explicit) => explicit,
             None => SigningTrust::default_when_unset(&self.network),
         }
+    }
+
+    /// Whether this build can honour `authenticated-boundary` at all.
+    ///
+    /// Two conditions, both of which are facts about the BUILD and not about the
+    /// operator's file:
+    ///
+    /// 1. `PARTICIPANT_SIGNING_ACCEPTED` -- a source constant, `false` in every
+    ///    shipping build, so that switching it on requires editing code a
+    ///    reviewer reads rather than passing a build flag.
+    /// 2. A boundary listener exists for this platform. On Unix it is
+    ///    `send_boundary::Boundary` over `SO_PEERCRED`. On Windows the
+    ///    authenticated channel is `win_sign_ipc`, whose two bounded-I/O
+    ///    limitations are M-14 item 5 and are NOT closed, so this build does not
+    ///    offer the value there. Saying so is better than offering a setting
+    ///    whose enforcement is half-built.
+    pub fn boundary_signing_available() -> bool {
+        super::send_attribution::PARTICIPANT_SIGNING_ACCEPTED && cfg!(unix)
     }
 
     /// Where the configuration file lives inside a data directory.
@@ -930,7 +1079,7 @@ impl NodeConfig {
         // THE PARTICIPANT SIGNING BOUNDARY, REFUSED AT CONFIGURATION TIME.
         // CYCLE 19, PRIORITY 2. See [`SigningTrust::permitted_on`] for why a
         // refusal and not a downgrade.
-        if let Some(explicit) = self.wallet.and_then(|w| w.signing) {
+        if let Some(explicit) = self.wallet.as_ref().and_then(|w| w.signing) {
             if !explicit.permitted_on(&self.network) {
                 return Err(ConfigError::BadValue {
                     field: "wallet.signing",
@@ -946,6 +1095,120 @@ impl NodeConfig {
                                or set it to \"disabled\"",
                 });
             }
+        }
+        // THE AUTHENTICATED BOUNDARY. M-14 item 6.
+        //
+        // ORDER MATTERS HERE AND IT IS NOT THE OBVIOUS ONE. The acceptance gate
+        // -- "this build does not accept participant signing" -- is checked
+        // LAST, after the shape of the configuration. Checking it first reads as
+        // the safer order and is the worse one, for two reasons:
+        //
+        //   * An operator who wrote a half-finished boundary configuration has
+        //     made a mistake about the file, and telling them about the build
+        //     constant instead of about their mistake sends them to the wrong
+        //     place.
+        //   * Every shape refusal below would become unreachable in a shipping
+        //     build, and therefore untestable, and therefore a set of checks
+        //     whose failure path nobody had ever observed -- which is exactly
+        //     the defect cycle 12 and cycle 16 recorded.
+        //
+        // So: the file is checked for being a coherent statement of a policy
+        // first, and only a coherent one is then refused for not being accepted.
+        let wallet_signing = self.wallet.as_ref().and_then(|w| w.signing);
+        let boundary = self.wallet.as_ref().and_then(|w| w.boundary.as_ref());
+        // THE TWO HALVES TRAVEL TOGETHER. A switch with no parameters and
+        // parameters with no switch are both half-written policies, and a
+        // half-written policy is refused rather than half-applied.
+        if wallet_signing == Some(SigningTrust::AuthenticatedBoundary) && boundary.is_none() {
+            return Err(ConfigError::BadValue {
+                field: "wallet.signing",
+                got: SigningTrust::AuthenticatedBoundary.as_str().to_string(),
+                expected: "a `[wallet.boundary]` table beside it, giving `socket` and \
+                           `authorized_accounts`. The switch alone names a boundary \
+                           with no endpoint and nobody authorized",
+            });
+        }
+        if boundary.is_some() && wallet_signing != Some(SigningTrust::AuthenticatedBoundary) {
+            return Err(ConfigError::BadValue {
+                field: "wallet.boundary",
+                got: "present".to_string(),
+                expected: "no `[wallet.boundary]` table unless `signing` is \
+                           \"authenticated-boundary\". Parameters for a boundary that \
+                           is not switched on read as though it were",
+            });
+        }
+        if let Some(b) = boundary {
+            if b.authorized_accounts.is_empty() {
+                return Err(ConfigError::BadValue {
+                    field: "wallet.boundary.authorized_accounts",
+                    got: "[]".to_string(),
+                    expected: "at least one account. An empty list authorizes nobody \
+                               and is refused rather than read as \"no restriction\"",
+                });
+            }
+            if let Err(why) = b.principals() {
+                return Err(ConfigError::BadValue {
+                    field: "wallet.boundary.authorized_accounts",
+                    got: why,
+                    expected: "every entry to be a Unix uid (all digits) or a Windows \
+                               SID (`S-1-...`)",
+                });
+            }
+            // A LEADING `/`, CHECKED AS TEXT AND NOT WITH `Path::is_absolute`.
+            //
+            // `is_absolute` asks the platform doing the asking. On Windows
+            // `/run/veltris/send.sock` is NOT absolute -- it has no drive -- so a
+            // Windows build running `check` on a participant's node.toml would
+            // refuse a perfectly good socket path, and refuse it with a reason
+            // that is wrong. The path describes a Unix-domain socket whatever
+            // machine reads the file, so the question is a question about the
+            // text: does it begin at the root.
+            //
+            // One file, one answer, on both platforms. An operator who asks
+            // somebody on Windows to look at their configuration gets the same
+            // verdict they would get on the host it runs on.
+            let socket_text = b.socket.to_string_lossy();
+            if !socket_text.starts_with('/') {
+                return Err(ConfigError::BadValue {
+                    field: "wallet.boundary.socket",
+                    got: b.socket.display().to_string(),
+                    expected: "an absolute Unix path, beginning with `/`. A relative \
+                               one is resolved against whatever directory the node was \
+                               started from, so the endpoint would move with the launch",
+                });
+            }
+        }
+        // AND ONLY NOW: A COHERENT ENABLING POLICY, REFUSED BECAUSE THIS BUILD
+        // HAS NOT ACCEPTED PARTICIPANT SIGNING.
+        //
+        // REFUSED AT LOAD RATHER THAN IGNORED AT THE MOMENT IT MATTERS. An
+        // operator who writes this value has decided something; if the node
+        // started and quietly signed nothing, they would go on believing it was
+        // in force. The message names the constant, because the answer to "why
+        // not" is in source a reviewer reads and not in a setting they can
+        // change.
+        if wallet_signing == Some(SigningTrust::AuthenticatedBoundary)
+            && !Self::boundary_signing_available()
+        {
+            return Err(ConfigError::BadValue {
+                field: "wallet.signing",
+                got: SigningTrust::AuthenticatedBoundary.as_str().to_string(),
+                expected: if cfg!(unix) {
+                    "\"disabled\". The authenticated send boundary is implemented \
+                     and controlled, but participant signing is not yet an accepted \
+                     feature of this build: `PARTICIPANT_SIGNING_ACCEPTED` in \
+                     src/econ_node/send_attribution.rs is false and only a source \
+                     change a reviewer reads can alter it. Nothing you can write in \
+                     this file will turn it on, which is deliberate. See \
+                     docs/SIGNING-TRUST.md"
+                } else {
+                    "\"disabled\". This build has no send-boundary listener on this \
+                     platform: the authenticated channel here is the named pipe in \
+                     win_sign_ipc, whose two bounded-I/O limitations are not closed, \
+                     so the value is not offered rather than offered half-enforced. \
+                     See docs/SIGNING-TRUST.md"
+                },
+            });
         }
         // CYCLE-8 E: TOR-ONLY, checked here so an operator learns at
         // `check` and not after their address has reached a relay. First,
@@ -1411,6 +1674,7 @@ mod signing_trust_tests {
         cfg.wallet = Some(WalletSettings {
             encryption: WalletEncryption::None,
             signing,
+            boundary: None,
         });
         cfg
     }
@@ -1430,7 +1694,7 @@ mod signing_trust_tests {
                  {want:?} produced:\n{text}"
             );
             let back = NodeConfig::from_toml(&text).unwrap();
-            assert_eq!(back.wallet.unwrap().signing, Some(want));
+            assert_eq!(back.wallet.as_ref().unwrap().signing, Some(want));
             assert_eq!(
                 back.signing_trust(),
                 want,
@@ -1463,7 +1727,7 @@ mod signing_trust_tests {
         );
         let back = NodeConfig::from_toml(&old).expect("a pre-cycle-18 node.toml must still load");
         assert_eq!(
-            back.wallet.unwrap().signing,
+            back.wallet.as_ref().unwrap().signing,
             None,
             "absent must stay absent"
         );
@@ -1584,6 +1848,7 @@ mod signing_trust_tests {
             cfg.wallet = Some(WalletSettings {
                 encryption: WalletEncryption::None,
                 signing: Some(SigningTrust::SameAccount),
+                boundary: None,
             });
             assert!(
                 !SigningTrust::SameAccount.permitted_on(network),
@@ -1686,6 +1951,7 @@ mod signing_trust_tests {
         dev.wallet = Some(WalletSettings {
             encryption: WalletEncryption::None,
             signing: Some(SigningTrust::Disabled),
+            boundary: None,
         });
         assert!(SigningTrust::Disabled.permitted_on(PRIVATE));
         assert!(
@@ -1698,5 +1964,296 @@ mod signing_trust_tests {
             ),
             "CONTROL: `disabled` is permitted everywhere"
         );
+    }
+
+    use super::SendBoundarySettings;
+    use std::path::PathBuf;
+
+    /// A well-formed boundary table, for the tests that are about something
+    /// else.
+    fn good_boundary() -> SendBoundarySettings {
+        SendBoundarySettings {
+            socket: PathBuf::from("/run/veltris/send.sock"),
+            authorized_accounts: vec!["1001".to_string()],
+        }
+    }
+
+    /// A public-testnet config with `signing` and `boundary` as given.
+    fn participant_with(
+        signing: Option<SigningTrust>,
+        boundary: Option<SendBoundarySettings>,
+    ) -> NodeConfig {
+        let mut cfg =
+            NodeConfig::for_network(&crate::econ_node::public_testnet::profile(), "d").unwrap();
+        assert_eq!(cfg.network, PUBLIC, "the fixture must be a participant network");
+        cfg.wallet = Some(WalletSettings {
+            encryption: WalletEncryption::None,
+            signing,
+            boundary,
+        });
+        cfg
+    }
+
+    /// ST806: `authenticated-boundary` IS A VALUE, AND IT IS STILL REFUSED.
+    ///
+    /// The difference from `trusted-account` (ST803) is the whole point: that
+    /// one is not a value at all, because naming a model without enforcing it
+    /// misleads. This one parses, round-trips and has enforcement behind it --
+    /// and is refused anyway, because the enforcement has not been ACCEPTED.
+    /// Those are different sentences and an operator is told which one applies.
+    #[test]
+    fn st806_the_boundary_value_parses_and_is_refused_until_the_build_accepts_it() {
+        assert_eq!(
+            SigningTrust::parse("authenticated-boundary"),
+            Some(SigningTrust::AuthenticatedBoundary),
+            "it is a value this build parses -- unlike `trusted-account`, which \
+             ST803 holds is not"
+        );
+        assert_eq!(
+            SigningTrust::AuthenticatedBoundary.as_str(),
+            "authenticated-boundary"
+        );
+
+        let cfg = participant_with(
+            Some(SigningTrust::AuthenticatedBoundary),
+            Some(good_boundary()),
+        );
+
+        // IT LOADS FROM A FILE. Note what this does NOT do: round-trip through
+        // `to_toml`. `to_toml` validates, and a shipping build refuses this
+        // configuration, so asking it to serialize one would be asking it to
+        // produce a file it would then refuse to read back -- the test would be
+        // measuring the refusal twice and the file format not at all.
+        //
+        // So the text is built the way an operator builds it: a working
+        // configuration, with the switch changed and the table added.
+        let base = participant_with(Some(SigningTrust::Disabled), None)
+            .to_toml()
+            .expect("CONTROL: the same fixture with `disabled` serializes");
+        let text = base.replace(
+            "signing = \"disabled\"",
+            "signing = \"authenticated-boundary\"",
+        ) + "\n[wallet.boundary]\nsocket = \"/run/veltris/send.sock\"\n\
+             authorized_accounts = [\"1001\"]\n";
+        assert!(
+            text.contains("signing = \"authenticated-boundary\""),
+            "the fixture must carry the setting an operator would write. Got:\n{text}"
+        );
+
+        // AND LOADING IT IS REFUSED. `from_toml` validates, so this is what the
+        // operator actually experiences: not a node that starts and signs
+        // nothing, but a node that will not start and says why.
+        match NodeConfig::from_toml(&text) {
+            Err(ConfigError::BadValue { field, .. }) => assert_eq!(
+                field, "wallet.signing",
+                "loading the file must be refused at the signing field"
+            ),
+            other => panic!("loading an enabling configuration must be refused, got {other:?}"),
+        }
+
+        // THE FILE FORMAT ITSELF CARRIES BOTH HALVES, checked at the serde layer
+        // where no validation runs. Without this, the refusal above would also
+        // be what you would see if the keys simply did not serialize.
+        let ws = WalletSettings {
+            encryption: WalletEncryption::None,
+            signing: Some(SigningTrust::AuthenticatedBoundary),
+            boundary: Some(good_boundary()),
+        };
+        let ws_text = toml::to_string(&ws).expect("the wallet table serializes");
+        assert!(
+            ws_text.contains("signing = \"authenticated-boundary\"")
+                && ws_text.contains("authorized_accounts"),
+            "the operator must be able to SEE both halves in the file they edit. \
+             Got:\n{ws_text}"
+        );
+        let ws_back: WalletSettings =
+            toml::from_str(&ws_text).expect("and it reads back as what was written");
+        assert_eq!(ws_back, ws, "unchanged by a write and a read");
+
+        // AND IT IS REFUSED, naming the build constant rather than a value they
+        // could change.
+        match cfg.validate() {
+            Err(ConfigError::BadValue { field, expected, .. }) => {
+                assert_eq!(field, "wallet.signing");
+                assert!(
+                    expected.contains("PARTICIPANT_SIGNING_ACCEPTED")
+                        || expected.contains("no send-boundary listener"),
+                    "the refusal must name why this BUILD will not honour it, not \
+                     suggest a setting that would. Got {expected:?}"
+                );
+            }
+            other => panic!("a coherent enabling configuration must be refused, got {other:?}"),
+        }
+
+        // LAYER 2: and a config built in code, which never passed `validate`,
+        // still cannot reach the key. CYCLE 19's rule, applied to M-14's value.
+        assert_eq!(
+            cfg.signing_trust(),
+            SigningTrust::Disabled,
+            "a directly constructed config must not be able to enable signing by \
+             skipping validation"
+        );
+        assert!(
+            !NodeConfig::boundary_signing_available(),
+            "and the reason is the build constant, which is false in every \
+             shipping build"
+        );
+    }
+
+    /// ST807: HALF A POLICY IS REFUSED FOR BEING HALF A POLICY.
+    ///
+    /// Both directions, because either alone would let the two keys drift: a
+    /// switch naming an endpoint that does not exist, or parameters for a
+    /// boundary nobody turned on. Both read, to an operator, as though
+    /// something were in force.
+    #[test]
+    fn st807_the_switch_and_its_table_must_travel_together() {
+        // The switch with no table.
+        match participant_with(Some(SigningTrust::AuthenticatedBoundary), None).validate() {
+            Err(ConfigError::BadValue { field, expected, .. }) => {
+                assert_eq!(field, "wallet.signing");
+                assert!(
+                    expected.contains("[wallet.boundary]"),
+                    "it must say what is missing. Got {expected:?}"
+                );
+            }
+            other => panic!("the switch alone must be refused, got {other:?}"),
+        }
+
+        // The table with no switch -- and NOT with `disabled` quietly winning.
+        for signing in [None, Some(SigningTrust::Disabled)] {
+            match participant_with(signing, Some(good_boundary())).validate() {
+                Err(ConfigError::BadValue { field, .. }) => assert_eq!(
+                    field, "wallet.boundary",
+                    "refused for the TABLE being there, which is the operator's \
+                     actual mistake"
+                ),
+                other => panic!(
+                    "a boundary table without the switch must be refused \
+                     (signing = {signing:?}), got {other:?}"
+                ),
+            }
+        }
+
+        // CONTROL: neither half, on the same fixture, validates. So the two
+        // refusals above are about the halves and not about this network.
+        participant_with(Some(SigningTrust::Disabled), None)
+            .validate()
+            .expect("CONTROL: `disabled` with no table is an ordinary configuration");
+    }
+
+    /// ST808: THE ALLOW-LIST AND THE ENDPOINT ARE CHECKED, EACH WITH ITS OWN
+    /// REFUSAL.
+    ///
+    /// An empty list must not read as "no restriction" -- the same rule `SA004`
+    /// holds one layer down, asserted here at the layer an operator edits.
+    #[test]
+    fn st808_an_unusable_boundary_table_is_refused_field_by_field() {
+        let cases: [(SendBoundarySettings, &str); 4] = [
+            (
+                SendBoundarySettings {
+                    socket: PathBuf::from("/run/veltris/send.sock"),
+                    authorized_accounts: vec![],
+                },
+                "wallet.boundary.authorized_accounts",
+            ),
+            (
+                SendBoundarySettings {
+                    socket: PathBuf::from("/run/veltris/send.sock"),
+                    authorized_accounts: vec!["veltris-user".to_string()],
+                },
+                "wallet.boundary.authorized_accounts",
+            ),
+            (
+                SendBoundarySettings {
+                    socket: PathBuf::from("/run/veltris/send.sock"),
+                    authorized_accounts: vec!["1001".to_string(), "  ".to_string()],
+                },
+                "wallet.boundary.authorized_accounts",
+            ),
+            (
+                SendBoundarySettings {
+                    socket: PathBuf::from("relative/send.sock"),
+                    authorized_accounts: vec!["1001".to_string()],
+                },
+                "wallet.boundary.socket",
+            ),
+        ];
+        for (b, want_field) in cases {
+            let got = participant_with(Some(SigningTrust::AuthenticatedBoundary), Some(b.clone()))
+                .validate();
+            match got {
+                Err(ConfigError::BadValue { field, .. }) => assert_eq!(
+                    field, want_field,
+                    "the refusal must point at the field that is wrong, for \
+                     {b:?}"
+                ),
+                other => panic!("{b:?} must be refused, got {other:?}"),
+            }
+        }
+
+        // CONTROL: a WELL-FORMED table gets past every check above and is
+        // refused by the acceptance gate instead -- which is how we know the
+        // four refusals were about those fields and not about the value.
+        match participant_with(
+            Some(SigningTrust::AuthenticatedBoundary),
+            Some(good_boundary()),
+        )
+        .validate()
+        {
+            Err(ConfigError::BadValue { field, expected, .. }) => {
+                assert_eq!(field, "wallet.signing");
+                assert!(
+                    expected.contains("PARTICIPANT_SIGNING_ACCEPTED")
+                        || expected.contains("no send-boundary listener"),
+                    "CONTROL: a well-formed table reaches the acceptance gate. \
+                     Got {expected:?}"
+                );
+            }
+            other => panic!("CONTROL failed: {other:?}"),
+        }
+    }
+
+    /// ST809: AN ACCOUNT LIST IS READ BY SHAPE, AND AN UNREADABLE ENTRY IS
+    /// NAMED.
+    ///
+    /// One key, two shapes. The alternative -- a uid list and a SID list -- is
+    /// two ways to say one thing and a third state where they disagree.
+    #[test]
+    fn st809_accounts_are_classified_by_shape_or_refused_by_name() {
+        use crate::econ_node::send_attribution::Principal;
+        let b = SendBoundarySettings {
+            socket: PathBuf::from("/run/veltris/send.sock"),
+            authorized_accounts: vec![
+                "1001".to_string(),
+                "S-1-5-21-1-2-3-1001".to_string(),
+                " 0 ".to_string(),
+            ],
+        };
+        assert_eq!(
+            b.principals().unwrap(),
+            vec![
+                Principal::Uid(1001),
+                Principal::Sid("S-1-5-21-1-2-3-1001".to_string()),
+                Principal::Uid(0),
+            ],
+            "digits are a uid, `S-1-...` is a SID, and surrounding space is \
+             trimmed rather than making an entry unreadable"
+        );
+
+        for bad in ["veltris", "uid:1001", "4294967296", "s-1-5-21-1-2-3-1", ""] {
+            let b = SendBoundarySettings {
+                socket: PathBuf::from("/run/veltris/send.sock"),
+                authorized_accounts: vec![bad.to_string()],
+            };
+            let why = b
+                .principals()
+                .expect_err("an entry nobody can classify is refused");
+            assert!(
+                why.contains(bad.trim()) || bad.trim().is_empty(),
+                "the refusal must name the entry, so an operator can find it in \
+                 their own file. Entry {bad:?} gave {why:?}"
+            );
+        }
     }
 }
