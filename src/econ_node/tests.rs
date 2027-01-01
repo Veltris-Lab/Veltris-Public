@@ -27778,13 +27778,25 @@ fn m14e2e_one_log_shows_a_transfer_admitted_and_the_same_bytes_refused() {
         ),
         Err(e) => e.to_string(),
     };
+    // AND IT MUST BE REPORTED AS A REFUSAL, NOT AS SOMETHING BREAKING. Saying
+    // the queue could not be listed and that journal recovery stays pending
+    // sends an operator after a disk fault and tells a participant this node is
+    // broken, when what happened is the boundary doing its job.
+    assert!(
+        refused.contains("REFUSED this request") && refused.contains("THE WALLET WAS NOT USED"),
+        "M14E2E: the refusal must be reported AS a refusal. Got: {refused}"
+    );
+    assert!(
+        !refused.contains("could not be listed") && !refused.contains("recovery stays pending"),
+        "M14E2E: and must not be dressed up as a storage fault. Got: {refused}"
+    );
     let stranger = stranger
         .wait_with_output()
         .expect("the second account's client exits");
     let told = String::from_utf8_lossy(&stranger.stdout).to_string();
 
     assert!(
-        refused.contains("not authorized") && refused.contains("uid "),
+        refused.contains("is not in the authorized list") && refused.contains("uid "),
         "M14E2E: the refusal must say that the account was not authorized AND name it, \n         so an operator can tell `the wrong account asked` from `nobody asked`. \n         Got: {refused}"
     );
     assert!(

@@ -1203,10 +1203,15 @@ impl NodeConfig {
                      docs/SIGNING-TRUST.md"
                 } else {
                     "\"disabled\". This build has no send-boundary listener on this \
-                     platform: the authenticated channel here is the named pipe in \
-                     win_sign_ipc, whose two bounded-I/O limitations are not closed, \
-                     so the value is not offered rather than offered half-enforced. \
-                     See docs/SIGNING-TRUST.md"
+                     platform. The authenticated channel here is the named pipe in \
+                     win_sign_ipc, and its two bounded-I/O limitations ARE now \
+                     closed -- both the read that precedes identification and the \
+                     reply flush are bounded in time as well as in bytes -- but \
+                     nothing routes a send request through that pipe: \
+                     `accept_authorized_send` takes a Unix-domain listener, and \
+                     there is no named-pipe equivalent of it. The component is \
+                     ready and the wiring does not exist, so the value is not \
+                     offered rather than offered unenforced. See docs/SIGNING-TRUST.md"
                 },
             });
         }

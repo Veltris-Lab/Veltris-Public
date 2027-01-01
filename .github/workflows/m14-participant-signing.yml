@@ -158,20 +158,42 @@ jobs:
           cargo test --locked --lib st805 -- --nocapture
           cargo test --locked --lib st810 -- --nocapture
 
-      - name: The 30 win_sign_ipc tests, reused and not replaced
+      # The 30 reused, plus W5001 and W5002, which are item 5 of the completion
+      # scope: the read that precedes identification and the reply flush were
+      # bounded in BYTES and not in time, and a byte cap is no bound at all
+      # against a caller that sends one byte and stops, or never reads its reply.
+      - name: The win_sign_ipc tests, reused and not replaced, plus the two bounds
         shell: bash
-        run: cargo test --locked --lib win_sign_ipc -- --nocapture
+        run: |
+          set -uo pipefail
+          cargo test --locked --lib win_sign_ipc -- --nocapture > win.log 2>&1
+          rc=$?
+          cat win.log
+          [ "$rc" -eq 0 ] || exit 1
+          # The two new ones each spend a deadline waiting on purpose, so they
+          # are also the two that anyone tuning a slow job would drop first.
+          # Named, so that dropping them shows up here and not in a filter.
+          grep -q 'w5001_a_requester_that_sends_half_a_request_and_stays_is_released_by_the_deadline ... ok' win.log || {
+            echo "W5001 did not run or did not pass: item 5's read bound is unmeasured."
+            exit 1
+          }
+          grep -q 'w5002_a_requester_that_never_reads_its_reply_is_released_by_the_deadline ... ok' win.log || {
+            echo "W5002 did not run or did not pass: item 5's flush bound is unmeasured."
+            exit 1
+          }
 
       - name: No boundary listener is offered here
         shell: bash
         run: |
           set -euo pipefail
-          # The Windows half of item 5 is NOT done: win_sign_ipc still has a
-          # blocking reply flush and reads before it identifies the caller. The
-          # setting is therefore refused on this platform with its own message,
-          # and ST806 asserts that message mentions the listener rather than the
-          # build constant. This step records that the platform difference is
-          # deliberate and visible, not an accident of cfg.
+          # Item 5's two bounds are now closed (W5001, W5002 above), and the
+          # setting is STILL refused on this platform, for a different and
+          # simpler reason: nothing routes a send request through that pipe.
+          # `accept_authorized_send` takes a Unix-domain listener and there is no
+          # named-pipe equivalent of it, so the component is ready and the wiring
+          # does not exist. ST806 asserts the refusal names the listener rather
+          # than the build constant. This step records that the platform
+          # difference is deliberate and visible, not an accident of cfg.
           cargo test --locked --lib econ_node::config::signing_trust_tests::st806 -- --nocapture
 
   # ------------------------------------------------------------ END TO END
@@ -366,8 +388,12 @@ jobs:
             echo "- The confirmation closes a request nobody asked for. It does NOT make"
             echo "  this a hardware wallet: the prompt and the key are in one process, so"
             echo "  code holding this node'"'"'s own memory never goes near the prompt."
-            echo "- The two \`win_sign_ipc\` bounded-I/O limitations are open, so the"
-            echo "  setting is refused on Windows rather than offered half-enforced."
+            echo "- The two \`win_sign_ipc\` bounded-I/O limitations are CLOSED (W5001,"
+            echo "  W5002): both the read that precedes identification and the reply"
+            echo "  flush are now bounded in time as well as in bytes. The setting is"
+            echo "  still refused on Windows, because nothing routes a send request"
+            echo "  through that pipe -- the component is ready and the wiring is not"
+            echo "  written."
             echo "- The end-to-end transfer is measured with the gate FLIPPED in a"
             echo "  throwaway checkout. That is the evidence section 4 item 5 asks for; it"
             echo "  is not a release, and the shipped build still refuses."

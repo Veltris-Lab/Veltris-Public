@@ -197,6 +197,22 @@ pub enum NodeError {
     /// having replayed anything. An unreadable queue is not an empty queue,
     /// and a round that cannot see the queue signs nothing.
     SendQueueUnreadable(String),
+    /// A REQUEST OFFERED OVER THE AUTHENTICATED SEND BOUNDARY WAS REFUSED.
+    ///
+    /// Nothing is wrong with this node. An unauthorized account asked, or a
+    /// request arrived that could not be a send request, or the operator did
+    /// not confirm the transfer. Each of those is the boundary doing its job.
+    ///
+    /// IT EXISTS BECAUSE REUSING [`SendQueueUnreadable`] FOR IT WAS A LIE.
+    /// That variant says the queue could not be listed, that what is waiting in
+    /// it is unknown, and that "journal recovery stays pending until a complete
+    /// scan succeeds" -- none of which is true of a peer being refused, and the
+    /// last of which describes a node that has stopped signing. A participant
+    /// whose unauthorized script was refused would have read a storage fault,
+    /// and an operator reading the log would have gone looking for a broken
+    /// disk. Found by `m14e2e`, on the first hosted run that reached the
+    /// refusal path with a real second account.
+    SendBoundaryRefused(String),
     /// A JOURNAL IN THE SEND QUEUE HAS NO VERIFIED TERMINAL DISPOSITION, so
     /// recovery has not completed and this node will sign nothing new.
     ///
@@ -324,6 +340,14 @@ impl core::fmt::Display for NodeError {
                  waiting in it is unknown and nothing was signed this round: {why}. An \
                  unreadable queue is not an empty one: journal recovery stays pending \
                  until a complete scan succeeds, and it will be retried."
+            ),
+            NodeError::SendBoundaryRefused(why) => write!(
+                f,
+                "the send boundary REFUSED this request, and nothing else happened: \
+                 {why} Nothing was queued, nothing was signed and THE WALLET WAS NOT \
+                 USED -- no key was read, no passphrase was wanted, nothing was \
+                 decrypted. This node is not in an error state and its queue is \
+                 intact; the next request is handled normally."
             ),
             NodeError::SendRecoveryUnresolved(why) => write!(
                 f,

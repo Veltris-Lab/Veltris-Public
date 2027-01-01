@@ -118,9 +118,11 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 
+use std::time::Duration;
+
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GENERIC_READ,
-    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_BROKEN_PIPE, ERROR_NO_DATA,
+    ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
@@ -130,6 +132,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_GENERIC_READ, FILE_GENERIC_WRITE, PIPE_ACCESS_DUPLEX,
 };
+use windows_sys::Win32::System::IO::CancelSynchronousIo;
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, DisconnectNamedPipe, ImpersonateNamedPipeClient, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
@@ -149,6 +152,108 @@ const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 /// queue of requests against one wallet, which is not a thing this protocol
 /// has a story for.
 const MAX_INSTANCES: u32 = 1;
+
+/// HOW LONG ONE CALLER MAY HOLD THE ONLY PIPE INSTANCE.
+///
+/// Five seconds, matching `send_boundary::PEER_TIMEOUT` on the Unix side,
+/// because it is the same decision about the same kind of caller and two
+/// different numbers would be two different policies.
+const IO_DEADLINE: Duration = Duration::from_secs(5);
+
+/// A thread handle that another thread may use.
+///
+/// `HANDLE` is a raw pointer, so it is not `Send`. This type says that sending
+/// THIS handle is sound and says nothing about any other: it is a duplicated
+/// reference to a kernel object, it is only ever passed to
+/// [`CancelSynchronousIo`], and it is closed by the thread that made it after
+/// the watchdog has joined.
+struct ThreadHandle(HANDLE);
+
+// SAFETY: a duplicated thread handle is a process-wide kernel object reference,
+// valid from any thread of this process, and the only use made of it is a call
+// that is explicitly documented to be made from another thread.
+unsafe impl Send for ThreadHandle {}
+
+/// Run a blocking pipe operation with a deadline, and CANCEL it if it overruns.
+///
+/// THIS IS ITEM 5 OF `docs/release/M-14-Completion-Scope-2026-12-31.md`, and
+/// both halves of that item are the same defect wearing two hats:
+///
+/// 1. **The reply flush.** On a named pipe `FlushFileBuffers` does not return
+///    until the client has read everything. An authorized requester that sends
+///    a valid request and then never reads its reply holds the pipe -- and
+///    since `MAX_INSTANCES` is one, the pipe is the whole service.
+/// 2. **The read that precedes identification.** Windows will not name a
+///    caller until it has spoken (`ERROR_CANNOT_IMPERSONATE`), so the server
+///    must read first. `read_request` caps that read in BYTES, which stops a
+///    caller flooding it -- and does nothing at all about a caller that sends
+///    one byte and then stops, because the cap is never reached. A byte cap is
+///    not a time bound and the scope document said so: "the bound has to be
+///    enforced, not just documented".
+///
+/// WHY CANCELLATION AND NOT OVERLAPPED I/O. The scope document proposed
+/// overlapped I/O. That would work for `ReadFile` and `WriteFile` and NOT for
+/// `FlushFileBuffers`, which has no overlapped form at all -- so half the item
+/// would have stayed open, and the pipe would have been converted to
+/// `FILE_FLAG_OVERLAPPED` mode, changing every I/O path in this file including
+/// the ones whose 30 tests currently pass. `CancelSynchronousIo` bounds a
+/// blocking call without changing what the call is, which closes both halves
+/// and leaves the protocol exactly as it was.
+///
+/// FAIL CLOSED IF THE DEADLINE CANNOT BE ARMED. If the thread handle cannot be
+/// duplicated, this returns an error rather than running the operation
+/// unbounded. An unbounded blocking read on the only pipe instance is the thing
+/// this function exists to prevent, and doing it anyway because the guard could
+/// not be set up would be the guard failing open.
+fn with_io_deadline<T>(what: &str, f: impl FnOnce() -> T) -> io::Result<T> {
+    let mut dup: HANDLE = std::ptr::null_mut();
+    // SAFETY: `GetCurrentProcess` and `GetCurrentThread` return pseudo-handles
+    // valid in this call; `dup` is a live out-parameter. A pseudo-handle means
+    // "whichever thread is asking" and is useless to the watchdog, which is why
+    // it is duplicated into a real one.
+    let ok = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            GetCurrentThread(),
+            GetCurrentProcess(),
+            &mut dup,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::other(format!(
+            "the {what} deadline could not be armed ({}), so the operation was not \
+             attempted: a blocking pipe operation with no deadline is how one caller \
+             holds the only pipe instance",
+            io::Error::last_os_error()
+        )));
+    }
+    let thread = ThreadHandle(dup);
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        let thread = thread;
+        match done_rx.recv_timeout(IO_DEADLINE) {
+            // Finished in time, or this thread unwound: either way, cancel
+            // nothing. A cancellation issued after the operation returned would
+            // land on whatever that thread does next.
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // SAFETY: a duplicated handle to a live thread of this process;
+                // the serving thread cannot finish and close it while this
+                // watchdog is still running, because it joins us first.
+                unsafe { CancelSynchronousIo(thread.0) };
+            }
+        }
+    });
+    let out = f();
+    let _ = done_tx.send(());
+    let _ = watchdog.join();
+    // SAFETY: the watchdog has joined, so nothing else holds this handle.
+    unsafe { CloseHandle(dup) };
+    Ok(out)
+}
 
 // =====================================================================
 // SIDs
@@ -916,11 +1021,19 @@ impl SigningServer {
         // but bounding it needs overlapped I/O and a deadline, and that is
         // recorded as open rather than hidden here.
         //
-        // SAFETY: live handle, in both calls.
-        unsafe {
-            windows_sys::Win32::Storage::FileSystem::FlushFileBuffers(h);
-            DisconnectNamedPipe(h);
-        }
+        // BOUNDED SINCE ITEM 5. See `with_io_deadline`: the flush still waits
+        // for the client to read its reply, which is the behaviour needed here,
+        // but it no longer waits for ever. A requester that never reads is
+        // released after IO_DEADLINE and the pipe is returned to service; the
+        // reply it did not collect is discarded by `DisconnectNamedPipe`, which
+        // is the same thing that happens to a requester that goes away.
+        //
+        // SAFETY: live handle.
+        let _ = with_io_deadline("reply flush", || unsafe {
+            windows_sys::Win32::Storage::FileSystem::FlushFileBuffers(h)
+        });
+        // SAFETY: live handle.
+        unsafe { DisconnectNamedPipe(h) };
         result
     }
 
@@ -951,7 +1064,9 @@ impl SigningServer {
         // below. Reading is not acting. The cap in `read_request` is what keeps
         // this from being a way to hold the only pipe instance open, and the
         // pipe's DACL is what keeps a stranger from reaching this line at all.
-        let body = match Self::read_request(h) {
+        let body = match with_io_deadline("request read", || Self::read_request(h))
+            .and_then(|inner| inner)
+        {
             Ok(b) => b,
             Err(e) => {
                 // Includes the requester dying mid-send. Nothing was identified,
@@ -1117,7 +1232,16 @@ impl SigningServer {
         let _ = Self::write_all(h, format!("refused\nreason={refusal}\n\n").as_bytes());
     }
 
-    fn write_all(h: HANDLE, mut bytes: &[u8]) -> io::Result<()> {
+    /// Write the whole reply, bounded. See `with_io_deadline`.
+    ///
+    /// A short refusal normally fits the pipe's buffer and returns at once; a
+    /// client that has stopped reading can make even this block, and this is the
+    /// signing boundary's reply path, so it gets the same deadline as the rest.
+    fn write_all(h: HANDLE, bytes: &[u8]) -> io::Result<()> {
+        with_io_deadline("reply write", || Self::write_all_blocking(h, bytes))?
+    }
+
+    fn write_all_blocking(h: HANDLE, mut bytes: &[u8]) -> io::Result<()> {
         while !bytes.is_empty() {
             let mut wrote: u32 = 0;
             // SAFETY: live handle; `bytes` is a live slice.

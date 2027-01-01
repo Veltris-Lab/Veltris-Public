@@ -7077,14 +7077,14 @@ impl Node {
     ) -> Result<Handled, NodeError> {
         let req = boundary
             .accept_one()
-            .map_err(|e| NodeError::SendQueueUnreadable(e.to_string()))?;
+            .map_err(|e| NodeError::SendBoundaryRefused(e.to_string()))?;
 
         // PARSED BEFORE IT IS WRITTEN ANYWHERE. A malformed request from an
         // authorized account is still malformed, and writing it into the queue
         // first would leave a file the round loop then has to refuse.
         let request: SendRequestFile = serde_json::from_slice(&req.bytes).map_err(|e| {
-            NodeError::SendQueueUnreadable(format!(
-                "an authorized account sent something that is not a send request: {e}"
+            NodeError::SendBoundaryRefused(format!(
+                "an authorized account sent something that is not a send request: {e}."
             ))
         })?;
         let id = request.id.clone();
@@ -7099,7 +7099,7 @@ impl Node {
         // the participant is willing to pay.
         let fee_stardust =
             crate::econ_node::send_confirm::fee_for_confirmation(request.fee_stardust)
-                .map_err(|r| NodeError::SendQueueUnreadable(r.to_string()))?;
+                .map_err(|r| NodeError::SendBoundaryRefused(r.to_string()))?;
 
         // ASKED BEFORE IT IS WRITTEN ANYWHERE. A transfer nobody approved leaves
         // no queue file behind to be found, replayed or reasoned about later.
@@ -7113,7 +7113,7 @@ impl Node {
             req.authority.pid(),
         );
         let confirmed = crate::econ_node::send_confirm::confirm(operator, &proposal)
-            .map_err(|r| NodeError::SendQueueUnreadable(r.to_string()))?;
+            .map_err(|r| NodeError::SendBoundaryRefused(r.to_string()))?;
 
         queue_request(&self.config.data_dir, &request)
             .map_err(|e| NodeError::SendQueueUnreadable(e.to_string()))?;

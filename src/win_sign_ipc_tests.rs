@@ -952,3 +952,176 @@ fn a_parsed_sid_can_authorize_a_requester() {
         "authorizing via the string form widened the DACL"
     );
 }
+
+// =====================================================================
+// ITEM 5: THE TWO BOUNDED-I/O LIMITS
+//
+// `docs/release/M-14-Completion-Scope-2026-12-31.md` section 3 item 5. Both
+// halves were bounded in BYTES and not in time, which is not a bound: a caller
+// that sends one byte and stops never reaches a byte cap, and a caller that
+// never reads its reply never ends a flush. Since `MAX_INSTANCES` is one, either
+// one holds the whole service.
+//
+// WHAT THESE TWO TESTS PIN, and what they do not. They pin that one connection
+// cannot hold the pipe indefinitely. They do NOT claim a connection is free: a
+// single exchange contains up to two bounded waits in sequence -- the read that
+// precedes identification, and the reply flush -- so the worst case for one
+// connection is about twice IO_DEADLINE, not once. The upper bounds below are
+// written as three times the deadline for that reason and for runner jitter,
+// and the lower bound is there so that an operation failing instantly for some
+// unrelated reason cannot pass these tests by never waiting at all.
+// =====================================================================
+
+/// W5001: a requester that sends half a request and STAYS is released.
+///
+/// The sibling of `a_requester_that_dies_mid_request_authorizes_nothing`, and
+/// the case that one cannot see: there, the client's handle is dropped, so
+/// `ReadFile` returns ERROR_BROKEN_PIPE and the server is freed by the client's
+/// own exit. Here the client holds its handle open, so nothing frees the server
+/// except the deadline.
+#[test]
+fn w5001_a_requester_that_sends_half_a_request_and_stays_is_released_by_the_deadline() {
+    let me = current_account().expect("me");
+    let path = temp_ledger("halfstays");
+    let pipe = unique_pipe("halfstays");
+    let mut s = SigningServer::create_unchecked(&pipe, &me).unwrap();
+    let mut l = NonceLedger::load(&path).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let pc = pipe.clone();
+    let j = std::thread::spawn(move || {
+        tx.send(()).ok();
+        let started = std::time::Instant::now();
+        let served = s.serve_one(&mut l, 1, |_, _| Ok("should not happen".into()));
+        (served, l.len(), started.elapsed())
+    });
+    rx.recv().unwrap();
+
+    let wname: Vec<u16> = OsStr::new(&pc)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let fh = unsafe {
+        windows_sys::Win32::Storage::FileSystem::CreateFileW(
+            wname.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            std::ptr::null(),
+            windows_sys::Win32::Storage::FileSystem::OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    assert!(fh != INVALID_HANDLE_VALUE && !fh.is_null());
+    let owned = unsafe { OwnedHandle::from_raw_handle(fh as _) };
+    let mut f = std::fs::File::from(owned);
+    // Half a request: no blank-line terminator, and no intention of sending one.
+    f.write_all(b"chain_id=1412763216\nto=3:abc\n").unwrap();
+    f.flush().unwrap();
+
+    // THE HANDLE IS STILL OPEN HERE, deliberately, and stays open until after
+    // the server has been released. If it were dropped first this would be the
+    // test that already exists.
+    let (served, burnt, took) = j.join().unwrap();
+    drop(f);
+
+    let served = served.expect("the server answers rather than erroring out");
+    match &served {
+        Served::Refused { refusal, client } => {
+            assert!(
+                matches!(refusal, Refusal::Malformed(_)),
+                "a request that never finished arriving is malformed, got {refusal:?}"
+            );
+            assert!(
+                client.is_none(),
+                "and the kernel never named it, because it never finished speaking"
+            );
+        }
+        other => panic!("a half-sent request must not be authorized: {other:?}"),
+    }
+    assert_eq!(burnt, 0, "and no nonce was burnt");
+    assert!(
+        took >= IO_DEADLINE,
+        "W5001: the server returned in {took:?}, sooner than the deadline it was \
+         supposed to be waiting on. Something other than the deadline released it, \
+         so this test is not measuring the deadline."
+    );
+    assert!(
+        took < IO_DEADLINE * 3,
+        "W5001: the server was held for {took:?}. The read that precedes \
+         identification is not bounded in time, so one caller sending one byte \
+         holds the only pipe instance for as long as it likes."
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+/// W5002: a requester that never reads its reply does not hold the pipe.
+///
+/// This is the limitation the source itself recorded: "an authorized requester
+/// that connects, sends a valid request and then never reads the reply holds the
+/// single pipe instance... bounding it needs overlapped I/O and a deadline, and
+/// that is recorded as open rather than hidden here."
+///
+/// Note what is NOT weakened. The flush still happens and still waits for the
+/// client to read, because a reply discarded by `DisconnectNamedPipe` is a reply
+/// truncated in the middle of its digest -- which this module's own test caught
+/// once already. The only change is that the wait now ends.
+#[test]
+fn w5002_a_requester_that_never_reads_its_reply_is_released_by_the_deadline() {
+    let me = current_account().expect("me");
+    let path = temp_ledger("noread");
+    let pipe = unique_pipe("noread");
+    let mut s = SigningServer::create_unchecked(&pipe, &me).unwrap();
+    let mut l = NonceLedger::load(&path).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let pc = pipe.clone();
+    let j = std::thread::spawn(move || {
+        tx.send(()).ok();
+        let started = std::time::Instant::now();
+        let served = s.serve_one(&mut l, 1, |_, t| {
+            Ok(format!("authorization-over-{}", t.digest()))
+        });
+        (served, started.elapsed())
+    });
+    rx.recv().unwrap();
+
+    let wire = terms("never-read-the-reply", u64::MAX).encode();
+    let wname: Vec<u16> = OsStr::new(&pc)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let fh = unsafe {
+        windows_sys::Win32::Storage::FileSystem::CreateFileW(
+            wname.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            std::ptr::null(),
+            windows_sys::Win32::Storage::FileSystem::OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    assert!(fh != INVALID_HANDLE_VALUE && !fh.is_null());
+    let owned = unsafe { OwnedHandle::from_raw_handle(fh as _) };
+    let mut f = std::fs::File::from(owned);
+    f.write_all(wire.as_bytes()).unwrap();
+    f.flush().unwrap();
+    // AND NEVER READS. No `read_to_string` here; that is the whole point.
+
+    let (served, took) = j.join().unwrap();
+    drop(f);
+
+    let served = served.expect("the server answers rather than erroring out");
+    assert!(
+        matches!(&served, Served::Authorized { .. }),
+        "the request was valid and from the authorized principal, so it is \
+         authorized -- the reply simply goes uncollected: {served:?}"
+    );
+    assert!(
+        took < IO_DEADLINE * 3,
+        "W5002: the server was held for {took:?} by a requester that never read its \
+         reply. `FlushFileBuffers` on a named pipe does not return until the client \
+         has read everything, so without a deadline this is indefinite, and \
+         MAX_INSTANCES is one."
+    );
+    let _ = std::fs::remove_file(&path);
+}

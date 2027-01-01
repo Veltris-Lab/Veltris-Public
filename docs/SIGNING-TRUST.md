@@ -101,13 +101,14 @@ What is still missing is therefore not code. It is:
 - **Evidence from a real operator at a real terminal.** The confirmation has
   been exercised by tests and by a scripted operator that reads the code off the
   prompt. Nobody has used it.
-- **The Windows half of the bounded I/O.** Two denial-of-service shapes in the
-  named-pipe path are open: the reply flush blocks until the authorized
-  requester reads it, and the kernel will not name a caller until it has spoken,
-  so a caller that speaks one byte and stops can hold the single pipe instance.
-  Both are bounded in bytes and not in time. Rather than offer the setting
-  half-enforced, this build does not offer `authenticated-boundary` on Windows
-  at all.
+- **The Windows wiring.** The two denial-of-service shapes that used to be open
+  in the named-pipe path are now closed: the reply flush and the read that has
+  to precede identification are both bounded in time as well as in bytes, so a
+  caller that never reads its reply, or that sends one byte and stops, no longer
+  holds the single pipe instance. What is still missing is plainer than that --
+  nothing routes a send request through that pipe. The component is ready and
+  the wiring is not written, so this build does not offer
+  `authenticated-boundary` on Windows at all.
 
 So the sentence that matters is unchanged: **there is nothing for a participant
 network to fall back to, and participant signing fails closed.** But the reason
