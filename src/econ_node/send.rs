@@ -7168,7 +7168,16 @@ impl Node {
         queue_request(&self.config.data_dir, &request)
             .map_err(|e| NodeError::SendQueueUnreadable(e.to_string()))?;
 
-        let queue = Queue::open(&self.config.data_dir)
+        // THE SEND DIRECTORY, NOT THE DATA DIRECTORY. `queue_request` above takes
+        // the data directory and derives this itself; `Queue::open` does not, and
+        // takes the derived one. Passing the wrong one produced a handle rooted a
+        // level too high, so reading back the request file that had just been
+        // written failed with an I/O error, `handle_request` took its
+        // `ReadError::Io` arm, and the transfer came back `Handled::Dropped` with
+        // no answer written and the request still in the queue -- a transfer that
+        // an authorized account had asked for and an operator had confirmed,
+        // silently doing nothing. Hosted run 53146197198 is what named it.
+        let queue = Queue::open(&send_dir(&self.config.data_dir))
             .map_err(|e| NodeError::SendQueueUnreadable(e.to_string()))?;
         self.handle_request(&queue, &id, now, Some(&req.authority), Some(&confirmed))
     }
