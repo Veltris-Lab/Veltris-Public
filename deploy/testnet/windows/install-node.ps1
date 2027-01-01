@@ -45,7 +45,19 @@ param(
 
     # How the wallet is stored: required for a new installation, no default.
     # A policy only -- never a passphrase.
-    [ValidateSet('none', 'passphrase')][string] $WalletEncryption
+    [ValidateSet('none', 'passphrase')][string] $WalletEncryption,
+
+    # Apply FILE instead of the named profile, e.g.
+    # ..\..\public-testnet\node.community.toml.
+    #
+    # install-node.sh has had --config since it was written; this script did
+    # not, so the only configurations a Windows participant could apply were
+    # deploy/testnet/config/node.<community|seed|miner>.toml -- all three of
+    # which name veltris-private-testnet-1. There was no way to apply a
+    # public-testnet configuration at all, which is the network this build runs
+    # by default. Same parameter, same meaning, same precedence as the shell
+    # installer's.
+    [string] $Config
 )
 
 $ErrorActionPreference = 'Stop'
@@ -127,7 +139,12 @@ if ($KeepConfig) {
     Write-Host "config    kept (-KeepConfig)"
 }
 else {
+    $profileName = $ConfigProfile
     $profilePath = Join-Path (Join-Path (Split-Path $PSScriptRoot -Parent) 'config') "node.$ConfigProfile.toml"
+    if ($Config) {
+        $profilePath = $Config
+        $profileName = "custom: $Config"
+    }
     if (-not (Test-Path $profilePath)) { throw "profile not found: $profilePath" }
 
     $text = [System.IO.File]::ReadAllText($profilePath)
@@ -178,7 +195,7 @@ else {
         Write-Host "backup    $backup"
     }
     Write-Utf8Lf -Path $configPath -Text $text
-    Write-Host "config    $configPath (profile: $ConfigProfile)"
+    Write-Host "config    $configPath (profile: $profileName)"
 }
 
 # The install is not finished because files exist. It is finished when the node

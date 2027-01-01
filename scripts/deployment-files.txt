@@ -28,6 +28,7 @@
 
 deploy/public-testnet/README.md
 deploy/public-testnet/SEEDS.md
+deploy/public-testnet/node.community.toml
 deploy/public-testnet/seed-1.toml
 deploy/public-testnet/seed-2.toml
 deploy/public-testnet/seed-3.toml

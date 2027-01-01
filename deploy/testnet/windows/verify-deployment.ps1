@@ -60,6 +60,21 @@ function Resolve-NodeBinary {
 
 $node = Resolve-NodeBinary -BinDir $BinDir
 $binaryVersion = $null
+# CAPTURED HERE, REPORTED AS THE NODE'S NETWORK ONLY WHERE node.toml IS KNOWN.
+#
+# `veltris-node version` prints the network this BUILD defaults to and that
+# network's genesis. This block used to report the genesis line as `PASS
+# network` immediately -- before the data directory had been looked at at all
+# -- so a directory configured for one network was told, in the words of a
+# passing check, the genesis of a different one. Run 53202499827 printed
+#
+#     PASS network   genesis 005f52bbf8b19404486ab415fa43616e3b496f3f2f0d60f99cb3fccfce05a0ab
+#
+# for a directory whose own node.toml said `veltris-private-testnet-1`; that
+# hash is the PUBLIC testnet's. A check that reports the wrong fact and calls
+# it PASS is the cycle 12 shape, and verify-deployment.sh had it too.
+$binaryNetwork = ''
+$binaryGenesis = ''
 if (-not $node) {
     Add-Result 'binary' 'FAIL' 'veltris-node.exe not found (pass -BinDir or put it on PATH)'
 }
@@ -70,11 +85,11 @@ else {
     }
     else {
         $binaryVersion = ($out | Select-Object -First 1).ToString().Trim()
-        $genesisLine = ($out | Where-Object { $_ -match '^genesis ' } | Select-Object -First 1)
         Add-Result 'binary' 'PASS' "$node -- version $binaryVersion"
-        if ($genesisLine) {
-            Add-Result 'network' 'PASS' ($genesisLine.ToString().Trim())
-        }
+        $line = ($out | Where-Object { $_ -match '^network ' } | Select-Object -First 1)
+        if ($line) { $binaryNetwork = ($line.ToString().Trim() -replace '^network\s+', '') }
+        $line = ($out | Where-Object { $_ -match '^genesis ' } | Select-Object -First 1)
+        if ($line) { $binaryGenesis = ($line.ToString().Trim() -replace '^genesis\s+', '') }
     }
 }
 
@@ -143,6 +158,25 @@ if ($node -and (Test-Path $configPath)) {
     }
     else {
         Add-Result 'configuration' 'PASS' 'valid, nothing flagged'
+    }
+
+    # THE NETWORK THIS DIRECTORY IS ON, from its own node.toml.
+    #
+    # The genesis is reported only when the configured network is the one this
+    # build defaults to, because `version` prints that network's genesis and no
+    # other. When they differ the genesis is NOT printed: naming a hash that
+    # belongs to a different network is how this check went wrong in the first
+    # place, and saying nothing is better than saying something untrue.
+    $configNetwork = if ($configText -match '(?m)^network\s*=\s*"([^"]+)"') { $Matches[1] } else { '' }
+    if (-not $configNetwork) {
+        Add-Result 'network' 'FAIL' 'node.toml names no network'
+    }
+    elseif ($configNetwork -eq $binaryNetwork) {
+        Add-Result 'network' 'PASS' "$configNetwork, genesis $binaryGenesis"
+    }
+    else {
+        Add-Result 'network' 'PASS' ("$configNetwork (from node.toml); this build defaults to " +
+            "$binaryNetwork, so its genesis is not this network's and is not shown")
     }
 
     # A node with no peers is a valid isolated miner and an invalid participant.

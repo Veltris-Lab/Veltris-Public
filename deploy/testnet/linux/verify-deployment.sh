@@ -53,14 +53,25 @@ echo
 # --- binary ------------------------------------------------------------------
 
 BINARY_VERSION=""
+BINARY_NETWORK=""
+BINARY_GENESIS=""
 if [[ ! -x "$BINARY" ]]; then
     result FAIL "binary" "not executable: $BINARY"
 else
     if VERSION_OUT="$("$BINARY" version 2>&1)"; then
         BINARY_VERSION="$(echo "$VERSION_OUT" | head -n1)"
         result PASS "binary" "$BINARY -- version $BINARY_VERSION"
-        GENESIS_LINE="$(echo "$VERSION_OUT" | grep '^genesis ' || true)"
-        [[ -n "$GENESIS_LINE" ]] && result PASS "network" "$GENESIS_LINE"
+        # CAPTURED HERE, REPORTED WHERE node.toml IS KNOWN.
+        #
+        # `version` prints the network this BUILD defaults to and that network's
+        # genesis. This reported the genesis line as `PASS network` right here,
+        # before the data directory had been looked at -- so a directory
+        # configured for one network was told, by a passing check, the genesis
+        # of another. The Windows twin had the same defect and both are
+        # corrected together; the comparison is made in the configuration
+        # section below.
+        BINARY_NETWORK="$(echo "$VERSION_OUT" | sed -n 's/^network[[:space:]]\+//p' | head -n1)"
+        BINARY_GENESIS="$(echo "$VERSION_OUT" | sed -n 's/^genesis[[:space:]]\+//p' | head -n1)"
     else
         result FAIL "binary" "veltris-node version failed: $VERSION_OUT"
     fi
@@ -144,6 +155,21 @@ if [[ -x "$BINARY" && -f "$CONFIG" ]]; then
         fi
     else
         result FAIL "configuration" "$(echo "$CHECK_OUT" | tail -n3 | tr '\n' ' ')"
+    fi
+
+    # THE NETWORK THIS DIRECTORY IS ON, from its own node.toml.
+    #
+    # The genesis is shown only when the configured network is the one this
+    # build defaults to, because `version` prints that network's genesis and no
+    # other. Where they differ the hash is withheld rather than attached to the
+    # wrong network, which is how this check was wrong before.
+    CONFIG_NETWORK="$(grep -m1 -E '^network' "$CONFIG" | sed -n 's/^network[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p')"
+    if [[ -z "$CONFIG_NETWORK" ]]; then
+        result FAIL "network" "node.toml names no network"
+    elif [[ "$CONFIG_NETWORK" == "$BINARY_NETWORK" ]]; then
+        result PASS "network" "$CONFIG_NETWORK, genesis $BINARY_GENESIS"
+    else
+        result PASS "network" "$CONFIG_NETWORK (from node.toml); this build defaults to $BINARY_NETWORK, so its genesis is not this network's and is not shown"
     fi
 
     if grep -qE '^peers\s*=\s*\[\s*\]' "$CONFIG" && grep -qE '^seeds\s*=\s*\[\s*\]' "$CONFIG"; then
