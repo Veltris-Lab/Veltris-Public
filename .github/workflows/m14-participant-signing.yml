@@ -165,6 +165,77 @@ jobs:
           # deliberate and visible, not an accident of cfg.
           cargo test --locked --lib econ_node::config::signing_trust_tests::st806 -- --nocapture
 
+  # ------------------------------------------------------------ END TO END
+  #
+  # SECTION 4 ITEM 5 OF docs/release/M-14-Completion-Scope-2026-12-31.md, which
+  # is the only acceptance item that cannot be satisfied by any suite above: an
+  # ordinary transfer admitted end to end, and the BYTE-IDENTICAL request from a
+  # second account refused, both in one run and one log.
+  #
+  # It runs with the gate flipped in a throwaway checkout, because with the gate
+  # as shipped `signing_trust()` forces `Disabled` and there is no admitted half
+  # to measure. The flip is evidence, not a release: nothing from this job is
+  # committed, pushed or packaged, and the negative-control job below proves the
+  # unflipped build refuses.
+  end-to-end:
+    name: End to end with the gate flipped, on a disposable network
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create the disposable second account
+        env:
+          SECOND: ${{ github.event.inputs.second_account || 'veltris-b' }}
+        run: |
+          set -euo pipefail
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$SECOND"
+          # The second account must be able to REACH the socket, or the refusal
+          # comes from the filesystem and not from `authorize` -- which is a
+          # different control measuring a different thing.
+          sudo usermod -aG "$(id -gn)" "$SECOND"
+          id "$SECOND"
+
+      - name: Flip the gate in this throwaway checkout
+        run: |
+          set -euo pipefail
+          grep -q 'PARTICIPANT_SIGNING_ACCEPTED: bool = false' src/econ_node/send_attribution.rs
+          sed -i 's/PARTICIPANT_SIGNING_ACCEPTED: bool = false/PARTICIPANT_SIGNING_ACCEPTED: bool = true/' \
+            src/econ_node/send_attribution.rs
+          grep -n 'PARTICIPANT_SIGNING_ACCEPTED: bool = true' src/econ_node/send_attribution.rs
+
+      - name: The transfer, and the same bytes from the second account
+        env:
+          VELTRIS_SB_SECOND_ACCOUNT: ${{ github.event.inputs.second_account || 'veltris-b' }}
+        run: |
+          set -euo pipefail
+          # ONE filter, and --exact, so the selection cannot silently widen or
+          # narrow to nothing. A libtest run that selects zero tests EXITS 0.
+          set +e
+          cargo test --locked --lib -- --ignored --nocapture --exact \
+            econ_node::tests::m14e2e_one_log_shows_a_transfer_admitted_and_the_same_bytes_refused \
+            > e2e.log 2>&1
+          rc=$?
+          set -e
+          sed -n '1,400p' e2e.log
+          if [ "$rc" -ne 0 ]; then
+            echo "THE END-TO-END CONTROL FAILED."
+            exit 1
+          fi
+          grep -E 'test result: ok\. 1 passed' e2e.log || {
+            echo "ZERO TESTS RAN AND THE RUN STILL EXITED 0. The filter selected nothing,"
+            echo "which is the false positive this guard exists for."
+            exit 1
+          }
+
+      - name: And the flipped copy is discarded
+        if: always()
+        run: |
+          set -euo pipefail
+          git checkout -- src/econ_node/send_attribution.rs
+          grep -q 'PARTICIPANT_SIGNING_ACCEPTED: bool = false' src/econ_node/send_attribution.rs
+          echo "the gate is false again in this checkout, and this checkout is thrown away"
+
   # -------------------------------------------------------- NEGATIVE CONTROL
   negative-control:
     name: Negative control — the same suite must FAIL with the gate flipped
@@ -231,7 +302,7 @@ jobs:
   accounting:
     name: Accounting
     runs-on: ubuntu-latest
-    needs: [linux, windows, negative-control]
+    needs: [linux, windows, end-to-end, negative-control]
     if: always()
     steps:
       - name: Report what was and was not established
@@ -240,7 +311,8 @@ jobs:
           L='${{ needs.linux.result }}'
           W='${{ needs.windows.result }}'
           N='${{ needs.negative-control.result }}'
-          echo "linux=$L windows=$W negative-control=$N"
+          E='${{ needs.end-to-end.result }}'
+          echo "linux=$L windows=$W end-to-end=$E negative-control=$N"
           {
             echo "# M-14 focused controls"
             echo ""
@@ -249,8 +321,9 @@ jobs:
             echo "| Linux — boundary, attribution, configuration | $L |"
             echo "| Windows — named pipe and shared decision | $W |"
             echo "| Negative control — gate flipped | $N |"
+            echo "| End to end, gate flipped, disposable network | $E |"
             echo ""
-            if [ "$L" = "success" ] && [ "$W" = "success" ] && [ "$N" = "success" ]; then
+            if [ "$L" = "success" ] && [ "$W" = "success" ] && [ "$E" = "success" ] && [ "$N" = "success" ]; then
               echo "**The focused controls pass.**"
             else
               echo "**The focused controls DID NOT all pass.** Read the failing job."
@@ -271,10 +344,14 @@ jobs:
             echo "  code holding this node'"'"'s own memory never goes near the prompt."
             echo "- The two \`win_sign_ipc\` bounded-I/O limitations are open, so the"
             echo "  setting is refused on Windows rather than offered half-enforced."
-            echo "- An end-to-end transfer on a disposable network is NOT run here."
+            echo "- The end-to-end transfer is measured with the gate FLIPPED in a"
+            echo "  throwaway checkout. That is the evidence section 4 item 5 asks for; it"
+            echo "  is not a release, and the shipped build still refuses."
+            echo "- The confirmation is answered there by a scripted operator reading the"
+            echo "  code off the prompt. No person at a real terminal has used it."
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "$L" = "success" ] && [ "$W" = "success" ] && [ "$N" = "success" ]; then
+          if [ "$L" = "success" ] && [ "$W" = "success" ] && [ "$E" = "success" ] && [ "$N" = "success" ]; then
             exit 0
           fi
           exit 1

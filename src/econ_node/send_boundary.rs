@@ -388,6 +388,26 @@ impl Boundary {
         // is bounded in bytes by MAX_REQUEST_BYTES and in time by the read
         // deadline set at the top of `decide`, so a peer that sends for ever
         // cannot hold the boundary open.
+        // AND THE DRAIN GETS ITS OWN, MUCH SHORTER DEADLINE.
+        //
+        // Without this line the drain inherits `PEER_TIMEOUT`, so a peer that
+        // connects and says nothing is refused after 5s and then held for 5s
+        // more while the drain waits for bytes that are never coming. That
+        // DOUBLES what one silent connection costs the boundary -- the exact
+        // denial-of-service shape the deadline exists to bound, reintroduced by
+        // the fix for a different defect. SB007 measured it: "released by the
+        // DEADLINE rather than by the peer eventually going away" failed on
+        // hosted Linux the first time this drain shipped.
+        //
+        // DRAIN_TIMEOUT is short because of what the drain is for. The bytes
+        // that cause the reset are the ones ALREADY in the receive queue when
+        // the decision was made; this window exists only to cover the scheduling
+        // gap between the peer's `send` and our `getsockopt`. A peer whose bytes
+        // have still not arrived by then loses the race and gets a reset instead
+        // of its reason, which is a worse message for that peer and no cost at
+        // all to this node -- the right way round.
+        const DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+        let _ = stream.set_read_timeout(Some(DRAIN_TIMEOUT));
         let mut sink = [0u8; 1024];
         let mut discarded = 0usize;
         while discarded <= MAX_REQUEST_BYTES {
@@ -944,6 +964,55 @@ mod tests {
             payload.as_bytes(),
             "and their request crossed the boundary byte for byte"
         );
+        drop(boundary);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // ===== SB010 =====
+    /// AN UNAUTHORIZED PEER THAT SAYS NOTHING IS STILL RELEASED AT ONCE.
+    ///
+    /// This is the drain's own cost, measured where the drain actually runs.
+    /// Steps 1 and 2 refuse before reading, so `answer` drains the payload it
+    /// never read -- and if that drain ever inherits `PEER_TIMEOUT` again, one
+    /// unauthorized silent connection costs this node five seconds instead of a
+    /// quarter of one. SB007 measures the same property on the other path, where
+    /// the read has already happened; this one measures it on the path the drain
+    /// was added to, which SB007 cannot see.
+    #[test]
+    fn sb010_an_unauthorized_silent_peer_is_released_without_waiting() {
+        let dir = scratch("sb010");
+        let sock = dir.join("send.sock");
+        // Authorizing nobody but a uid that is not ours, so the refusal comes
+        // from `authorize` and not from an empty allow-list.
+        let policy = SigningPolicy::enabled_for_control(vec![Principal::Uid(me() + 1)]);
+        let boundary = Boundary::bind(&sock, policy).expect("the boundary binds");
+
+        let hold = std::thread::spawn({
+            let sock = sock.clone();
+            move || {
+                let s = UnixStream::connect(&sock).expect("the client connects");
+                // Says nothing at all, and stays.
+                std::thread::sleep(PEER_TIMEOUT + Duration::from_secs(2));
+                drop(s);
+            }
+        });
+
+        let started = std::time::Instant::now();
+        let err = boundary
+            .accept_one()
+            .expect_err("an unauthorized peer is not served");
+        let waited = started.elapsed();
+
+        match err {
+            BoundaryError::Refused(_) => {}
+            other => panic!("expected an authorization refusal, got {other:?}"),
+        }
+        assert!(
+            waited < Duration::from_secs(2),
+            "the refusal came before anything was read, so nothing may be waited \
+             for afterwards: waited {waited:?}. If this is about five seconds, the \
+             drain is using the peer read deadline again."
+        );
+        let _ = hold.join();
         drop(boundary);
         let _ = std::fs::remove_dir_all(&dir);
     }

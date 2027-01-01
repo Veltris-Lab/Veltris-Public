@@ -27529,3 +27529,288 @@ fn sd643_a_slice_never_exceeds_the_work_the_round_has_already_done() {
         slices.len()
     );
 }
+
+// ======================= M-14 END TO END =======================
+//
+// THE ACCEPTANCE EVIDENCE NAMED IN `docs/release/M-14-Completion-Scope-2026-12-31.md`
+// SECTION 4 ITEM 5: "On a disposable test wallet on a disposable network: an
+// ordinary transfer that is admitted end to end, and the byte-identical request
+// submitted from a second account on the same machine that is refused. Both, in
+// one run, in one log."
+//
+// BYTE-IDENTICAL IS MEANT LITERALLY. The same serialized request -- same id,
+// same destination, same amount, same fee, same bytes -- is offered twice. The
+// second account goes FIRST, so that the refusal cannot afterwards be explained
+// away by the request having differed, and so that the admitted transfer is
+// demonstrably the one that was just refused to somebody else.
+//
+// WHY IT IS IGNORED BY DEFAULT. Two reasons, and both are facts about the
+// machine rather than about the code:
+//
+// 1. `PARTICIPANT_SIGNING_ACCEPTED` is `false` in every shipping build, and
+//    while it is, `signing_trust()` forces `Disabled` and `SigningPolicy::
+//    from_config` refuses an enabling policy. There is no way to exercise the
+//    admitted half without flipping that constant, and flipping it is not
+//    something a test may do to itself.
+// 2. The refused half needs a SECOND operating-system account. The development
+//    host has one.
+//
+// So this runs in hosted CI, in a throwaway checkout with the constant flipped,
+// and the first thing it does is refuse to pass vacuously if either condition
+// is absent. A run that skipped would be indistinguishable from a run that
+// proved something.
+//
+// WHAT IT DOES NOT ESTABLISH. The confirmation is answered here by a scripted
+// operator that reads the code off the prompt it was shown -- which is what a
+// person does, and is enough to prove the pipeline signs only after the code
+// comes back. It is NOT a person at a real terminal, and no claim is made that
+// one has ever used this.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs PARTICIPANT_SIGNING_ACCEPTED flipped and a second account named by VELTRIS_SB_SECOND_ACCOUNT"]
+fn m14e2e_one_log_shows_a_transfer_admitted_and_the_same_bytes_refused() {
+    use super::config::{SendBoundarySettings, SigningTrust};
+    use super::send_attribution::{Principal, SigningPolicy};
+    use super::send_boundary::Boundary;
+    use std::os::unix::fs::MetadataExt;
+
+    // ---- NEVER PASS VACUOUSLY ----
+    assert!(
+        NodeConfig::boundary_signing_available(),
+        "M14E2E: this control cannot prove anything in a build that does not accept \n         participant signing -- `signing_trust()` forces `Disabled` and no request \n         reaches the key. It is FAILING rather than skipping, because a skip here \n         would look exactly like a pass. Run it in a throwaway checkout with \n         `PARTICIPANT_SIGNING_ACCEPTED` flipped."
+    );
+    let second = std::env::var("VELTRIS_SB_SECOND_ACCOUNT").unwrap_or_default();
+    let second = second.trim().to_string();
+    assert!(
+        !second.is_empty(),
+        "M14E2E: the refused half needs a SECOND operating-system account, named by \n         VELTRIS_SB_SECOND_ACCOUNT. Without one this control would assert only that \n         our own account is allowed, which is the half that cannot fail."
+    );
+
+    let (mut a, dir) = start_node("m14_e2e_a");
+    let (b, _) = start_node("m14_e2e_b");
+    fund(&mut a);
+    ready_deterministically(&mut a);
+
+    // Our own uid, read from a directory we just created rather than from any
+    // library: the boundary's verdict is about what the kernel reports, and this
+    // is the same kernel reporting it.
+    let own_uid = std::fs::metadata(&dir)
+        .expect("the data directory exists")
+        .uid();
+
+    let sock_dir = std::env::temp_dir().join(format!("vltr_m14_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&sock_dir);
+    let sock = sock_dir.join("send.sock");
+
+    // ---- TURN THE BOUNDARY ON, IN THE CONFIGURATION AND NOWHERE ELSE ----
+    {
+        let cfg = a.config_mut();
+        let wallet = cfg
+            .wallet
+            .as_mut()
+            .expect("`init` writes a [wallet] table, and this control depends on it");
+        wallet.signing = Some(SigningTrust::AuthenticatedBoundary);
+        wallet.boundary = Some(SendBoundarySettings {
+            socket: sock.clone(),
+            authorized_accounts: vec![own_uid.to_string()],
+        });
+    }
+    assert_eq!(
+        a.config().signing_trust(),
+        SigningTrust::AuthenticatedBoundary,
+        "M14E2E: the configuration did not take effect, so everything below would be \n         measuring the disabled path"
+    );
+
+    let authorized = a
+        .config()
+        .wallet
+        .as_ref()
+        .and_then(|w| w.boundary.as_ref())
+        .expect("the table just set")
+        .principals()
+        .expect("a uid is a principal this system can report");
+    assert_eq!(
+        authorized,
+        vec![Principal::Uid(own_uid)],
+        "M14E2E: the allow-list must resolve to this account and no other"
+    );
+    let policy = SigningPolicy::from_config(true, authorized)
+        .expect("the build gate was asserted above; if this refuses, the flip did not apply");
+    let boundary = Boundary::bind(&sock, policy).expect("the boundary binds");
+
+    // ---- THE ONE REQUEST, SERIALIZED ONCE ----
+    //
+    // An EXPLICIT fee, because a transfer whose total cannot be shown cannot be
+    // confirmed. `fee_for_confirmation` refuses the alternative, and cf013
+    // measures that; here the point is that the operator sees a total.
+    let to = b.payout_address().encode();
+    let request = send_request(&a, &to, 3 * crate::STARDUST_PER_VLTR, Some(20_000));
+    let id = request.id.clone();
+    let bytes = serde_json::to_vec(&request).expect("a request serializes");
+
+    // ---- HALF ONE: THE SECOND ACCOUNT, FIRST, WITH THOSE EXACT BYTES ----
+    let stranger = connect_as(&second, &sock, &bytes);
+    let mut op = ScriptedOperator::default();
+    // `Handled` has no `Debug`, so the refusal is matched rather than unwrapped.
+    let refused = match a.accept_authorized_send(&boundary, &mut op, unix_now()) {
+        Ok(_) => panic!(
+            "M14E2E: A REQUEST FROM AN UNAUTHORIZED ACCOUNT WAS HANDLED. The second \
+             account is not in `authorized_accounts` and this node signed for it."
+        ),
+        Err(e) => e.to_string(),
+    };
+    let stranger = stranger
+        .wait_with_output()
+        .expect("the second account's client exits");
+    let told = String::from_utf8_lossy(&stranger.stdout).to_string();
+
+    assert!(
+        refused.contains("not authorized") && refused.contains("uid "),
+        "M14E2E: the refusal must say that the account was not authorized AND name it, \n         so an operator can tell `the wrong account asked` from `nobody asked`. \n         Got: {refused}"
+    );
+    assert!(
+        told.contains("refused:"),
+        "M14E2E: and the second account must be TOLD, in full, over the socket it \n         connected to. Got stdout {told:?} stderr {:?}",
+        String::from_utf8_lossy(&stranger.stderr)
+    );
+    assert_eq!(
+        op.shown, None,
+        "M14E2E: NOTHING MAY BE PUT IN FRONT OF THE OPERATOR FOR A REQUEST THAT WAS \n         REFUSED BEFORE IT WAS READ. A prompt here would mean an unauthorized \n         account can make this node's terminal ask its owner about a transfer, \n         which is how a person gets trained to approve one."
+    );
+    assert!(
+        !send_req::send_dir(&a.config().data_dir)
+            .join(format!("{id}.request"))
+            .exists(),
+        "M14E2E: and nothing may be left in the queue for a refused request"
+    );
+    assert!(
+        journal(&a, &id).is_none(),
+        "M14E2E: and nothing may be signed. THE WALLET WAS NOT USED."
+    );
+
+    // ---- HALF TWO: OUR OWN ACCOUNT, THE SAME BYTES, ADMITTED ----
+    let ours = {
+        let sock = sock.clone();
+        let bytes = bytes.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut s = std::os::unix::net::UnixStream::connect(&sock).expect("connect");
+            s.write_all(&bytes).expect("send");
+            s.shutdown(std::net::Shutdown::Write).expect("half close");
+            let mut reply = String::new();
+            let _ = s.read_to_string(&mut reply);
+            reply
+        })
+    };
+    let mut op = ScriptedOperator::default();
+    a.accept_authorized_send(&boundary, &mut op, unix_now())
+        .expect("M14E2E: an authorized, confirmed transfer must be admitted");
+    let _ = join_reporting(ours, "the authorized client");
+
+    // The operator was asked, and asked about THIS transfer.
+    let shown = op.shown.expect("M14E2E: the operator must have been asked");
+    assert!(
+        shown.contains(&to) && shown.contains("3.00000000 VLTR") && shown.contains("0.00020000"),
+        "M14E2E: the prompt must show the destination, the amount and the fee that \n         were actually signed. Got:\n{shown}"
+    );
+    assert!(
+        shown.contains("3.00020000 VLTR"),
+        "M14E2E: and the TOTAL, which is the figure a person approves. Got:\n{shown}"
+    );
+
+    let r = answer(&a, &id);
+    assert_eq!(
+        r.status,
+        SendStatus::Submitted,
+        "M14E2E: the transfer must be admitted end to end. {r:?}"
+    );
+    let txid = txid_of(&r);
+    assert!(
+        holds(&a, &txid),
+        "M14E2E: and admitted through Mempool::admit, not merely answered"
+    );
+    let j = journal(&a, &id).expect("M14E2E: and journaled before submission");
+    let tx = Transaction::deserialize(&hex::decode(&j.tx_hex).unwrap()).unwrap();
+    assert_eq!(
+        tx.txid(),
+        txid,
+        "M14E2E: and the journal must carry the transaction that was admitted"
+    );
+
+    let _ = std::fs::remove_dir_all(&sock_dir);
+}
+
+/// An operator that reads the code off the prompt and types it back.
+///
+/// Exactly what a person does and nothing more: it cannot answer before it has
+/// been shown something, and it has no access to the proposal except through
+/// the rendered text. If the prompt stopped naming a code, this would panic
+/// rather than approve.
+#[cfg(unix)]
+#[derive(Default)]
+struct ScriptedOperator {
+    shown: Option<String>,
+    code: Option<String>,
+}
+
+#[cfg(unix)]
+impl super::send_confirm::Operator for ScriptedOperator {
+    fn show(&mut self, text: &str) -> std::io::Result<()> {
+        const MARKER: &str = "CONFIRMATION CODE:";
+        let at = text
+            .find(MARKER)
+            .unwrap_or_else(|| panic!("the prompt must name a confirmation code. Got:\n{text}"));
+        let code = text[at + MARKER.len()..]
+            .split_whitespace()
+            .next()
+            .expect("and a code after it")
+            .to_string();
+        self.code = Some(code);
+        self.shown = Some(text.to_string());
+        Ok(())
+    }
+
+    fn prompt(
+        &mut self,
+        _deadline: std::time::Duration,
+    ) -> Result<String, super::send_confirm::ConfirmRefusal> {
+        Ok(self
+            .code
+            .clone()
+            .expect("nothing was shown, so there is nothing to type"))
+    }
+}
+
+/// Send `bytes` to `sock` as `account`, and read the answer to EOF.
+///
+/// The same shape as `send_boundary`'s own SB009 client and for the same
+/// reason: a single `recv` can return half a refusal, and a control that reads
+/// half a sentence reports a defect that is its own.
+#[cfg(unix)]
+fn connect_as(account: &str, sock: &std::path::Path, bytes: &[u8]) -> std::process::Child {
+    let payload = String::from_utf8(bytes.to_vec()).expect("a request is utf-8 json");
+    let lines = [
+        "import socket,sys".to_string(),
+        "s=socket.socket(socket.AF_UNIX)".to_string(),
+        format!(
+            "s.connect({:?})",
+            sock.to_str().expect("a utf-8 socket path")
+        ),
+        format!("s.sendall({payload:?}.encode())"),
+        "s.shutdown(socket.SHUT_WR)".to_string(),
+        "buf=b''".to_string(),
+        "while True:".to_string(),
+        "    c=s.recv(4096)".to_string(),
+        "    if not c:".to_string(),
+        "        break".to_string(),
+        "    buf+=c".to_string(),
+        "sys.stdout.write(buf.decode(errors='replace'))".to_string(),
+    ];
+    let script = lines.join("\n");
+    std::process::Command::new("sudo")
+        .args(["-n", "-u", account, "python3", "-c", &script])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("sudo -n -u <account> python3 must be available on the runner")
+}

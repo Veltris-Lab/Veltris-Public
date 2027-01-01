@@ -6520,7 +6520,12 @@ pub struct SendRound {
     pub retirements_unresolved: usize,
 }
 
-enum Handled {
+/// pub(crate) and Debug because `accept_authorized_send` is `pub(crate)` and
+/// returns it: a private type in a crate-visible signature cannot be matched by
+/// the control that drives it, and a status that cannot be printed makes a
+/// failing assertion say nothing.
+#[derive(Debug)]
+pub(crate) enum Handled {
     Submitted,
     Failed,
     Dropped,
