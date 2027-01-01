@@ -1,0 +1,245 @@
+name: m20-fuzz-week
+
+# THE CPU-WEEK COVERAGE-GUIDED FUZZ RUN that Mainnet-Criteria.md M-20 requires.
+#
+# WHY THIS EXISTS BESIDE fuzz.yml. fuzz.yml contributes NOTHING to M-20:
+# fuzz-smoke is a deterministic sweep, not coverage-guided, and its
+# nightly-libfuzzer job gives each target 180 seconds -- 4,140 CPU-seconds in
+# total, or 0.68% of a CPU-week. The criterion asks for a published clean
+# coverage-guided run of at least one CPU-week (604,800 CPU-seconds). That
+# cannot be reached by making the existing job longer: a single job cannot run
+# 168 CPU-hours inside GitHub's 6-hour job ceiling.
+#
+# HOW THE BUDGET IS MET. Every target, sharded, in parallel:
+#
+#     23 targets x 2 shards x 13,200 seconds = 607,200 CPU-seconds
+#
+# which clears 604,800 with 2,400 to spare. Each shard is 3 h 40 m, well inside
+# the job ceiling, and the two shards of a target use different libFuzzer seeds
+# and separate corpora so they are not the same run twice.
+#
+# THE TARGET LIST IS READ FROM fuzz/Cargo.toml, never hardcoded. A target added
+# later must not silently drop out of the budget while the arithmetic above goes
+# on claiming it was covered.
+#
+# WHAT A GREEN RUN DOES AND DOES NOT ESTABLISH. It establishes that the fuzz
+# targets present at the run's commit survived a CPU-week without a crash,
+# timeout, leak or assertion failure. It does NOT establish that code written
+# after that commit was fuzzed, that unfuzzed surfaces are sound, or that any
+# human reviewed anything. M-11 is a separate criterion and this run does not
+# touch it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds_per_shard:
+        description: "libFuzzer -max_total_time per shard, in seconds"
+        required: false
+        default: "13200"
+      shards:
+        description: "Shards per target (2 gives 607,200 CPU-seconds over 23 targets)"
+        required: false
+        default: "2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m20-fuzz-week
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      expected_jobs: ${{ steps.plan.outputs.expected_jobs }}
+      budget_seconds: ${{ steps.plan.outputs.budget_seconds }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          SHARDS: ${{ inputs.shards }}
+          SECONDS_PER_SHARD: ${{ inputs.seconds_per_shard }}
+        run: |
+          set -euo pipefail
+          case "$SHARDS" in ''|*[!0-9]*) echo "shards must be a positive integer" >&2; exit 2;; esac
+          case "$SECONDS_PER_SHARD" in ''|*[!0-9]*) echo "seconds_per_shard must be a positive integer" >&2; exit 2;; esac
+          [ "$SHARDS" -ge 1 ] || { echo "shards must be >= 1" >&2; exit 2; }
+          [ "$SECONDS_PER_SHARD" -ge 1 ] || { echo "seconds_per_shard must be >= 1" >&2; exit 2; }
+
+          awk '/^\[\[bin\]\]/{f=1; next}
+               f && /^name/ { match($0, /"[^"]+"/); print substr($0, RSTART+1, RLENGTH-2); f=0 }' \
+               fuzz/Cargo.toml > targets.txt
+          n=$(wc -l < targets.txt)
+          [ "$n" -gt 0 ] || { echo "no fuzz targets found in fuzz/Cargo.toml" >&2; exit 2; }
+
+          echo "targets ($n):"
+          sed 's/^/  /' targets.txt
+
+          matrix=$(jq -R . < targets.txt \
+            | jq -sc --argjson s "$SHARDS" '[ .[] as $t | (range(1; $s+1) | {target: $t, shard: .}) ]')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "expected_jobs=$(( n * SHARDS ))" >> "$GITHUB_OUTPUT"
+          echo "budget_seconds=$(( n * SHARDS * SECONDS_PER_SHARD ))" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### M-20 fuzz budget"
+            echo
+            echo "| targets | shards | seconds per shard | CPU-seconds | CPU-week |"
+            echo "| --- | --- | --- | --- | --- |"
+            echo "| $n | $SHARDS | $SECONDS_PER_SHARD | $(( n * SHARDS * SECONDS_PER_SHARD )) | 604800 |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  fuzz:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      VELTRIS_DISABLE_CUDA: "1"
+      TARGET: ${{ matrix.target }}
+      SHARD: ${{ matrix.shard }}
+      SECONDS_PER_SHARD: ${{ inputs.seconds_per_shard }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Fuzz
+        id: run
+        run: |
+          set -o pipefail
+          corpus="corpus-$TARGET-$SHARD"
+          mkdir -p "$corpus"
+          # -seed differs per shard so two shards of one target are two runs,
+          # not the same run recorded twice.
+          cargo +nightly fuzz run "$TARGET" "$corpus" -- \
+            -max_total_time="$SECONDS_PER_SHARD" \
+            -rss_limit_mb=4096 \
+            -timeout=25 \
+            -seed="$SHARD" \
+            -print_final_stats=1 2>&1 | tee fuzz.log
+      - name: Summarise
+        if: always()
+        run: |
+          set -u
+          execs=$(grep -oE 'stat::number_of_executed_units: *[0-9]+' fuzz.log 2>/dev/null \
+                  | tail -n 1 | grep -oE '[0-9]+$' || true)
+          if [ -z "${execs:-}" ]; then
+            execs=$(grep -oE 'Done [0-9]+ runs' fuzz.log 2>/dev/null | tail -n 1 | grep -oE '[0-9]+' || true)
+          fi
+          [ -n "${execs:-}" ] || execs=0
+          crash=no
+          if grep -qiE 'ERROR: libFuzzer|panicked at|SUMMARY: .*Sanitizer' fuzz.log 2>/dev/null; then
+            crash=yes
+          fi
+          mkdir -p summary
+          {
+            echo "target=$TARGET"
+            echo "shard=$SHARD"
+            echo "seconds=$SECONDS_PER_SHARD"
+            echo "executions=$execs"
+            echo "crash=$crash"
+            echo "step_outcome=${{ steps.run.outcome }}"
+            echo "commit=$GITHUB_SHA"
+            echo "run_id=$GITHUB_RUN_ID"
+          } > "summary/$TARGET-$SHARD.txt"
+          cat "summary/$TARGET-$SHARD.txt"
+      - name: Upload summary and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m20-${{ matrix.target }}-${{ matrix.shard }}
+          path: |
+            summary/
+            fuzz.log
+          retention-days: 90
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m20-crash-${{ matrix.target }}-${{ matrix.shard }}
+          path: fuzz/artifacts/
+          retention-days: 90
+
+  accounting:
+    needs: [plan, fuzz]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: collected
+          pattern: m20-*
+      - name: Account for every shard
+        run: |
+          set -u
+          expected="${{ needs.plan.outputs.expected_jobs }}"
+          budget="${{ needs.plan.outputs.budget_seconds }}"
+          total_sec=0; total_exec=0; seen=0; crashes=0; nonzero=0
+          : > rows.txt
+          while IFS= read -r f; do
+            t=$(sed -n 's/^target=//p' "$f"); s=$(sed -n 's/^shard=//p' "$f")
+            sec=$(sed -n 's/^seconds=//p' "$f"); ex=$(sed -n 's/^executions=//p' "$f")
+            cr=$(sed -n 's/^crash=//p' "$f"); oc=$(sed -n 's/^step_outcome=//p' "$f")
+            seen=$(( seen + 1 ))
+            total_sec=$(( total_sec + sec ))
+            total_exec=$(( total_exec + ex ))
+            [ "$cr" = "yes" ] && crashes=$(( crashes + 1 ))
+            [ "$oc" = "success" ] || nonzero=$(( nonzero + 1 ))
+            printf '| %s | %s | %s | %s | %s | %s |\n' "$t" "$s" "$sec" "$ex" "$cr" "$oc" >> rows.txt
+          done < <(find collected -name '*.txt' -path '*summary*' | sort)
+
+          verdict=FAIL
+          if [ "$seen" -eq "$expected" ] && [ "$crashes" -eq 0 ] && [ "$nonzero" -eq 0 ] \
+             && [ "$total_sec" -ge 604800 ]; then
+            verdict=PASS
+          fi
+
+          {
+            echo "M-20 CPU-WEEK FUZZ RUN ACCOUNTING"
+            echo
+            echo "commit            $GITHUB_SHA"
+            echo "run               $GITHUB_RUN_ID"
+            echo "shards expected   $expected"
+            echo "shards reporting  $seen"
+            echo "budget planned    $budget CPU-seconds"
+            echo "budget executed   $total_sec CPU-seconds"
+            echo "CPU-week          604800 CPU-seconds"
+            echo "executions        $total_exec"
+            echo "shards crashing   $crashes"
+            echo "shards not green  $nonzero"
+            echo "verdict           $verdict"
+            echo
+            echo "A missing shard is counted as NOT covered. The verdict is PASS"
+            echo "only when every expected shard reported, none crashed, none"
+            echo "exited non-zero, and the executed budget reaches a CPU-week."
+            echo
+            echo "This covers the fuzz targets present at the commit above. It is"
+            echo "not a human security review and does not satisfy M-11."
+          } > M-20-RUN-ACCOUNTING.txt
+          cat M-20-RUN-ACCOUNTING.txt
+
+          {
+            echo "### M-20 accounting: $verdict"
+            echo
+            echo "$total_sec of 604800 CPU-seconds, $seen of $expected shards, $total_exec executions, $crashes crashing."
+            echo
+            echo "| target | shard | seconds | executions | crash | outcome |"
+            echo "| --- | --- | --- | --- | --- | --- |"
+            cat rows.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          [ "$verdict" = "PASS" ] || exit 1
+      - name: Upload accounting
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m20-accounting
+          path: M-20-RUN-ACCOUNTING.txt
+          retention-days: 90
