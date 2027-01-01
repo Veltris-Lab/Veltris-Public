@@ -1022,6 +1022,47 @@ jobs:
           sudo apt-get install -y -qq shellcheck minisign
           shellcheck --severity=warning scripts/package-testnet.sh scripts/sign-release.sh
           minisign -v
+      - name: the health gate must read a port, not a port with a date stuck to it
+        run: |
+          set -eu
+          # THE CHEAP HALF OF A CONTROL THAT ALREADY EARNED ITS KEEP.
+          #
+          # The expensive half is the Linux install smoke test in
+          # testnet-release.yml: it builds a bundle and installs seed-1.toml on a
+          # real systemd host. That is what found verify-deployment.sh reading
+          #
+          #     observe_port = 29446    # approved 2026-10-14
+          #
+          # as port 2944620261014 and reporting a healthy node unhealthy (run
+          # 53202499827). But it takes twenty minutes and runs only on deploy/**
+          # changes, and that workflow spent weeks disabled -- which is the whole
+          # reason a defect in the public testnet's own seed configuration went
+          # unseen. This asks the same question in seconds on every push.
+          #
+          # It drives THE SCRIPT, not a copy of its expression: a control that
+          # reimplements the thing it is checking passes while the original is
+          # broken, which is the shape of cycle 16's W6-7.
+          t="$(mktemp -d)"
+          cp deploy/public-testnet/seed-1.toml "$t/node.toml"
+          out="$(deploy/testnet/linux/verify-deployment.sh --dir "$t" --min-free-gb 1 || true)"
+          echo "$out"
+          rm -rf "$t"
+          # The port, read from a line that carries an inline comment full of
+          # digits.
+          echo "$out" | grep -q '127\.0\.0\.1:29446' || {
+            echo "::error::the liveness check did not read observe_port = 29446 from an inline-commented config"; exit 1; }
+          ! echo "$out" | grep -q '2944620261014' || {
+            echo "::error::the comment's digits are still being absorbed into the port"; exit 1; }
+          # And a node that is not running WARNs. curl prints 000 and exits
+          # non-zero when it cannot connect, and the old fallback appended a
+          # second 000: "000000" matched neither branch, so this WARN was
+          # unreachable and a stopped node was reported FAIL with a code that
+          # does not exist.
+          echo "$out" | grep -qE 'WARN[[:space:]]+liveness' || {
+            echo "::error::a node that is not running must WARN, not FAIL"; exit 1; }
+          ! echo "$out" | grep -q 'HTTP 000000' || {
+            echo "::error::the doubled curl fallback is back"; exit 1; }
+          echo 'PASS: the health gate reads the port and warns rather than failing on a stopped node'
       - name: build the release the way the Linux packager requires
         run: ./scripts/build-release.sh
       - name: an unreviewed file in a deployment tree is REFUSED, not shipped

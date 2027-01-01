@@ -157,8 +157,33 @@ fi
 
 if [[ -z "$OBSERVE" && -f "$CONFIG" ]]; then
     if grep -qE '^observe_enabled\s*=\s*true' "$CONFIG"; then
-        OB="$(grep -E '^observe_bind' "$CONFIG" | sed 's/.*"\(.*\)".*/\1/')"
-        OP="$(grep -E '^observe_port' "$CONFIG" | tr -dc '0-9')"
+        # ANCHORED TO THE FIELD, STOPPING AT ITS VALUE, AND -m1.
+        #
+        # This read `grep -E '^observe_port' | tr -dc '0-9'`, which strips every
+        # non-digit from the WHOLE matched line -- an inline TOML comment
+        # included. Every published seed config carries one:
+        #
+        #     observe_port = 29446    # approved 2026-10-14
+        #
+        # so the port came out as 2944620261014 and the liveness check probed a
+        # port nothing can listen on. Found by run 53202499827, where the node
+        # was healthy on 127.0.0.1:29446 and this reported it unhealthy -- on
+        # deploy/public-testnet/seed-1.toml, which is the configuration the
+        # public testnet actually runs. The health gate is the one operators are
+        # told to run as root before and after every restart, upgrade and
+        # rollback, so it failed on the configuration it matters most for.
+        #
+        # The Windows twin was always right: verify-deployment.ps1 matches
+        # '^observe_port\s*=\s*(\d+)' and captures the value alone. One more
+        # platform asymmetry in the family S-42 belongs to, and this makes the
+        # shell read the value the same way rather than the other way round.
+        #
+        # -m1 because two lines naming one field would otherwise be concatenated
+        # as well, and the first is what a TOML parser takes. The bind address
+        # gets the same treatment: `.*"\(.*\)".*` is greedy, so a trailing
+        # comment containing a quote would have spanned into it.
+        OB="$(grep -m1 -E '^observe_bind' "$CONFIG" | sed -n 's/^observe_bind[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p')"
+        OP="$(grep -m1 -E '^observe_port' "$CONFIG" | sed -n 's/^observe_port[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
         [[ -z "$OB" || "$OB" == "0.0.0.0" ]] && OB="127.0.0.1"
         [[ -z "$OP" ]] && OP="28446"
         OBSERVE="http://$OB:$OP"
@@ -172,7 +197,17 @@ elif [[ -z "$OBSERVE" ]]; then
 elif ! command -v curl >/dev/null 2>&1; then
     result WARN "liveness" "curl is not installed; cannot query $OBSERVE"
 else
-    CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$OBSERVE/health" || echo 000)"
+    # CURL PRINTS 000 AND EXITS NON-ZERO WHEN IT CANNOT CONNECT, SO THE FALLBACK
+    # APPENDED A SECOND ONE. `|| echo 000` ran in exactly the case it was written
+    # for, making CODE "000000" -- which matches neither "200" nor "000", so the
+    # "the node may be stopped" WARN below was unreachable by this path and a
+    # stopped node was reported as a FAIL carrying a code that does not exist.
+    # Run 53202499827 printed `HTTP 000000` and is what exposed it.
+    #
+    # curl being absent is already handled above, so the only empty case left is
+    # curl failing without writing its format string at all.
+    CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$OBSERVE/health")"
+    [[ -n "$CODE" ]] || CODE=000
     if [[ "$CODE" == "200" ]]; then
         result PASS "liveness" "$OBSERVE/health -- 200"
         STATUS="$(curl -s --max-time 5 "$OBSERVE/status" || echo '')"
