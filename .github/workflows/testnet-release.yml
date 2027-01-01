@@ -111,10 +111,290 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/build-release.ps1
-      - name: bundle (Windows)
+
+      # WHY THE WINDOWS PACKAGER RUNS AS SOMEBODY ELSE.
+      #
+      # This step used to be `run: ./scripts/package-testnet.ps1`, as the
+      # runner's own account. THAT CANNOT WORK, and the reason is not a CI
+      # quirk. package-testnet.ps1 generates the configuration template by
+      # running `veltris-node init`, which creates a wallet; the hosted runner's
+      # account is in Administrators, so a file it creates is owned by the GROUP
+      # rather than by the account, and the wallet store refuses it. Run
+      # 52149274433 recorded the refusal verbatim:
+      #
+      #   "wallet.vwlt.tmp" was created but could not be shown to be readable
+      #   only by you ... its owner is not the account that created it
+      #
+      # So the Windows packager cannot run from an elevated session at all --
+      # here or on an owner's own machine (docs/release/Windows-Elevated-User-
+      # Limitation-2026-12-20.md). The control is right and `init` semantics are
+      # not changing to suit a packaging script, so this job gives the packager
+      # an account that owns what it creates, exactly as ci.yml does for the
+      # tests and focused.yml does for its own packaging probe. The workflow was
+      # disabled while that was unresolved; this is what resolves it, rather
+      # than an exception carved into the control.
+      #
+      # The password is generated here, never printed and never persisted; it
+      # exists only because Windows has no way to run as another local account
+      # without one.
+      - name: bundle (Windows, isolated non-elevated account)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/package-testnet.ps1 -OutDir "out/veltris-testnet-${{ matrix.platform }}"
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $raw = New-Object byte[] 32
+          [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($raw)
+          $pw = [Convert]::ToBase64String($raw) + '!Aa9'
+          $sec = ConvertTo-SecureString $pw -AsPlainText -Force
+          $acct = 'vxrel'
+          Get-LocalUser -Name $acct -ErrorAction SilentlyContinue |
+            Remove-LocalUser -ErrorAction SilentlyContinue
+          New-LocalUser -Name $acct -Password $sec -AccountNeverExpires -PasswordNeverExpires `
+                        -UserMayNotChangePassword -Description 'Veltris release packaging' | Out-Null
+          Add-LocalGroupMember -Group 'Users' -Member $acct -ErrorAction SilentlyContinue
+          if (Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -like "*\$acct" }) {
+            throw "$acct ended up in Administrators, which would defeat the purpose."
+          }
+          $sid = (Get-LocalUser -Name $acct).SID
+          Write-Host "account    $acct, in Users and nothing else"
+
+          $ws = $env:GITHUB_WORKSPACE
+          $acl = Get-Acl -Path $ws
+          $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $sid, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+          Set-Acl -Path $ws -AclObject $acl
+
+          # A TEMP the account owns outright. This is the precondition the
+          # wallet control actually checks, and the template's wallet is created
+          # in it. THE BUNDLE IS WRITTEN HERE TOO: the account has only
+          # ReadAndExecute on the workspace by design, so it cannot create an
+          # output directory there, and -Force cannot help because -Force
+          # removes and recreates the directory, which needs write access to the
+          # parent. Administrators keep FullControl so the later steps read it.
+          $tmp = Join-Path $env:RUNNER_TEMP 'vxrel-temp'
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $t = Get-Acl -Path $tmp
+          $t.SetAccessRuleProtection($true, $false)
+          foreach ($r in @($t.Access)) { [void]$t.RemoveAccessRule($r) }
+          $t.SetOwner($sid)
+          $t.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+          $t.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            'BUILTIN\Administrators', 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+          Set-Acl -Path $tmp -AclObject $t
+          $t = Get-Acl -Path $tmp
+          if ($t.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
+            throw 'the account does not own its own TEMP, which is the precondition under test.'
+          }
+          $outDir = Join-Path $tmp 'dist'
+          Write-Host "temp       $acct owns $tmp; the bundle goes to $outDir"
+
+          $log  = Join-Path $env:RUNNER_TEMP 'package-release.log'
+          $errf = Join-Path $env:RUNNER_TEMP 'package-release.err'
+          $wrap = Join-Path $env:RUNNER_TEMP 'package-release.cmd'
+          @(
+            '@echo off',
+            "set TEMP=$tmp",
+            "set TMP=$tmp",
+            "cd /d `"$ws`"",
+            "pwsh -NoProfile -ExecutionPolicy Bypass -File `"scripts\package-testnet.ps1`" -OutDir `"$outDir`""
+          ) | Set-Content -Path $wrap -Encoding ascii
+          # A wrapper that is silently wrong just prints a usage message and
+          # exits 0-ish, so assert its shape (focused.yml, run 52152663579).
+          $wl = @(Get-Content -LiteralPath $wrap)
+          if ($wl.Count -ne 5) { throw "the wrapper should be 5 lines, it is $($wl.Count)" }
+          if ($wl[4] -notmatch 'package-testnet\.ps1" -OutDir') {
+            throw "the wrapper's command line is not intact: $($wl[4])"
+          }
+          $wa = Get-Acl -Path $wrap
+          $wa.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $sid, 'ReadAndExecute', 'Allow')))
+          Set-Acl -Path $wrap -AclObject $wa
+
+          $cred = New-Object System.Management.Automation.PSCredential($acct, $sec)
+          $p = Start-Process -FilePath $wrap -Credential $cred -Wait -PassThru `
+                             -RedirectStandardOutput $log -RedirectStandardError $errf `
+                             -WindowStyle Hidden
+
+          # PRINT IT WHATEVER HAPPENED: a throw that discards the output leaves
+          # the log holding the exception and none of the run that led to it.
+          Write-Host '--- packager output as recorded ---'
+          $out = ''
+          if (Test-Path -LiteralPath $log) {
+            Get-Content -LiteralPath $log | ForEach-Object { Write-Host "    $_" }
+            $out = (Get-Content -LiteralPath $log | Out-String -Width 4096)
+          }
+          if ((Test-Path -LiteralPath $errf) -and (Get-Item $errf).Length -gt 0) {
+            Get-Content -LiteralPath $errf | ForEach-Object { Write-Host "    [stderr] $_" }
+            $out += (Get-Content -LiteralPath $errf | Out-String -Width 4096)
+          }
+          if ($p.ExitCode -ne 0) { throw "the packager exited $($p.ExitCode)" }
+
+          # The screens have to have RUN, not merely have been available.
+          foreach ($want in 'privacy +screening \d+ file', 'privacy +\d+ file\(s\) clean',
+                            'keys +screening \d+ file', 'keys +\d+ file\(s\) carry no private key') {
+            if ($out -notmatch $want) {
+              throw "the bundle screens did not report running (wanted: $want)"
+            }
+          }
+          if ($out -match 'NOT SCREENED') {
+            throw 'the packager reported NOT SCREENED; a bundle nothing screened is not a screened bundle'
+          }
+          Write-Host 'PASS: the bundle was screened for identifying detail and for private keys'
+
+          # Hand the finished bundle to the archive step. Copy-Item preserves
+          # the Hidden attribute, and the checksum check in that step is run
+          # over the copy, so it verifies the copy as well as the bundle.
+          $dest = Join-Path $ws "out/veltris-testnet-${{ matrix.platform }}"
+          New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent) | Out-Null
+          Copy-Item -LiteralPath $outDir -Destination $dest -Recurse -Force
+          Write-Host ("copied     {0} file(s) to {1}" -f
+            @(Get-ChildItem -LiteralPath $dest -Recurse -File -Force).Count, $dest)
+
+      # The Windows counterpart of the Linux install smoke test, and until now
+      # there was none: the Linux bundle was exercised as a user unpacks it on a
+      # real host while the Windows bundle was only built and zipped. It runs as
+      # the same unelevated account, which is not a detail -- install-node.ps1
+      # creates a wallet, so an elevated run would fail on the ownership control
+      # exactly as the packager did, and the documented Windows install path is
+      # "requires no elevation".
+      #
+      # The account's password is reset to a fresh random value rather than
+      # carried between steps: a step cannot see the previous step's variables,
+      # and writing a password anywhere to bridge that gap is worse than
+      # generating another one.
+      - name: Windows install smoke test (non-elevated)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $acct = 'vxrel'
+          $sid  = (Get-LocalUser -Name $acct).SID
+          $raw = New-Object byte[] 32
+          [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($raw)
+          $pw = [Convert]::ToBase64String($raw) + '!Aa9'
+          $sec = ConvertTo-SecureString $pw -AsPlainText -Force
+          Set-LocalUser -Name $acct -Password $sec
+          if (Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -like "*\$acct" }) {
+            throw "$acct is in Administrators; this check would prove nothing."
+          }
+
+          $tmp    = Join-Path $env:RUNNER_TEMP 'vxrel-temp'
+          $bundle = Join-Path $tmp 'dist'
+          if (-not (Test-Path -LiteralPath (Join-Path $bundle 'veltris-node.exe'))) {
+            throw "no bundle at $bundle to install from"
+          }
+
+          # Every shipped PowerShell script must PARSE, which is the Windows
+          # equivalent of the `bash -n` sweep the Linux half runs. Done here, in
+          # the elevated shell, because parsing reads files and writes nothing.
+          $bad = @()
+          foreach ($s in Get-ChildItem -LiteralPath $bundle -Recurse -File -Filter '*.ps1') {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($s.FullName, [ref]$null, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              $bad += ("{0}: {1}" -f $s.Name, $errors[0].Message)
+            }
+          }
+          if ($bad.Count -gt 0) { throw ("shipped scripts do not parse:`n" + ($bad -join "`n")) }
+          Write-Host ("parse      {0} shipped .ps1 file(s) parse" -f
+            @(Get-ChildItem -LiteralPath $bundle -Recurse -File -Filter '*.ps1').Count)
+
+          $log  = Join-Path $env:RUNNER_TEMP 'install-release.log'
+          $errf = Join-Path $env:RUNNER_TEMP 'install-release.err'
+          $ps1  = Join-Path $env:RUNNER_TEMP 'install-release.ps1'
+          $wrap = Join-Path $env:RUNNER_TEMP 'install-release.cmd'
+
+          # The body runs as the unelevated account. `exit 1` anywhere in it
+          # fails the step, so a silent partial install cannot pass.
+          @(
+            '$ErrorActionPreference = ''Stop''',
+            "`$bundle = `"$bundle`"",
+            "`$dir    = `"$tmp\node`"",
+            '& (Join-Path $bundle ''veltris-node.exe'') version',
+            'if ($LASTEXITCODE -ne 0) { Write-Host "version exited $LASTEXITCODE"; exit 1 }',
+            '',
+            '# THE PUBLIC-TESTNET LAUNCH LOCK, asserted as the Linux half',
+            '# asserts it: while it holds, init must refuse and leave nothing',
+            '# behind. A refusal that half-creates a data directory is a defect',
+            '# whichever way the lock is set.',
+            "`$probe = `"$tmp\probe`"",
+            '$out = & (Join-Path $bundle ''veltris-node.exe'') init --dir $probe --network veltris-public-testnet-1 --wallet-encryption none 2>&1 | Out-String',
+            'Write-Host "--- init --network veltris-public-testnet-1 ---"',
+            'Write-Host $out',
+            'if ($LASTEXITCODE -eq 0) {',
+            '  Write-Host "public testnet is available in this build"',
+            '} else {',
+            '  if ($out -notmatch ''cannot be run yet'') { Write-Host "unexpected init failure"; exit 1 }',
+            '  foreach ($leftover in ''node.toml'', ''wallet.vwlt'') {',
+            '    if (Test-Path -LiteralPath (Join-Path $probe $leftover)) {',
+            '      Write-Host "a refused init left $leftover behind"; exit 1',
+            '    }',
+            '  }',
+            '  Write-Host "public testnet locked, as expected before launch; nothing left behind"',
+            '}',
+            '',
+            '# The documented install path, from the bundle, as a participant',
+            '# runs it: no elevation, and it creates the wallet.',
+            '& (Join-Path $bundle ''deploy\testnet\windows\install-node.ps1'') -Dir $dir -WalletEncryption none',
+            'if ($LASTEXITCODE -ne 0) { Write-Host "install-node.ps1 exited $LASTEXITCODE"; exit 1 }',
+            'if (-not (Test-Path -LiteralPath (Join-Path $dir ''wallet.vwlt''))) {',
+            '  Write-Host "the installer reported success and created no wallet"; exit 1',
+            '}',
+            '',
+            '# And the installed node verifies. It never writes to the data',
+            '# directory and never takes the lock, so it is safe here.',
+            '& (Join-Path $bundle ''deploy\testnet\windows\verify-deployment.ps1'') -Dir $dir -MinFreeGb 1',
+            'if ($LASTEXITCODE -ne 0) { Write-Host "verify-deployment.ps1 exited $LASTEXITCODE"; exit 1 }',
+            'Write-Host "INSTALL SMOKE TEST COMPLETE"'
+          ) | Set-Content -Path $ps1 -Encoding ascii
+          @(
+            '@echo off',
+            "set TEMP=$tmp",
+            "set TMP=$tmp",
+            "cd /d `"$tmp`"",
+            "pwsh -NoProfile -ExecutionPolicy Bypass -File `"$ps1`""
+          ) | Set-Content -Path $wrap -Encoding ascii
+          foreach ($f in $ps1, $wrap) {
+            $a = Get-Acl -Path $f
+            $a.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+              $sid, 'ReadAndExecute', 'Allow')))
+            Set-Acl -Path $f -AclObject $a
+          }
+
+          $cred = New-Object System.Management.Automation.PSCredential($acct, $sec)
+          $p = Start-Process -FilePath $wrap -Credential $cred -Wait -PassThru `
+                             -RedirectStandardOutput $log -RedirectStandardError $errf `
+                             -WindowStyle Hidden
+          Write-Host '--- install output as recorded ---'
+          $out = ''
+          if (Test-Path -LiteralPath $log) {
+            Get-Content -LiteralPath $log | ForEach-Object { Write-Host "    $_" }
+            $out = (Get-Content -LiteralPath $log | Out-String -Width 4096)
+          }
+          if ((Test-Path -LiteralPath $errf) -and (Get-Item $errf).Length -gt 0) {
+            Get-Content -LiteralPath $errf | ForEach-Object { Write-Host "    [stderr] $_" }
+            $out += (Get-Content -LiteralPath $errf | Out-String -Width 4096)
+          }
+          if ($p.ExitCode -ne 0) { throw "the install smoke test exited $($p.ExitCode)" }
+          # An exit code of 0 from a wrapper is not evidence the body ran: assert
+          # the sentinel the body prints last.
+          if ($out -notmatch 'INSTALL SMOKE TEST COMPLETE') {
+            throw 'the install smoke test exited 0 without reaching its end'
+          }
+          Write-Host 'PASS: the Windows bundle installs and verifies under a non-elevated account'
+
+          # WHAT THIS DOES NOT COVER, said here rather than left to be assumed:
+          # service-node.ps1 and firewall-node.ps1 are not exercised. Both need
+          # elevation, and a service registered from an elevated session runs as
+          # a machine account, which is the very ownership situation the wallet
+          # control refuses. Running the node as a Windows service is therefore
+          # NOT VERIFIED by this job.
+          Write-Host '::notice title=Windows service install not covered::service-node.ps1 and firewall-node.ps1 were not exercised: they need elevation, and an elevated service account is the ownership case the wallet control refuses. Running the node as a Windows service is NOT VERIFIED.'
 
       # The Linux packager writes its own reproducible archive, checksum and
       # release manifest (SHA256SUMS.txt); the Windows bundle is zipped here.
