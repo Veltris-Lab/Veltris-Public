@@ -11679,6 +11679,125 @@ fn sq711_recovery_does_not_contradict_a_terminal_refusal() {
     b.shutdown().unwrap();
 }
 
+/// ST810: A JOURNAL IS REPLAYED UNDER THE AUTHENTICATED BOUNDARY TOO, AND
+/// REPLAY STILL REACHES NO KEY.
+///
+/// ITEM 4 OF `docs/release/M-14-Completion-Scope-2026-12-31.md`: "An
+/// already-signed journal entry must still replay after a restart while *new*
+/// signing stays disabled. Specified in the cycle 19 document; not on the
+/// shipping path. Otherwise enabling signing and then disabling it strands
+/// coins mid-payment."
+///
+/// `st805` measures this for `signing = "disabled"`. That is the regime an
+/// operator reaches by turning signing OFF. The regime they reach by turning
+/// the boundary ON is a different one, and it is the one M-14 introduces: a
+/// node that will sign for an authenticated, confirmed request and refuse
+/// everything else. A journal written before that switch must still be
+/// accounted for, or the coins in it are stranded by a configuration change --
+/// and the stranding would be silent, because a journal with no disposition
+/// blocks recovery, which blocks signing, permanently.
+///
+/// WHY THE WALLET TABLE IS SET IN MEMORY AND NOT SAVED. `NodeConfig::validate`
+/// refuses `authenticated-boundary` while `PARTICIPANT_SIGNING_ACCEPTED` is
+/// false, so a shipping build cannot LOAD such a file -- which is the point of
+/// the constant and is measured by `st806`. Setting the table after the restart
+/// keeps the restart real, keeps the configuration saying
+/// `authenticated-boundary`, and leaves the two facts this control is about
+/// untouched: whether the journal replays, and whether replay reaches a key.
+///
+/// WHAT IT MEASURES IN EACH BUILD, said plainly because the difference matters:
+///
+/// - Gate false (every shipping build): `signing_trust()` resolves the written
+///   value to `Disabled`, so this measures that a node whose operator has
+///   written the boundary in still replays -- and that is worth measuring,
+///   because that operator's file says `authenticated-boundary` and their
+///   journal must not be stranded by a value their build declines to honour.
+/// - Gate flipped (the hosted end-to-end job): the regime is genuinely
+///   `AuthenticatedBoundary`, and the same two assertions then carry their full
+///   weight. The regime in force is printed, so the log says which run this was.
+#[test]
+fn st810_a_journal_is_replayed_under_the_authenticated_boundary() {
+    use super::config::{SendBoundarySettings, SigningTrust};
+
+    let (mut a, dir) = start_node("st810_a");
+    let (b, _) = start_node("st810_b");
+    fund(&mut a);
+    ready_with(&mut a, &b);
+    let to = b.payout_address().encode();
+
+    // Signed while signing was permitted; the answer is lost to a crash.
+    let id = queue(&a, &send_request(&a, &to, crate::STARDUST_PER_VLTR, None));
+    process(&mut a);
+    let signed = journal(&a, &id).expect("a journal");
+    let sdir = send_req::send_dir(&dir);
+    std::fs::remove_file(sdir.join(format!("{id}.result"))).unwrap();
+
+    // The operator switches to the boundary, and the node restarts.
+    let path = NodeConfig::path_in(&dir);
+    a.shutdown().unwrap();
+    let mut a = Node::open(NodeConfig::load(&path).unwrap()).unwrap();
+    a.start().unwrap();
+    {
+        let cfg = a.config_mut();
+        cfg.wallet = Some(super::config::WalletSettings {
+            encryption: WalletEncryption::None,
+            signing: Some(SigningTrust::AuthenticatedBoundary),
+            boundary: Some(SendBoundarySettings {
+                socket: std::path::PathBuf::from("/run/veltris/send.sock"),
+                authorized_accounts: vec!["1000".to_string()],
+            }),
+        });
+    }
+    let regime = a.config().signing_trust();
+    eprintln!(
+        "ST810: the file says `authenticated-boundary`; this build resolves it to {regime:?} \
+         (PARTICIPANT_SIGNING_ACCEPTED = {})",
+        NodeConfig::boundary_signing_available()
+    );
+    ready_with(&mut a, &b);
+
+    let waiting = queue(&a, &send_request(&a, &to, crate::STARDUST_PER_VLTR, None));
+    send_req::signing_reached::reset();
+    let round = process(&mut a);
+    assert_eq!(
+        round.recovered, 1,
+        "ST810: the journal must be replayed under the boundary regime as well. A \n         signature that already exists does not become unaccountable because the \n         operator changed who may ask for the next one: {round:?}"
+    );
+    assert_eq!(
+        send_req::signing_reached::count(),
+        0,
+        "ST810: AND NO KEY WAS REACHED DOING IT. This is the same zero st805 measures, \n         and it is what makes replay defensible under a regime whose whole subject is \n         who may reach the key."
+    );
+    let after = answer(&a, &id);
+    assert_eq!(after.status, SendStatus::Submitted);
+    assert_eq!(
+        after.txid.as_deref(),
+        Some(signed.txid.as_str()),
+        "ST810: the same transaction, not a new one"
+    );
+
+    // ---- THE CONTROL: a NEW request found in the queue is still refused ----
+    //
+    // Under `Disabled` because nothing is signed for anyone; under
+    // `AuthenticatedBoundary` because the queue directory establishes no author.
+    // Both refuse, and both refuse as `unauthorized`, so this control holds in
+    // either build -- and without it the replay above would say nothing about
+    // the gate.
+    assert_eq!(
+        failed_as(&a, &waiting),
+        "unauthorized",
+        "ST810 CONTROL: replay being permitted must not mean that a request nobody \n         authenticated is signed. Regime in force: {regime:?}"
+    );
+    assert_eq!(
+        send_req::signing_reached::count(),
+        0,
+        "ST810 CONTROL: and the refused request reached no key either"
+    );
+
+    a.shutdown().unwrap();
+    b.shutdown().unwrap();
+}
+
 /// ST805: A JOURNAL IS REPLAYED WHILE NEW SIGNING IS DISABLED, AND NO KEY IS
 /// REACHED DOING IT.
 ///

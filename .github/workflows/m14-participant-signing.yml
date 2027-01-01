@@ -114,6 +114,10 @@ jobs:
           # loosening something rather than by adding something.
           cargo test --locked --lib sq707 -- --nocapture
           cargo test --locked --lib st805 -- --nocapture
+          # ST810 is the same rule under the regime M-14 introduces: a journal
+          # written before the operator switched to the boundary must still be
+          # accounted for, or a configuration change strands the coins in it.
+          cargo test --locked --lib st810 -- --nocapture
 
       - name: The gate is false in this build
         run: |
@@ -148,6 +152,11 @@ jobs:
       # decisions, which is the defect SA001-SA010 exist to prevent.
       - name: CF001-CF013 on Windows
         run: cargo test --locked --lib econ_node::send_confirm -- --nocapture
+
+      - name: ST805 and ST810 on Windows, the replay rule in both regimes
+        run: |
+          cargo test --locked --lib st805 -- --nocapture
+          cargo test --locked --lib st810 -- --nocapture
 
       - name: The 30 win_sign_ipc tests, reused and not replaced
         shell: bash
@@ -225,6 +234,21 @@ jobs:
           grep -E 'test result: ok\. 1 passed' e2e.log || {
             echo "ZERO TESTS RAN AND THE RUN STILL EXITED 0. The filter selected nothing,"
             echo "which is the false positive this guard exists for."
+            exit 1
+          }
+
+      - name: ST810 with the regime genuinely in force
+        run: |
+          set -euo pipefail
+          # In a shipping build `signing_trust()` resolves the written value to
+          # `Disabled`, so ST810 measures an operator whose file says boundary
+          # and whose build declines it. HERE the regime is really
+          # `AuthenticatedBoundary`, and the same two assertions -- the journal
+          # replays, and replay reaches no key -- carry their full weight. The
+          # printed regime line says which run this was.
+          cargo test --locked --lib st810 -- --nocapture 2>&1 | tee st810.log
+          grep -q 'resolves it to AuthenticatedBoundary' st810.log || {
+            echo "ST810 did not run under the flipped regime, so this job added nothing."
             exit 1
           }
 

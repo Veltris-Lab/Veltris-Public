@@ -60,14 +60,59 @@ nonce burnt even when authorization is declined, and a malformed SID being an
 error rather than a silent "everyone". That is the component, tested, in this
 build.
 
-What does not exist is the wiring and the Linux half. Nothing routes a send
-through it: the send queue still attributes a request to the account that made
-it, so turning the component on would change nothing, and there is no
-`SO_PEERCRED` counterpart for Linux even in design. So the sentence that matters
-is unchanged — **there is nothing for a participant network to fall back to, and
-participant signing fails closed** — but the reason is that the component is
-unwired on one platform and absent on the other, not that it was never written.
+Since then the Linux half and the wiring have been written, and this section has
+to say so without overstating it.
 
+`src/econ_node/send_boundary.rs` is a Unix-domain socket listener that asks the
+kernel who connected, through `SO_PEERCRED`, **before it reads a byte** from the
+connection. `src/econ_node/send_attribution.rs` turns a Windows SID and a Unix
+uid into the same value and hands both to one authorization decision, so the two
+platforms do not have two rules. And the inference that did the damage -- "this
+request is in my queue directory, therefore it is mine" -- has been withdrawn
+rather than overridden: under `signing = "authenticated-boundary"` a request
+found in the queue is REFUSED, because a directory's permissions say which
+account may write there and say nothing at all about which process did.
+
+One more thing had to exist, and it is the part that was missing from the
+original plan. Knowing *which account* asked is not knowing that *a person*
+asked. Any process running as an allow-listed account -- a compromised script, a
+build step, a dependency's installer -- satisfies the socket and the
+authorization rule completely, and on a node whose wallet is already unlocked
+that is the whole distance to the key. So the node now prints the network,
+destination, amount, fee, total and asking account on **its own controlling
+terminal**, with a short confirmation code, and signs only when that code is
+typed back there. The process that asked cannot type it: `/dev/tty` is not
+reachable from the other end of a socket. A request whose fee is left to policy
+is refused outright, because a total you cannot see is a total you cannot
+approve.
+
+**None of that is turned on in the build you are running, and this document is
+not telling you how to turn it on.** `PARTICIPANT_SIGNING_ACCEPTED` is a source
+constant, `false` here, and while it is false the node resolves
+`authenticated-boundary` to `disabled` and refuses a configuration file that
+asks for it. That constant is a constant precisely so that enabling it is a code
+change a reviewer reads, not a flag an operator sets.
+
+What is still missing is therefore not code. It is:
+
+- **An independent human review of this boundary.** None has happened. Automated
+  tests and AI-assisted review are not that, and this project does not treat
+  them as that.
+- **Evidence from a real operator at a real terminal.** The confirmation has
+  been exercised by tests and by a scripted operator that reads the code off the
+  prompt. Nobody has used it.
+- **The Windows half of the bounded I/O.** Two denial-of-service shapes in the
+  named-pipe path are open: the reply flush blocks until the authorized
+  requester reads it, and the kernel will not name a caller until it has spoken,
+  so a caller that speaks one byte and stops can hold the single pipe instance.
+  Both are bounded in bytes and not in time. Rather than offer the setting
+  half-enforced, this build does not offer `authenticated-boundary` on Windows
+  at all.
+
+So the sentence that matters is unchanged: **there is nothing for a participant
+network to fall back to, and participant signing fails closed.** But the reason
+has moved. It is no longer that the mechanism does not exist. It is that it has
+not been accepted, and nobody outside this project has looked at it.
 ## Which networks sign, and which refuse
 
 | Network | `signing` unset | `signing = "same-account"` |
@@ -122,11 +167,12 @@ does not yet ship.
 
 ## What would change this
 
-The trusted-account separation described above, implemented as reviewable,
-tested code — not a configuration flag, and not an assurance that the risk is
-acceptable. Until that exists and has been accepted, participant signing stays
-closed.
-
+Not a configuration flag, and not an assurance that the risk is acceptable. The
+code described above exists and is tested; what it is waiting for is
+**acceptance**, and acceptance here means an independent human review of the
+boundary and of the confirmation, plus the Windows bounded-I/O work, plus the
+owner deciding to change the constant as a separate decision from merging any of
+it. Until then participant signing stays closed.
 This is tracked as a mainnet requirement; it is not a defect to be reported.
 
 ## Related
