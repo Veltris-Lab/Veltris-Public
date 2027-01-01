@@ -173,11 +173,21 @@ jobs:
             src/econ_node/send_attribution.rs
           grep -n 'PARTICIPANT_SIGNING_ACCEPTED: bool = true' src/econ_node/send_attribution.rs
 
+          # ONE POSITIONAL FILTER PER `cargo test`. Two is not a wider
+          # selection, it is an argument error -- "accepts at most 1 arg(s)" --
+          # and an argument error would have failed this step for a reason that
+          # has nothing to do with the gate, which is precisely the false
+          # negative control this job exists to avoid. So: two runs, and the
+          # verdict is taken from both.
           set +e
-          cargo test --locked --lib econ_node::send_attribution econ_node::config::signing_trust_tests \
-            -- --nocapture > flipped.log 2>&1
-          rc=$?
+          cargo test --locked --lib econ_node::send_attribution -- --nocapture  > flipped.log 2>&1
+          rc_attr=$?
+          cargo test --locked --lib econ_node::config::signing_trust_tests -- --nocapture >> flipped.log 2>&1
+          rc_cfg=$?
           set -e
+          rc=0
+          [ "$rc_attr" -eq 0 ] && [ "$rc_cfg" -eq 0 ] || rc=1
+          echo "attribution exit $rc_attr, configuration exit $rc_cfg"
           sed -n '1,400p' flipped.log
 
           if [ "$rc" -eq 0 ]; then

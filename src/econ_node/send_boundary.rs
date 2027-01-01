@@ -344,8 +344,28 @@ impl Boundary {
     /// The write has a deadline and its result is deliberately discarded: a peer
     /// that will not read its own refusal is not the boundary's problem, and
     /// making it one is the denial-of-service shape this closes.
+    /// ONE WRITE, NOT SEVERAL FRAGMENTS.
+    ///
+    /// `writeln!` on a socket calls `write_all` once per formatting fragment, so
+    /// a refusal went out as "refused: ", then the reason's literal parts, then
+    /// the interpolated values. A client that issues a single `recv` -- which is
+    /// the obvious thing to write, and what this file's own cross-account
+    /// control did -- can return after only the first fragments have landed and
+    /// show the operator
+    ///
+    ///     refused: the authenticated account (uid
+    ///
+    /// which names no account, no check and no remedy. That is worse than no
+    /// message: it looks like a complete sentence.
+    ///
+    /// Formatting into a String first and writing it once does not make the
+    /// stream atomic -- nothing can, and a correct client still reads to EOF --
+    /// but it removes the common case where a half-written reason is a whole
+    /// read. Discovered on hosted Linux by SB009, which is the only place a
+    /// second account could connect.
     fn answer(stream: &mut UnixStream, err: &BoundaryError) {
-        let _ = writeln!(stream, "refused: {err}");
+        let message = format!("refused: {err}\n");
+        let _ = stream.write_all(message.as_bytes());
         let _ = stream.flush();
         let _ = stream.shutdown(std::net::Shutdown::Both);
     }
@@ -780,16 +800,36 @@ mod tests {
         // `python3` is present on every hosted Linux image; the alternative is a
         // second Rust binary, which would have to be built as that user.
         let connect_as = |sock: &Path, payload: &str| -> std::process::Child {
-            let script = format!(
-                "import socket,sys\n\
-                 s=socket.socket(socket.AF_UNIX)\n\
-                 s.connect({sock:?})\n\
-                 s.sendall({payload:?}.encode())\n\
-                 s.shutdown(socket.SHUT_WR)\n\
-                 sys.stdout.write(s.recv(4096).decode(errors='replace'))\n",
-                sock = sock.to_str().expect("a utf-8 socket path"),
-                payload = payload,
-            );
+            // BUILT LINE BY LINE, because Python cares about indentation and a
+            // Rust `\`-continuation silently eats the leading whitespace of the
+            // next source line. A joined array is the one form where what the
+            // interpreter receives is visible here.
+            //
+            // AND IT READS TO EOF. A single `recv` was the first version and it
+            // returned after only the refusal's first formatting fragment, so
+            // the control failed on hosted Linux reporting
+            // `refused: the authenticated account (uid ` -- the boundary's
+            // message was right and the client had read a third of it. `answer`
+            // now writes once, and this reads until the peer is done; either
+            // alone would leave the other free to truncate.
+            let lines = [
+                "import socket,sys".to_string(),
+                "s=socket.socket(socket.AF_UNIX)".to_string(),
+                format!(
+                    "s.connect({:?})",
+                    sock.to_str().expect("a utf-8 socket path")
+                ),
+                format!("s.sendall({payload:?}.encode())"),
+                "s.shutdown(socket.SHUT_WR)".to_string(),
+                "buf=b''".to_string(),
+                "while True:".to_string(),
+                "    c=s.recv(4096)".to_string(),
+                "    if not c:".to_string(),
+                "        break".to_string(),
+                "    buf+=c".to_string(),
+                "sys.stdout.write(buf.decode(errors='replace'))".to_string(),
+            ];
+            let script = lines.join("\n");
             std::process::Command::new("sudo")
                 .args(["-n", "-u", account.as_str(), "python3", "-c", &script])
                 .stdout(std::process::Stdio::piped())
