@@ -836,7 +836,7 @@ fn flip_first_hex(s: &str) -> String {
     chars.into_iter().collect()
 }
 
-/// ONE DIRECTORY PER PROCESS AND TAG, EMPTIED RATHER THAN ACCUMULATED.
+/// ONE DIRECTORY PER PROCESS, TAG AND THREAD, EMPTIED RATHER THAN ACCUMULATED.
 ///
 /// This used to append a monotonic counter, so every execution created a new
 /// directory and none was ever removed. The `remove_dir_all` below could then
@@ -845,7 +845,9 @@ fn flip_first_hex(s: &str) -> String {
 /// 2027-01-01 both `wallet_json` shards of the M-20 fuzz run died at about 32
 /// minutes with
 ///
-///     create scratch dir: Os { code: 28, kind: StorageFull }
+/// ```text
+/// create scratch dir: Os { code: 28, kind: StorageFull }
+/// ```
 ///
 /// after 10,185,603 executions — the runner's disk, filled by this function.
 /// The defect was in the harness, not in anything it was testing, and the cost
@@ -857,12 +859,33 @@ fn flip_first_hex(s: &str) -> String {
 /// executions is unchanged — that came from emptying the directory, never from
 /// giving it a new name.
 ///
-/// This is safe only because each tag is used by exactly one target and once
-/// per execution (`wallet`, `chain`, `index`, `rpcstate`). A second live
-/// directory under one tag within a single execution would now collide, so a
-/// new caller needs a new tag.
+/// AND THE THREAD IS PART OF THE PATH, WHICH THE FIRST VERSION OF THIS GOT
+/// WRONG. The note here used to say the change was safe "because each tag is
+/// used by exactly one target and once per execution". That is true per THREAD,
+/// and the process id is not a thread. `cargo test` runs test functions in
+/// parallel threads of one process, and two of them drive every fuzz target --
+/// `hostile_input_never_panics_any_parser` and
+/// `explicitly_hostile_payloads_are_handled_safely`. With only the pid in the
+/// name, one thread's `remove_dir_all` deleted the directory the other was
+/// mining into, and `index_recovery` panicked on
+///
+/// ```text
+/// called `Result::unwrap()` on an `Err` value: Io(Os { code: 2, kind: NotFound })
+/// ```
+///
+/// reported by CI run 53150432140. Keying on the thread as well keeps the disk
+/// bound -- one directory per tag per live thread, each emptied on reuse, none
+/// accumulating per execution -- and removes the collision. A second live
+/// directory under one tag within one execution of one thread would still
+/// collide, so a new caller still needs a new tag.
 fn scratch_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("vltr_fuzz_{tag}_{}", std::process::id()));
+    // `ThreadId`'s `Debug` is `ThreadId(3)`; only the alphanumerics are kept, so
+    // the path stays a plain name on every platform.
+    let thread: String = format!("{:?}", std::thread::current().id())
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let dir = std::env::temp_dir().join(format!("vltr_fuzz_{tag}_{}_{thread}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create scratch dir");
     dir
