@@ -367,7 +367,36 @@ impl Boundary {
         let message = format!("refused: {err}\n");
         let _ = stream.write_all(message.as_bytes());
         let _ = stream.flush();
-        let _ = stream.shutdown(std::net::Shutdown::Both);
+        // Half-close: the boundary has nothing further to say on this
+        // connection.
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        // DRAIN BEFORE CLOSE, OR THE REFUSAL NEVER ARRIVES.
+        //
+        // Steps 1 and 2 refuse before anything is read, so at this point the
+        // peer's payload is still sitting unread in this socket's receive
+        // queue. On Linux, closing an AF_UNIX stream socket that still holds
+        // unread bytes marks the peer with ECONNRESET; the peer's pending read
+        // then fails with "connection reset by peer" INSTEAD OF RETURNING THE
+        // REFUSAL THAT WAS ALREADY WRITTEN. The second account is told nothing
+        // at all, and the reason it was refused is destroyed by the close.
+        // Observed on hosted Linux by SB009, which is the only control where a
+        // genuinely separate account connects.
+        //
+        // This does not weaken "decide before reading". The decision is already
+        // made and recorded above; these bytes reach no parser, no queue and no
+        // signer -- they are read into a fixed buffer and discarded. The drain
+        // is bounded in bytes by MAX_REQUEST_BYTES and in time by the read
+        // deadline set at the top of `decide`, so a peer that sends for ever
+        // cannot hold the boundary open.
+        let mut sink = [0u8; 1024];
+        let mut discarded = 0usize;
+        while discarded <= MAX_REQUEST_BYTES {
+            match stream.read(&mut sink) {
+                Ok(0) => break,
+                Ok(n) => discarded += n,
+                Err(_) => break,
+            }
+        }
     }
 }
 

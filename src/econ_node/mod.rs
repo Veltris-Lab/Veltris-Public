@@ -76,6 +76,14 @@ pub mod send_attribution;
 /// [`send_attribution::windows_verified_principal`].
 #[cfg(unix)]
 pub mod send_boundary;
+/// THE OPERATOR'S OWN APPROVAL OF ONE TRANSFER (M-14 item 6).
+///
+/// `send_boundary` establishes who connected and `send_attribution` decides
+/// whether they may ask. NEITHER ESTABLISHES THAT A PERSON INTENDED THE
+/// TRANSFER, and without that an allow-listed account -- or anything running as
+/// it -- has the key. Read this module's header before changing the gate in
+/// [`send::Node::validate_and_sign`] that requires it.
+pub mod send_confirm;
 pub mod sync;
 pub mod testnet;
 pub mod wallet_policy;

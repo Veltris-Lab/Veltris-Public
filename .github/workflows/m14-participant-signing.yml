@@ -100,6 +100,11 @@ jobs:
       - name: ST801-ST809 — the configuration shape
         run: cargo test --locked --lib econ_node::config::signing_trust_tests -- --nocapture
 
+      # THE OPERATOR'S OWN APPROVAL. An authenticated account may ASK for a
+      # transfer; only a person at this node's terminal approves one.
+      - name: CF001-CF013, per-transaction confirmation
+        run: cargo test --locked --lib econ_node::send_confirm -- --nocapture
+
       - name: The two rules this change must not have moved
         run: |
           set -euo pipefail
@@ -136,6 +141,13 @@ jobs:
       - name: ST801-ST809 on Windows
         shell: bash
         run: cargo test --locked --lib econ_node::config::signing_trust_tests -- --nocapture
+
+      # PORTABLE ON PURPOSE. The challenge, the binding, the single-flight guard
+      # and every refusal are platform-independent; only `TerminalOperator` is
+      # Unix-only. If the decision differed between the platforms it would be two
+      # decisions, which is the defect SA001-SA010 exist to prevent.
+      - name: CF001-CF013 on Windows
+        run: cargo test --locked --lib econ_node::send_confirm -- --nocapture
 
       - name: The 30 win_sign_ipc tests, reused and not replaced
         shell: bash
@@ -249,9 +261,14 @@ jobs:
             echo "- It is not an acceptance run and authorizes nothing."
             echo "- \`PARTICIPANT_SIGNING_ACCEPTED\` is false; participants still cannot spend."
             echo "- No independent person has reviewed this boundary (M-11)."
-            echo "- There is no per-transaction confirmation: a process running as an"
-            echo "  allow-listed account can still have a request signed, and wallet"
-            echo "  encryption is what stands between a compromised account and the key."
+            echo "- Per-transaction confirmation is IMPLEMENTED and its decisions are"
+            echo "  covered here, but the gate that applies it is unreachable while"
+            echo "  \`PARTICIPANT_SIGNING_ACCEPTED\` is false, so no run has ever"
+            echo "  executed it against a real wallet, with a real terminal, for any"
+            echo "  operator."
+            echo "- The confirmation closes a request nobody asked for. It does NOT make"
+            echo "  this a hardware wallet: the prompt and the key are in one process, so"
+            echo "  code holding this node'"'"'s own memory never goes near the prompt."
             echo "- The two \`win_sign_ipc\` bounded-I/O limitations are open, so the"
             echo "  setting is refused on Windows rather than offered half-enforced."
             echo "- An end-to-end transfer on a disposable network is NOT run here."

@@ -6946,7 +6946,7 @@ impl Node {
         for id in pending.into_iter().take(REQUESTS_PER_ROUND) {
             // NOTHING AUTHENTICATED ANY OF THESE. They were enumerated from a
             // directory. See the `None` at the `validate_and_sign` call site.
-            match self.handle_request(&queue, &id, now_unix, None)? {
+            match self.handle_request(&queue, &id, now_unix, None, None)? {
                 Handled::Submitted => round.submitted += 1,
                 Handled::Failed => round.failed += 1,
                 Handled::Dropped => round.dropped += 1,
@@ -7062,6 +7062,12 @@ impl Node {
     pub(crate) fn accept_authorized_send(
         &mut self,
         boundary: &crate::econ_node::send_boundary::Boundary,
+        // WHERE THE OPERATOR IS ASKED. M-14 item 6. Taken as a parameter and not
+        // built here so that the node holds ONE terminal for its whole run: the
+        // single-flight guard in `send_confirm` is process-wide, and a reader
+        // left waiting on a timed-out prompt belongs to the terminal rather than
+        // to the request that started it.
+        operator: &mut dyn crate::econ_node::send_confirm::Operator,
         now: u64,
     ) -> Result<Handled, NodeError> {
         let req = boundary
@@ -7078,12 +7084,38 @@ impl Node {
         })?;
         let id = request.id.clone();
 
+        // THE FEE MUST BE STATED, BECAUSE THE OPERATOR HAS TO SEE THE TOTAL.
+        //
+        // `fee_stardust: None` means "whatever policy decides", and a total the
+        // operator cannot see is a total they cannot approve. Asking them to
+        // confirm an amount and letting the fee be settled afterwards is a blank
+        // cheque with a confirmation prompt drawn on it. This is a refusal and
+        // not a default: filling one in here would be this node deciding what
+        // the participant is willing to pay.
+        let fee_stardust =
+            crate::econ_node::send_confirm::fee_for_confirmation(request.fee_stardust)
+                .map_err(|r| NodeError::SendQueueUnreadable(r.to_string()))?;
+
+        // ASKED BEFORE IT IS WRITTEN ANYWHERE. A transfer nobody approved leaves
+        // no queue file behind to be found, replayed or reasoned about later.
+        let proposal = crate::econ_node::send_confirm::Proposal::new(
+            request.id.clone(),
+            request.network.clone(),
+            request.to.clone(),
+            request.amount_stardust,
+            fee_stardust,
+            req.authority.principal().clone(),
+            req.authority.pid(),
+        );
+        let confirmed = crate::econ_node::send_confirm::confirm(operator, &proposal)
+            .map_err(|r| NodeError::SendQueueUnreadable(r.to_string()))?;
+
         queue_request(&self.config.data_dir, &request)
             .map_err(|e| NodeError::SendQueueUnreadable(e.to_string()))?;
 
         let queue = Queue::open(&self.config.data_dir)
             .map_err(|e| NodeError::SendQueueUnreadable(e.to_string()))?;
-        self.handle_request(&queue, &id, now, Some(&req.authority))
+        self.handle_request(&queue, &id, now, Some(&req.authority), Some(&confirmed))
     }
 
     fn handle_request(
@@ -7093,6 +7125,9 @@ impl Node {
         now: u64,
         // Carried, unchanged, to `validate_and_sign`. M-14 item 3.
         authority: Option<&crate::econ_node::send_attribution::Authorized>,
+        // WHAT A PERSON AT THIS NODE'S TERMINAL APPROVED, IF ANYTHING.
+        // M-14 item 6. Carried, unchanged, to `validate_and_sign`.
+        confirmation: Option<&crate::econ_node::send_confirm::Confirmed>,
     ) -> Result<Handled, NodeError> {
         let request_leaf = leaf_for(id, "request");
         // WHICH ANSWER IS ALREADY THERE, IF ANY. CYCLE 19, PRIORITY 1.
@@ -7749,6 +7784,13 @@ impl Node {
             // would stand in for authentication it never performed, because
             // `Authorized` cannot be constructed outside `authorize`.
             authority,
+            // CARRIED THE SAME WAY, AND FOR THE SAME REASON. M-14 item 6.
+            //
+            // On the round loop's path this is `None`, because a request
+            // enumerated from a directory was approved by nobody. `Confirmed`
+            // cannot be constructed outside `send_confirm::confirm`, so no call
+            // site can stand in for an approval it never obtained.
+            confirmation,
         ) {
             Ok(built) => self.journal_and_submit(queue, &request, built, now, accepted_unix),
             // A TERMINAL `Failed` REQUIRES THAT NOTHING WAS SIGNED, AND THAT
@@ -7856,6 +7898,14 @@ impl Node {
         // `None` is the ordinary state of a request whose author is unknown,
         // which is every request found in a queue directory.
         authority: Option<&crate::econ_node::send_attribution::Authorized>,
+        // WHAT A PERSON AT THIS NODE'S TERMINAL APPROVED, IF ANYTHING.
+        // M-14 item 6.
+        //
+        // `Some` is only obtainable from `send_confirm::confirm`, which only
+        // returns one when the code shown on this node's controlling terminal
+        // was typed back at it. A caller cannot construct it: `Confirmed` has
+        // private fields and no public constructor.
+        confirmation: Option<&crate::econ_node::send_confirm::Confirmed>,
     ) -> Result<(Transaction, u64, u64), Refusal> {
         use SendErrorClass as C;
         // THE SIGNING TRUST GATE, AND IT IS THE FIRST THING THIS FUNCTION DOES.
@@ -7886,7 +7936,10 @@ impl Node {
                  or queue ownership can tell the two apart. `same-account` is accepted \
                  only on the private testnet, which is the development network; on this \
                  network it is REFUSED at startup rather than downgraded. The \
-                 cross-account boundary that would replace it is not implemented. See \
+                 cross-account boundary that replaces it IS implemented -- an authenticated \
+                 socket, one authorization decision shared with Windows, and a \
+                 confirmation typed at this node's own terminal -- but it is NOT \
+                 ACCEPTED in this build, so it cannot be turned on here. See \
                  docs/SIGNING-TRUST.md."
                     .into(),
             ));
@@ -7923,6 +7976,45 @@ impl Node {
                  `authorized_accounts`. See docs/SIGNING-TRUST.md."
                     .into(),
             ));
+        }
+        // AND AN AUTHENTICATED ACCOUNT IS STILL NOT A PERSON. M-14 item 6.
+        //
+        // IT IS THIRD, IMMEDIATELY AFTER THE TWO GATES ABOVE, and for the same
+        // reason they are where they are: no later check may return before it.
+        //
+        // WHY IT EXISTS AT ALL. The two gates above answer "which account" and
+        // answer it with the kernel's word, which is as good as that question
+        // gets. They do not answer "did anyone mean this". Any process running
+        // as an allow-listed account -- a compromised script, a build step, a
+        // dependency's installer -- satisfies both of them completely, and on a
+        // node whose wallet is already unlocked that is the whole distance to
+        // the key. Encryption at rest does not close it: the node is running.
+        //
+        // WHAT IT REQUIRES. Proof that the transfer THIS CALL IS ABOUT was
+        // shown on this node's controlling terminal and that its code was typed
+        // back. The id is checked, not merely the existence of an approval: an
+        // approval is for one transfer, and carrying one to another request is
+        // precisely the substitution the code is derived over the request to
+        // prevent.
+        if self.config.signing_trust()
+            == crate::econ_node::config::SigningTrust::AuthenticatedBoundary
+        {
+            if !crate::econ_node::send_confirm::approval_covers(confirmation, &request.id) {
+                return Err((
+                    C::Unauthorized,
+                    "this transfer was not confirmed at this node's terminal. Under \
+                     `signing = \"authenticated-boundary\"` an authenticated account may \
+                     ASK for a transfer; it cannot approve one. The node prints the \
+                     network, destination, amount, fee and total on its own controlling \
+                     terminal with a confirmation code, and signs only when that code is \
+                     typed back there -- which the asking process cannot do. The request \
+                     is left unsigned and THE WALLET WAS NOT USED: no key was read, no \
+                     passphrase was wanted, nothing was decrypted. An approval shown for \
+                     one transfer does not carry to another: the code is derived over the \
+                     whole request. See docs/SIGNING-TRUST.md."
+                        .into(),
+                ));
+            }
         }
         // AND NOTHING IS SIGNED WHILE A JOURNAL IS UNACCOUNTED FOR.
         //
