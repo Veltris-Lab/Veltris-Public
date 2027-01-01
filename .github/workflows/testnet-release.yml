@@ -107,6 +107,42 @@ jobs:
           sudo systemctl stop veltris-node
           sudo journalctl -u veltris-node --no-pager | tail -n 40
 
+          # AND THE PROFILE A PARTICIPANT ACTUALLY USES, which everything above
+          # skips.
+          #
+          # The install above uses seed-1.toml, which is the configuration for
+          # OPERATING a bootstrap seed. The file a participant installs is
+          # deploy/public-testnet/node.community.toml, and until this block it
+          # was exercised on Windows only -- so the one shipped configuration
+          # most users would apply was untested on the platform most of them
+          # will run. That is the S-42 platform-asymmetry shape, and it is
+          # cheap to close rather than to record.
+          part="$RUNNER_TEMP/participant"
+          sudo ./deploy/testnet/linux/install-node.sh --binary ./veltris-node \
+               --wallet-encryption none --dir "$part" \
+               --config ./deploy/public-testnet/node.community.toml
+          pout="$(sudo ./deploy/testnet/linux/verify-deployment.sh --dir "$part" \
+                  --binary ./veltris-node --min-free-gb 1)"
+          echo "$pout"
+
+          # Asserted, not read past. The genesis must be this network's, so a
+          # bundle built from a build whose genesis differs fails here too.
+          want='veltris-public-testnet-1, genesis 005f52bbf8b19404486ab415fa43616e3b496f3f2f0d60f99cb3fccfce05a0ab'
+          if ! grep -qF "PASS network" <<<"$pout"; then
+            echo "::error::the participant profile did not produce a PASS network check"; exit 1
+          fi
+          if ! grep -qF "$want" <<<"$pout"; then
+            echo "::error::the health gate did not report this directory as $want"; exit 1
+          fi
+          # And it must still say there is nobody to synchronize with: the
+          # profile ships an empty peers list because the public testnet has no
+          # published authenticated bootstrap (M-23). If this stops warning, an
+          # address was added, and that is a decision rather than a detail.
+          if ! grep -qE 'WARN[[:space:]]+peers' <<<"$pout"; then
+            echo "::error::the health gate no longer warns that this node has no peers"; exit 1
+          fi
+          echo "PASS: the Linux bundle installs and verifies the participant profile"
+
       - name: build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

@@ -166,6 +166,12 @@ if [[ -x "$BINARY" && -f "$CONFIG" ]]; then
     CONFIG_NETWORK="$(grep -m1 -E '^network' "$CONFIG" | sed -n 's/^network[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p')"
     if [[ -z "$CONFIG_NETWORK" ]]; then
         result FAIL "network" "node.toml names no network"
+    elif [[ -z "$BINARY_NETWORK" ]]; then
+        # Reachable only if `version` stops printing a network line, since an
+        # unreadable binary already failed above. Said plainly rather than
+        # rendered as "this build defaults to , so ..." -- a message that names
+        # nothing is worse than no message.
+        result WARN "network" "$CONFIG_NETWORK (from node.toml); the binary did not report a network, so nothing confirms it"
     elif [[ "$CONFIG_NETWORK" == "$BINARY_NETWORK" ]]; then
         result PASS "network" "$CONFIG_NETWORK, genesis $BINARY_GENESIS"
     else

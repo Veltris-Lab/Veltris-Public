@@ -171,6 +171,13 @@ if ($node -and (Test-Path $configPath)) {
     if (-not $configNetwork) {
         Add-Result 'network' 'FAIL' 'node.toml names no network'
     }
+    elseif (-not $binaryNetwork) {
+        # Reachable only if `version` stops printing a network line, since an
+        # unreadable binary already failed above. Said plainly rather than
+        # rendered as "this build defaults to , so ..." -- a message that names
+        # nothing is worse than no message.
+        Add-Result 'network' 'WARN' "$configNetwork (from node.toml); the binary did not report a network, so nothing confirms it"
+    }
     elseif ($configNetwork -eq $binaryNetwork) {
         Add-Result 'network' 'PASS' "$configNetwork, genesis $binaryGenesis"
     }
