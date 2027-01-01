@@ -1985,7 +1985,10 @@ mod signing_trust_tests {
     ) -> NodeConfig {
         let mut cfg =
             NodeConfig::for_network(&crate::econ_node::public_testnet::profile(), "d").unwrap();
-        assert_eq!(cfg.network, PUBLIC, "the fixture must be a participant network");
+        assert_eq!(
+            cfg.network, PUBLIC,
+            "the fixture must be a participant network"
+        );
         cfg.wallet = Some(WalletSettings {
             encryption: WalletEncryption::None,
             signing,
@@ -2073,7 +2076,9 @@ mod signing_trust_tests {
         // AND IT IS REFUSED, naming the build constant rather than a value they
         // could change.
         match cfg.validate() {
-            Err(ConfigError::BadValue { field, expected, .. }) => {
+            Err(ConfigError::BadValue {
+                field, expected, ..
+            }) => {
                 assert_eq!(field, "wallet.signing");
                 assert!(
                     expected.contains("PARTICIPANT_SIGNING_ACCEPTED")
@@ -2110,7 +2115,9 @@ mod signing_trust_tests {
     fn st807_the_switch_and_its_table_must_travel_together() {
         // The switch with no table.
         match participant_with(Some(SigningTrust::AuthenticatedBoundary), None).validate() {
-            Err(ConfigError::BadValue { field, expected, .. }) => {
+            Err(ConfigError::BadValue {
+                field, expected, ..
+            }) => {
                 assert_eq!(field, "wallet.signing");
                 assert!(
                     expected.contains("[wallet.boundary]"),
@@ -2201,7 +2208,9 @@ mod signing_trust_tests {
         )
         .validate()
         {
-            Err(ConfigError::BadValue { field, expected, .. }) => {
+            Err(ConfigError::BadValue {
+                field, expected, ..
+            }) => {
                 assert_eq!(field, "wallet.signing");
                 assert!(
                     expected.contains("PARTICIPANT_SIGNING_ACCEPTED")

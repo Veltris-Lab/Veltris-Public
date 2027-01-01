@@ -15,7 +15,6 @@
 
 use std::cell::RefCell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::chain::Chain;
 use crate::mempool::Mempool;
@@ -837,14 +836,33 @@ fn flip_first_hex(s: &str) -> String {
     chars.into_iter().collect()
 }
 
-static SCRATCH_COUNTER: AtomicU64 = AtomicU64::new(0);
-
+/// ONE DIRECTORY PER PROCESS AND TAG, EMPTIED RATHER THAN ACCUMULATED.
+///
+/// This used to append a monotonic counter, so every execution created a new
+/// directory and none was ever removed. The `remove_dir_all` below could then
+/// never match anything, because the path had not existed before. At a few
+/// thousand executions that is invisible. At ten million it is not: on
+/// 2027-01-01 both `wallet_json` shards of the M-20 fuzz run died at about 32
+/// minutes with
+///
+///     create scratch dir: Os { code: 28, kind: StorageFull }
+///
+/// after 10,185,603 executions — the runner's disk, filled by this function.
+/// The defect was in the harness, not in anything it was testing, and the cost
+/// was a quarter of a CPU-week of fuzzing that proved nothing.
+///
+/// Dropping the counter makes the existing removal load-bearing: the path is
+/// now the same every time, so each execution starts from an empty directory
+/// and disk use is bounded by one directory per tag. Isolation between
+/// executions is unchanged — that came from emptying the directory, never from
+/// giving it a new name.
+///
+/// This is safe only because each tag is used by exactly one target and once
+/// per execution (`wallet`, `chain`, `index`, `rpcstate`). A second live
+/// directory under one tag within a single execution would now collide, so a
+/// new caller needs a new tag.
 fn scratch_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "vltr_fuzz_{tag}_{}_{}",
-        std::process::id(),
-        SCRATCH_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
+    let dir = std::env::temp_dir().join(format!("vltr_fuzz_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create scratch dir");
     dir
