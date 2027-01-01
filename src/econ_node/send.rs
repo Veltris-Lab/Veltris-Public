@@ -7092,6 +7092,28 @@ impl Node {
         // Checked BEFORE the connection is accepted, so a node that cannot serve
         // does not take a request off the socket and then decline it.
         if !self.send_recovered {
+            // FIRST, THE ONE CASE THAT IS NOT A PENDING JOURNAL.
+            //
+            // A node that has never sent anything has no send directory, and
+            // cycle 19 deliberately does NOT mark recovery complete for an absent
+            // queue: "never mark recovery complete simply because the queue is
+            // absent, replaced, unreadable or partially scanned." That is right,
+            // and taken alone it would deadlock this entry point for the life of
+            // the process -- the directory is created by queueing, and nothing
+            // may be queued until recovery has completed. A first LOCAL send
+            // creates the directory and the next round sweeps it; this does the
+            // same thing explicitly and then lets the sweep decide, rather than
+            // deciding on its behalf.
+            //
+            // A node that does have a journal to account for is unaffected: the
+            // sweep finds it, leaves it unresolved, and the refusal below stands.
+            let dir = send_dir(&self.config.data_dir);
+            ensure_send_dir(&dir).map_err(|e| NodeError::SendQueueUnreadable(e.to_string()))?;
+            // The round's own error is reported by the round; here it is the
+            // state afterwards that decides, and that is read below.
+            let _ = self.process_send_requests(now);
+        }
+        if !self.send_recovered {
             return Err(NodeError::SendRecoveryUnresolved(
                 self.send_recovery_unresolved.clone().unwrap_or_else(|| {
                     "journal recovery has not completed on this node, so no request may be \

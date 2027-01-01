@@ -27731,8 +27731,15 @@ fn m14e2e_one_log_shows_a_transfer_admitted_and_the_same_bytes_refused() {
         .expect("M14E2E: a clean round on an empty queue");
     assert_eq!(
         opening.unresolved, 0,
-        "M14E2E: recovery must be settled before the boundary is asked to serve. {opening:?}"
+        "M14E2E: no journal may be outstanding before the boundary is asked to serve. {opening:?}"
     );
+    // AND THAT IS NOT ENOUGH, which is the thing worth recording here. A clean
+    // round on a node with NO send directory does not mark recovery complete --
+    // cycle 19 refuses to treat an absent queue as a swept one -- so this round
+    // leaves `send_recovered` false. The first hosted run of this control failed
+    // exactly there. `accept_authorized_send` creates the directory and sweeps it
+    // itself for that reason; this round is here to show that the state it acts
+    // on is settled, not to settle it.
 
     // Our own uid, read from a directory we just created rather than from any
     // library: the boundary's verdict is about what the kernel reports, and this
