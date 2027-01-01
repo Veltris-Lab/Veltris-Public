@@ -69,11 +69,20 @@ document requires. Against them:
 - The setting is still not offered on Windows. The two bounded-I/O limits are
   closed (W5001, W5002), and what is missing is the wiring: nothing routes a
   send request through that pipe.
-- A green Windows job does not by itself mean ST805 and ST810 ran. Where the
-  runner's account belongs to Administrators, a file it creates is owned by
-  `BUILTIN\Administrators` and the wallet-privacy control refuses to keep it, so
-  every test calling `Node::init` is blocked there. The Windows job says which
-  of the two happened.
+- A green Windows job **in this focused workflow** does not by itself mean ST805
+  and ST810 ran. Where the runner's account belongs to Administrators, a file it
+  creates is owned by `BUILTIN\Administrators` and the wallet-privacy control
+  refuses to keep it, so every test calling `Node::init` is blocked there. The
+  Windows job says which of the two happened.
+
+  That limitation belongs to this workflow and not to the repository. `ci.yml`'s
+  Windows job solves it properly: it creates an isolated account in `Users` and
+  nothing else, gives it a TEMP whose inheritance is broken and whose owner is
+  that account — which is the condition the wallet control actually checks —
+  and runs every test binary as it. ST805 and ST810 ran and passed there in CI
+  run 53150432140, among 2164 passing tests of the library binary. So the
+  Windows evidence for those two exists; it comes from the full acceptance run,
+  not from this focused one, and this file does not claim otherwise.
 
 ## What these controls found
 
