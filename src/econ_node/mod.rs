@@ -2137,9 +2137,57 @@ fn next_slice(cost: Option<Duration>, left: Duration, cap: u64, remaining: u64) 
         // fall back to the cap rather than to a division by zero.
         Some(c) if c.is_zero() => cap,
         Some(c) => {
+            // PAST THE DEADLINE IS NOT "A LITTLE TIME LEFT", AND THIS USED TO
+            // TREAT IT AS IF IT WERE.
+            //
+            // The `.max(1)` below was unconditional, with the note "always at
+            // least one, so a round that is already over its budget still makes
+            // progress rather than spinning on a zero-size slice". The spin it
+            // guards against cannot happen: `grind_round_with` has ONE caller
+            // for this function and it reads `n == 0` as `return None`, which
+            // ENDS the round -- that is what a deadline is supposed to do. And
+            // a round can never do zero hashes, because the first slice is
+            // taken with `cost == None`, which is the `None` arm above and is
+            // always one hash whatever the time left.
+            //
+            // What the unconditional `.max(1)` did instead was remove the
+            // deadline from the round entirely. Once `left` reached zero every
+            // later slice was one hash, `remaining` was the only thing that
+            // could still return 0, and the round therefore ran to `max_hashes`
+            // no matter how long that took. `grind_round_with`'s own note
+            // claims "a round can exceed its budget by at most the time it had
+            // already spent when it last read the clock, which is under the
+            // budget. That is the 2x the acceptance allowance states, and it
+            // holds for any per-hash cost." It did not hold, and it was not a
+            // property of the schedule at all: the real bound was
+            // `max_hashes * per_hash`.
+            //
+            // `cf152_p7` measured it on hosted Windows in CI run 53150432140 --
+            // an unsuccessful round of 4.229932s against a 2s budget, 38 nonces
+            // at about 111.3ms each. The ramp reaches 18 nonces inside the
+            // budget; the other 20 were ground one at a time AFTER it, which is
+            // the 2.2s of overrun. The operational property at stake is not a
+            // test's tolerance: it is how long a stop request waits behind a
+            // mining node, and before this it waited for the whole round.
+            //
+            // ONLY AN ELAPSED DEADLINE RETURNS ZERO. A round with some time
+            // left but less than one hash's worth still takes its hash, as it
+            // always did -- that overshoot is bounded by one hash and is the
+            // case the doc above describes as the machine's rather than this
+            // code's.
+            //
+            // SAME NONCES, SAME ORDER, SAME TARGET. This moves no threshold and
+            // touches neither the proof-of-work function, the difficulty
+            // policy, the target, the round size, the supply nor the emission
+            // schedule. In release on the public testnet the round is 31 hashes
+            // at 48.9 ms, finishes inside its 2-second budget, and never
+            // reaches this branch: nothing that runs there changes.
+            if left.is_zero() {
+                return 0;
+            }
             let fits = left.as_nanos() / c.as_nanos();
-            // Always at least one, so a round that is already over its budget
-            // still makes progress rather than spinning on a zero-size slice.
+            // At least one while time remains: a slice smaller than a hash is
+            // not a smaller slice, it is no slice.
             u64::try_from(fits).unwrap_or(u64::MAX).max(1)
         }
     };

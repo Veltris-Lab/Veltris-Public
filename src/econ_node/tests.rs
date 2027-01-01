@@ -21019,6 +21019,34 @@ fn sq811_a_failed_answer_is_not_a_measurement_that_nothing_was_signed() {
     // cause instead of presenting as a missing file. NOTHING IS RELAXED: the
     // security assertion below is untouched and still demands that a `Failed`
     // answer is not promoted to a `never-signed` MEASUREMENT.
+    //
+    // AND THE ANSWER UNDER TEST IS BACK-DATED FIRST, WHICH THIS BLOCK USED TO
+    // OMIT. The two preconditions were asserted here but only one of them was
+    // ESTABLISHED: the count was measured and topped up, and the ordering was
+    // left to chance. The listing orders by `(last_write, id)`, request ids are
+    // 128 random bits, and file timestamps tie readily, so on a fast host the
+    // answer's write and the first filler's share a stamp and the tie breaks on
+    // the id. CI run 53150432140 broke exactly that way on `windows-latest`:
+    //
+    //     left:  Some("3c50b43a5a4cc07d12f3daf77f3f3cd8")   <- a filler
+    //     right: Some("bc567e5c769c0d52b74c457c14f6aece")   <- the subject
+    //
+    // `establish_result_cap_prefix` -- which exists because twenty-four tests
+    // need this -- back-dates by an hour for this reason, and its note says why:
+    // back-dating REMOVES the tie rather than making it less likely. Of the
+    // three places in this file that build this precondition inline, this was
+    // the only one that had the assertions without the step that makes them
+    // hold. NOTHING IS RELAXED: both assertions below are unchanged, and a
+    // precondition that is now established rather than hoped for is a stricter
+    // test, not a weaker one.
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(sdir.join(format!("{id}.result")))
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(an_hour_ago))
+        .expect("the answer under test must be made the oldest entry");
+
     let order_now = || -> Vec<String> {
         send_req::Queue::open(&sdir)
             .expect("the send queue must be openable")
@@ -27308,10 +27336,40 @@ fn sd640_the_slice_is_sized_from_the_time_left_not_from_a_constant() {
     // Fewer hashes left than fit in the time: the remaining count wins.
     assert_eq!(next_slice(Some(release), budget, CAP, 7), 7);
 
-    // ALREADY OVER BUDGET, AND STILL ONE. A zero-size slice would spin the
-    // round without ever hashing, which is a livelock wearing the costume of a
-    // deadline check.
-    assert_eq!(next_slice(Some(release), Duration::ZERO, CAP, u64::MAX), 1);
+    // ALREADY OVER BUDGET: NO SLICE, WHICH IS HOW THE ROUND ENDS.
+    //
+    // This asserted 1 until 2027-01-01, with the note "a zero-size slice would
+    // spin the round without ever hashing, which is a livelock wearing the
+    // costume of a deadline check". That spin is not reachable. This function
+    // has one caller, `grind_round_with`, and it reads a zero slice as
+    // `return None` -- the round ENDS rather than spinning. A round also cannot
+    // do zero hashes: the first slice is taken with `cost == None`, the arm
+    // asserted at the top of this test, which is one hash whatever the time
+    // left.
+    //
+    // What the old answer did was remove the deadline from the round: once
+    // `left` hit zero every slice was one hash, so the round ran on to
+    // `max_hashes` regardless of its budget. `cf152_p7` measured the
+    // consequence on hosted Windows in CI run 53150432140 -- 4.229932s against
+    // a 2s budget, 38 nonces at about 111.3ms, of which 20 were ground after
+    // the deadline had passed. A stop request waits behind that.
+    //
+    // THIS IS STRICTER THAN WHAT IT REPLACES, not a relaxed bound: the round
+    // now stops at the first read of the clock past its deadline instead of
+    // continuing to the hash count. The ONE-HASH overshoot for a round that
+    // still has time left but less than a hash's worth of it is unchanged and
+    // is asserted just below.
+    assert_eq!(next_slice(Some(release), Duration::ZERO, CAP, u64::MAX), 0);
+
+    // AND TIME LEFT, BUT LESS THAN ONE HASH OF IT, IS STILL ONE HASH. The line
+    // above must not be read as "anything tight returns zero": only an elapsed
+    // deadline does. 1ms of a 48.9ms hash buys the hash, and the round overruns
+    // by at most that one hash, which is the machine's limit and not this
+    // schedule's.
+    assert_eq!(
+        next_slice(Some(release), Duration::from_millis(1), CAP, u64::MAX),
+        1
+    );
 
     // A hash too fast to measure must not divide the budget.
     assert_eq!(next_slice(Some(Duration::ZERO), budget, CAP, u64::MAX), CAP);
