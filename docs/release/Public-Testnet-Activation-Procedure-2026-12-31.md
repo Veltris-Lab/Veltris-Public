@@ -49,34 +49,79 @@ The onion identity and node key are the one asset for which no second copy
 exists anywhere. If this is lost the advertised address changes and every
 published bootstrap reference becomes wrong.
 
-- [ ] encrypted backup written
-- [ ] backup **restored into a scratch directory and the identity compared**, not
+- [x] encrypted backup written
+- [x] backup **restored into a scratch directory and the identity compared**, not
       merely listed. A file of the right size is not a backup.
-- [ ] the backup is on a second physical medium
+- [x] the backup is on a second physical medium
 
-**Status: NOT DONE.** Requires the owner. It is step 1–2 of the recovery
-session, deliberately ahead of everything else.
+**Status: PASS, 2026-12-31, step 1 of the recovery session.** The ciphertext
+hashes to the `sha256(cipher)` its own manifest records, and the decrypted
+plaintext hashes to
+`ce326e6d02913ac62b0f4e5d402d5b37fd189c01800bdcb959fca60d99c365d2`, equal to the
+manifest's recorded `sha256(plain)`. The plaintext was piped straight into
+`sha256sum` and never written to disk. Two physical copies — the host and the
+external medium — re-verified byte-identical two months on.
+
+**What it still does not establish, and this matters for G9.** That the identity
+on the backup is the identity the historical bootstrap is *still running*. The
+backup is from 2026-11-05 and the comparison against the live
+`/var/lib/tor/veltris-bootstrap` has not been made, because that needs the VM
+started, which the owner holds. If the live identity has drifted, the published
+address is wrong — so this comparison belongs in the activation session, before
+any address is published.
 
 ### G2 — The wallet is backed up and the backup restores
 
 Separately from G1 and separately from G3. Verifying one has never been
 verification of another.
 
-- [ ] encrypted wallet backup written
-- [ ] restored into a scratch directory and the address compared
-- [ ] on a second physical medium
+- [x] encrypted wallet backup written
+- [x] restored into a scratch directory and the address compared
+- [x] on a second physical medium
 
-**Status: NOT DONE.** Requires the owner (passphrase). The passphrase is never
-collected, stored or printed.
+**Status: PASS, 2026-12-31, steps 2–3 of the recovery session.** The backup
+decrypts to 165 bytes hashing to
+`3aa8b26b2d60571314ed48f030c21b0b603ab6fea6c163a74369f2b3f6c453f1`, and it is
+the *right* wallet rather than merely a wallet: its address decodes to a version
+byte plus 32 bytes, and those 32 bytes are the recipient commitment in the
+height-1 coinbase output and in the single UTXO. The 100 VLTR this network has
+ever issued is spendable by it. The owner entered the passphrase; it was never
+collected, stored or printed, and the plaintext was piped straight into a
+comparison rather than written out.
+
+One gap closed in passing: the wallet backup had no recorded plaintext
+fingerprint where the identity backup did, so a restore could be checked for size
+and parsing but not matched against anything. That fingerprint is now recorded.
 
 ### G3 — The historical blockchain data is backed up and the backup restores
 
-- [ ] the chain directory archived
-- [ ] the archive opened, and the **genesis and tip hashes read back out of it**
+- [x] the chain directory archived
+- [x] the archive opened, and the **genesis and tip hashes read back out of it**
       and compared with the table above
 
-**Status: NOT DONE.** Does not require the owner for the archive step; does
-require the second medium.
+**Status: PASS, 2026-12-31, steps 4–6 of the recovery session.** Archive 20,480
+bytes, sha256 `3d2f13ed…4747a98`, checksummed three times by two machines and
+agreeing. `verify-chain` exited 0 against the archive's contents — bodies
+VERIFIED, economics VERIFIED — reading back
+
+| | from the archive | the table above |
+| --- | --- | --- |
+| genesis | `005f52bb…05a0ab` | matches |
+| height | 1 | matches |
+| tip | `00a316c1…66a8e5d0` | matches |
+| issuance | 10,000,000,000 stardust = 100 VLTR | matches |
+
+The archive carries the complete block bodies, the header chain, the persisted
+UTXO state and the chain metadata, and **no** wallet, key, passphrase or Tor
+identity — `wallet.vwlt` was in the source directory and is deliberately not in
+the archive.
+
+**The third backup location was not re-verified.** The in-VM copy under
+`/home/veltris/launchrep` stands on its 2026-11-02 record, not on evidence from
+2026-12-31, because the VM was shut down before it could be hashed and the owner
+directed that it not be restarted for that alone. A recorded gap, not an
+oversight: two independent copies are verified and the wallet is proven correct
+against the chain.
 
 ### G4 — Rollback readiness
 
@@ -161,6 +206,21 @@ one, and the release must not ship an address that is wrong.
 key exists, and generating one is not authorized. Until then the bundle ships
 `SHA256SUMS.txt.UNSIGNED` and says so.
 
+**Where the address goes is now decided and shipped empty.**
+`deploy/public-testnet/node.community.toml` is the participant configuration for
+this network — added 2027-01-02, because until then every profile `install-node`
+selects by name was on `veltris-private-testnet-1` and a participant had nothing
+to install. Its `peers` list is empty and its header says why at length: there is
+no published authenticated bootstrap, `DEFAULT_SEEDS` is empty by design, and a
+fabricated address would be worse than none. The Windows install check asserts
+the health gate still reports "no peers and no seeds", so the first real address
+cannot be added silently — it fails that control until somebody updates it
+deliberately.
+
+So G9 reduces to two owner acts: put the verified bootstrap address into that
+file, and publish the key or keep the `UNSIGNED` notice. Nothing else about it is
+outstanding.
+
 ---
 
 ## 2. Order of operations
@@ -169,11 +229,32 @@ The order matters and is not arbitrary: **every backup gate precedes every
 step that touches the historical environment.**
 
 1. G1, G2, G3, G4 — all four backups and the rollback path. Owner present.
-2. Verify each restore *separately*. Three verifications, not one.
+   **G1, G2 and G3 are now done and separately verified (2026-12-31).** What is
+   left in this step is G4, the rollback path, and the one comparison G1 could
+   not make: whether the backed-up identity is still the one the live bootstrap
+   runs.
+2. Verify each restore *separately*. Three verifications, not one. **Done** —
+   and the log says in terms that verification of one was never taken as
+   verification of another.
 3. Only then: configure the bootstrap from the restored data. Mining off (G6).
-4. Start it. Verify G7 from the node's own surface.
-5. Publish the address and the checksums (G9).
-6. Invite participants. G8 is satisfied by one of them, or it is not satisfied.
+4. Start it. Verify G7 from the node's own surface — `/status` answering with the
+   recorded network and genesis, not a port accepting a connection.
+5. Put the bootstrap's verified address into
+   `deploy/public-testnet/node.community.toml` and rebuild the participant
+   bundles from that commit. The address ships *inside* the configuration a
+   participant installs; an address that only exists in a web page is an address
+   a participant has to type correctly.
+6. Sign, or do not, and say which (G9). If signing: the key is the owner's to
+   generate — `minisign -G -E` on 2.x, `minisign -G` on 0.x/1.x
+   ([Release-Authentication.md](Release-Authentication.md) §7 has the version
+   table and the reason) — and before it is used it gets the same treatment the
+   three assets above just got: an encrypted backup, a restore into a scratch
+   location, a recorded fingerprint, and a second physical medium. A signing key
+   with no verified backup is one failed disk away from an unmaintainable
+   release line. **No production key is generated here and no passphrase is ever
+   requested in conversation.**
+7. Publish the address and the checksums (G9).
+8. Invite participants. G8 is satisfied by one of them, or it is not satisfied.
 
 Steps 1 and 2 do not start the historical bootstrap VM. Nothing in this
 procedure starts `Veltris-Debian13`, and `Veltris-Node-B` stays in its saved
@@ -207,10 +288,18 @@ move between machines that are not the same machine, and that a participant can
 join without compiling anything.
 
 It would **not** establish independent security review (M-11), independent
-operators (M-22), sustained operation (now a maturity milestone), fuzz coverage
-(M-20), or participant transaction signing (M-14). It would not make the
-software safe to hold value. Those are tracked in the
-master acceptance register, which is held outside this repository, and the
-amendment did not close any of them.
+operators (M-22), sustained operation (now a maturity milestone), or participant
+transaction signing (M-14). It would not make the software safe to hold value.
+Those are tracked in the master acceptance register, which is held outside this
+repository, and the amendment did not close any of them.
+
+**M-20 is no longer on that list, and is not yet off it either.** The qualifying
+fuzz run is complete — 613,336 CPU-seconds measured against a 604,800-second
+CPU-week, 46 of 46 shards, 23 targets, 17,943,222,179 executions, zero crashes
+and zero harness faults, verdict PASS
+([M-20-Fuzz-Week-Evidence-2027-01-01.md](M-20-Fuzz-Week-Evidence-2027-01-01.md)).
+Its one outstanding requirement is the word *published* in its acceptance
+condition, and publication is the owner's authorization, not a technical step.
+Activation would not change that either way.
 
 Mainnet remains `mainnet_launchable: false`.
