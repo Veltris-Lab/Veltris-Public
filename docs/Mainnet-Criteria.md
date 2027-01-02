@@ -269,6 +269,17 @@ here.
 | **M-21** | **Consensus regression suite green and enforced** | `tests/consensus_lockdown.rs` passes in CI, and CI **fails the build** on any change to it without a governance reference |
 | **M-22** | **Public testnet run at scale** | The public testnet has run ≥90 consecutive days with ≥10 independent operators, surviving at least one reorg, one upgrade, and one seed outage |
 
+M-20's published CPU-week run is
+[M-20: the qualifying fuzz run, 2027-01-01](release/M-20-Fuzz-Week-Evidence-2027-01-01.md),
+with the accounting it turns on preserved at
+[release/evidence/M-20-RUN-ACCOUNTING-53078924441.txt](release/evidence/M-20-RUN-ACCOUNTING-53078924441.txt).
+How much of the criterion each instrument actually satisfies, and why
+`fuzz-smoke` contributes none of it, is in
+[M-20 — how much of the CPU-week is already satisfied](release/M-20-Fuzzing-Accounting-2026-12-31.md).
+These are pointers to evidence. The requirement above is unchanged, and the
+"14 targets" it names is the stale figure the accounting document explains; the
+run covers 23.
+
 ### Operations
 
 | ID | Requirement | Done when |

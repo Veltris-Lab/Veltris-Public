@@ -14,3 +14,10 @@ deploy/testnet/linux/*.conf  text eol=lf
 # manifest line would fail on a fresh clone, making the manifest a claim that
 # only holds on the machine that wrote it. PowerShell and node read LF fine.
 harness/**    text eol=lf
+
+# Preserved CI receipts are published WITH their sha256, so the bytes a reader
+# hashes must be the bytes CI wrote. Without a rule here a Windows checkout
+# turns this file's 28 LFs into CRLFs, its digest changes, and the published
+# hash becomes a claim that only holds on Linux -- the same trap as the harness
+# manifest above. These files are never executed; LF costs nothing.
+docs/release/evidence/*.txt  text eol=lf

@@ -1,0 +1,28 @@
+M-20 CPU-WEEK FUZZ RUN ACCOUNTING
+
+commit            09df4f258aeb4cfa14fdffba6a4f9a7ec69f1475
+run               53078924441
+shards expected   46
+shards reporting  46
+budget planned    607200 CPU-seconds
+budget requested  607200 CPU-seconds by reporting shards
+budget MEASURED   613336 CPU-seconds actually spent fuzzing
+CPU-week          604800 CPU-seconds
+executions        17943222179
+shards crashing   0
+shards w/ harness fault 0 (disk or memory exhausted: NOT a finding)
+shards not green  0
+verdict           PASS
+
+A missing shard is counted as NOT covered, and a shard that
+stopped early counts only the seconds it actually ran. The
+verdict is PASS only when every expected shard reported, none
+crashed, none hit a harness fault, none exited non-zero, and the
+MEASURED budget reaches a CPU-week.
+
+A harness fault is an exhausted runner, not a defect in Veltris.
+It still fails the run, because fuzzing that did not happen has
+not happened, but it must not be reported as a crash.
+
+This covers the fuzz targets present at the commit above. It is
+not a human security review and does not satisfy M-11.
