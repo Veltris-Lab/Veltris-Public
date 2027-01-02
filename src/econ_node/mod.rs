@@ -329,8 +329,15 @@ impl core::fmt::Display for NodeError {
             NodeError::Hardening(what) => write!(f, "the hardening bounds are unusable: {what}"),
             NodeError::BadPeer(entry) => write!(
                 f,
-                "`{entry}` is not a usable peer address. Use `host:port`, or a \
-                 bare host to accept this node's own default ports."
+                // The same correction as ConfigError::BadAddress in config.rs, and
+                // for the same measured reason: only a literal IP parses here, so
+                // "host" sends a reader to try a DNS name and get this message
+                // again. Both copies say IP now; if one is ever changed, change
+                // the other, because an operator sees whichever fires first.
+                "`{entry}` is not a usable peer address. Use `IP:port`, or a bare \
+                 IP address to accept this node's own default ports. Names are not \
+                 resolved, so `localhost` and DNS hostnames are refused here too, \
+                 and a `.onion` address needs a build with Tor support."
             ),
             NodeError::Payout { detail, network } => write!(
                 f,

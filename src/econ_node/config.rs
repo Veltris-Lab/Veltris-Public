@@ -102,9 +102,25 @@ impl core::fmt::Display for ConfigError {
             } => write!(f, "`{field}` is `{got}`, but it must be {expected}"),
             ConfigError::BadAddress { field, got } => write!(
                 f,
+                // "host" SENT READERS TO A DEAD END. Measured 2027-01-02 against
+                // the accepted release build: `bootstrap.example:29444` and
+                // `localhost:29444` are both refused by this very message, because
+                // the parse is `str::parse::<SocketAddr>` and resolves no names.
+                // Only a literal IP works, so the message now says IP. An
+                // operator who reads "host" tries a DNS name, gets this same
+                // refusal, and has been told nothing.
+                //
+                // The second sentence is here because the difference is not
+                // cosmetic: a bare IP is dialled for blocks AND relay, while
+                // `IP:port` is dialled for blocks only (the node warns about it
+                // separately). A bootstrap published as `IP:port` leaves
+                // participants able to synchronise and unable to send.
                 "`{field}` contains `{got}`, which is not an address. Use \
-                 `host:port` (for example `203.0.113.4:28444`), or a bare host \
-                 to accept this node's own default ports."
+                 `IP:port` (for example `203.0.113.4:28444`), or a bare IP \
+                 address to accept this node's own default ports -- names are \
+                 not resolved, so `localhost` and DNS hostnames are refused \
+                 here too. A bare IP is used for transaction relay as well as \
+                 for blocks; `IP:port` is used for blocks only."
             ),
         }
     }
