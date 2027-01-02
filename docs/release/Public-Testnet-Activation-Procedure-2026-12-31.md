@@ -116,8 +116,9 @@ UTXO state and the chain metadata, and **no** wallet, key, passphrase or Tor
 identity — `wallet.vwlt` was in the source directory and is deliberately not in
 the archive.
 
-**The third backup location was not re-verified.** The in-VM copy under
-`/home/veltris/launchrep` stands on its 2026-11-02 record, not on evidence from
+**The third backup location was not re-verified.** The in-VM copy, in the
+service account's own `launchrep` directory, stands on its 2026-11-02 record,
+rather than on evidence from
 2026-12-31, because the VM was shut down before it could be hashed and the owner
 directed that it not be restarted for that alone. A recorded gap, not an
 oversight: two independent copies are verified and the wallet is proven correct
@@ -128,10 +129,94 @@ against the chain.
 Before the bootstrap is started at all, there is a documented, tested way back
 to the exact state it is in now.
 
-- [ ] the pre-activation state captured
-- [ ] the restore path exercised once
+- [x] the pre-activation state captured — the chain archive of 2026-12-31,
+      `sha256:3d2f13edd80850a4702345c0d4f381bbe0fa7184c0295a026339c24be4747a98`
+- [x] **the restore path exercised, 2027-01-02, and it passed.** Not a hash
+      check this time: the archive was copied (the original never opened for
+      writing), extracted into an empty directory, and the accepted release
+      build was pointed at the result. It read the restored data as a chain:
 
-**Status: NOT DONE.**
+      network    veltris-public-testnet-1
+      genesis    005f52bb…fce05a0ab
+      height     1 tip 00a316c1…d66a8e5d0
+      issuance   10000000000 stardust
+      bodies     VERIFIED -- record CRC, header and body decode, Merkle root
+                 bound to the header, key equal to the recomputed PoW hash
+      economics  VERIFIED -- replaying the active branch from genesis
+                 reproduces the persisted UTXO state, the recorded issuance
+                 and the tip linkage
+
+      Exit 0, on Windows, from the backup alone, with nothing written. The
+      earlier verification established that the archive hashes to its manifest;
+      this one establishes that the archive **is usable as a replacement**,
+      which is the only property a rollback actually needs.
+
+**Status: PASS for the data. See G4b — the configuration does not restore the
+same way, and that is a separate finding.**
+
+**The rollback procedure itself**, in order, once the VM is authorized:
+
+1. Before anything starts: a VirtualBox snapshot of the bootstrap VM, taken
+   powered off. That is the rollback for everything the archive does not cover.
+2. The archive above, already on the external medium, already restore-tested.
+3. To roll back: restore the snapshot. If the snapshot is unusable, create a
+   fresh data directory and extract the archive into it — the step just
+   exercised — then apply G4b's configuration note before starting a node on it.
+4. Verify the rollback the way G4 was verified: `verify-chain` against the
+   restored directory must print the recorded genesis, height 1 and that tip.
+   A rollback that is not verified is a hope.
+
+Nothing in steps 1–4 needs the owner except authorizing the VM to be touched.
+
+### G4b — The historical configuration does not load in the accepted release build
+
+Found 2027-01-02 while exercising G4, and it is the answer to "confirm
+compatibility with the historical chain **and configuration**".
+
+The restored `node.toml` is the bootstrap's own, and the accepted release build
+**refuses it outright**:
+
+    error: node.toml is not valid for this build:
+    TOML parse error at line 60, column 2
+       |
+    60 | [tor.dial]
+       |  ^^^
+    unknown field `tor`, expected one of `network`, `data_dir`, `peers`,
+    `relay_peers`, `seeds`, `services`, `mining`, `hardening`, `log_level`,
+    `wallet`
+
+So the two halves differ and must not be conflated:
+
+| | restores into the accepted release build |
+|---|---|
+| the historical **chain** | **yes** — G4, verified twice over |
+| the historical **node.toml** | **no** — rejected before the chain is opened |
+
+`[tor.dial]` and `[tor.ingress]` exist only in a build compiled with
+`--features experimental-ap1`. The accepted release build has no `tor` key at
+all, so this is not a value being out of range; the table does not exist in its
+schema.
+
+**This is a decision, not a defect, and it is the owner's:**
+
+- **Option A — run the bootstrap on the accepted release build**, with a
+  restoration `node.toml` that carries the historical settings minus the two
+  `[tor]` tables. The Tor admission ingress is then not in force. Note that the
+  advertised onion was already recorded as unreachable (SOCKS5 reply `0x04`), so
+  this removes a facility that was configured and not working.
+- **Option B — run it on an `experimental-ap1` build**, which loads the file as
+  written and keeps the ingress. That build is not the accepted release shape,
+  and activating it would mean running the public bootstrap on a configuration
+  no acceptance run covers.
+
+**Recommendation: A**, with the historical file preserved verbatim beside the
+restoration config rather than edited. The standing instruction is never to
+delete the Tor sections, and nothing here deletes them: the test kept the
+original as `node.toml.HISTORICAL-PRESERVED` and wrote the release-shaped file
+beside it, which is exactly the shape the restoration should take.
+
+What Option A does **not** do is give participants a reachable address. That is
+G9 and M-23, and it is unchanged by this finding.
 
 ### G5 — The release carries the right genesis, and this is read from the binary
 
@@ -228,11 +313,15 @@ outstanding.
 The order matters and is not arbitrary: **every backup gate precedes every
 step that touches the historical environment.**
 
-1. G1, G2, G3, G4 — all four backups and the rollback path. Owner present.
-   **G1, G2 and G3 are now done and separately verified (2026-12-31).** What is
-   left in this step is G4, the rollback path, and the one comparison G1 could
-   not make: whether the backed-up identity is still the one the live bootstrap
-   runs.
+1. G1, G2, G3, G4 — all four backups and the rollback path. **All four are now
+   done**: G1, G2 and G3 separately verified 2026-12-31, and G4's restore path
+   exercised 2027-01-02 against the accepted release build. What is left in this
+   step is **only** the one comparison G1 could not make — whether the backed-up
+   identity is still the one the live bootstrap runs — and that one needs the VM,
+   so it belongs to the owner session rather than to the preparation.
+   **G4b is new and must be read before step 3:** the historical `node.toml`
+   does not load in the accepted release build, and which build runs the
+   bootstrap is an owner decision with a recommendation.
 2. Verify each restore *separately*. Three verifications, not one. **Done** —
    and the log says in terms that verification of one was never taken as
    verification of another.
@@ -244,15 +333,16 @@ step that touches the historical environment.**
    bundles from that commit. The address ships *inside* the configuration a
    participant installs; an address that only exists in a web page is an address
    a participant has to type correctly.
-6. Sign, or do not, and say which (G9). If signing: the key is the owner's to
-   generate — `minisign -G -E` on 2.x, `minisign -G` on 0.x/1.x
-   ([Release-Authentication.md](Release-Authentication.md) §7 has the version
-   table and the reason) — and before it is used it gets the same treatment the
-   three assets above just got: an encrypted backup, a restore into a scratch
-   location, a recorded fingerprint, and a second physical medium. A signing key
-   with no verified backup is one failed disk away from an unmaintainable
-   release line. **No production key is generated here and no passphrase is ever
-   requested in conversation.**
+6. Sign, or do not, and say which (G9). **The key already exists** — generated
+   offline 2026-10-22, Ed25519, key id `83ACBAA8E2C3BE91`, with a paper backup
+   whose restore test passed; see
+   [Release-Authentication.md](Release-Authentication.md) §3, *The signing
+   identity*. **There is no generation step and generating a replacement would
+   orphan that backup.** What is outstanding is custody — moving the encrypted
+   secret to owner-controlled removable media, separating the two paper sheets,
+   and publishing the public key — and that is the whole of step 6.
+   **No production key is generated here and no passphrase is ever requested in
+   conversation.**
 7. Publish the address and the checksums (G9).
 8. Invite participants. G8 is satisfied by one of them, or it is not satisfied.
 
