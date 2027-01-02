@@ -38,9 +38,30 @@ sha256sum -c SHA256SUMS.txt
 
 ```powershell
 # Windows, next to the archive
-$want, $file = (Get-Content SHA256SUMS.txt) -split '\s+', 2
-if ((Get-FileHash $file.Trim() -Algorithm SHA256).Hash.ToLower() -eq $want) { "OK $file" }
+Get-Content SHA256SUMS.txt | ForEach-Object {
+    $hash, $name = $_ -split '\s+', 2
+    $name = $name.Trim().TrimStart('*')
+    $have = (Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash.ToLower()
+    if ($have -eq $hash) { "OK       $name" } else { "MISMATCH $name" }
+}
 ```
+
+It must print `OK` for **every** line and `MISMATCH` for none.
+
+> **The earlier version of this snippet was wrong, and wrong in the worst way.**
+> It read `$want, $file = (Get-Content SHA256SUMS.txt) -split '\s+', 2`, which
+> assumed the manifest had exactly one line. From 2027-01-02 it has two — the
+> archive and the `UNSIGNED` notice — so `-split` flattened both lines into one
+> array, `$file` became three elements, `Get-FileHash` threw on the element that
+> was a hash rather than a filename, **and the comparison still printed `OK`**. A
+> verification step that shows a red error and the word OK is worse than one that
+> simply fails. Measured and replaced 2027-01-02.
+>
+> Two details the replacement handles and the old one did not: the manifest may
+> carry a `*` before the filename (`sha256sum`'s binary-mode marker, which the
+> Windows manifest has and the Linux one does not — `sha256sum -c` ignores the
+> difference, `Get-FileHash` does not), and `-LiteralPath` stops that `*` being
+> read as a wildcard.
 
 ## 2. Check the signature on the manifest, if there is one
 
