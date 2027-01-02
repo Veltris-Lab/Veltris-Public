@@ -130,7 +130,15 @@ select it; the method does not depend on one package version. The version that
 generates the real key is recorded at F2 ([Release-Checklist.md](Release-Checklist.md)
 §F), and the same tool signs and verifies every release after it.
 
-No key exists yet: selecting the tool generates nothing. The tooling exists
+**A correction, 2027-01-02. This document said "No key exists yet" here and
+again in §7, and that has been wrong since 2026-10-22.** The production signing
+identity was generated that day and is recoverable; what is outstanding is
+custody, not creation. See *The signing identity* below. The sentence mattered
+because §7 then listed key generation as the owner's next step, and following it
+would have created a second identity for no reason — orphaning a paper backup
+whose restore test has already passed.
+
+Selecting the tool generates nothing. The tooling exists
 (2026-10-05): `scripts/package-testnet.sh` writes the release manifest
 `SHA256SUMS.txt` (the archive's checksum) with a `SHA256SUMS.txt.UNSIGNED`
 marker, and `scripts/sign-release.sh` performs F3 — and checks F4 with the
@@ -142,6 +150,48 @@ exercises those refusals. The exact commands are
 in the checklist's section F; [Custody.md](Custody.md) §2 governs where the key
 is made and kept. `scripts/check-private-keys.sh` refuses minisign secret keys,
 by their contents, in a public snapshot and in a release bundle.
+
+### The signing identity
+
+Generated 2026-10-22, offline. Public facts only; nothing below names a path, a
+medium or a machine.
+
+| | |
+|---|---|
+| key id | `83ACBAA8E2C3BE91` |
+| algorithm | **Ed25519** |
+| generated with | minisign **0.12** |
+| recoverable from | a handwritten Base32 paper backup, re-entered from paper and verified |
+| restore test | **PASS** — the restored key signed, and the signature verified against the original public key |
+| secret key at rest | password-encrypted, and the password has never been entered into, stored by, or passed to anything in this repository |
+
+The encrypted secret key's storage medium was re-verified on **2027-01-02**: its
+SHA-256 is byte-for-byte the value recorded when the key was created in October.
+Nothing has altered it.
+
+**What this means for signing, concretely: there is no generation step.** The
+version table in §7 is for generating a *new* key and does not apply to this one.
+Because it is Ed25519 and was made by minisign 0.x, it is already the type the
+published verification command expects, on every minisign version — it cannot
+fall into the minisign 2.0 SLH-DSA trap described in §7, because that trap is in
+generation, not in signing. A minisign 2.x build signs with it unchanged.
+
+**What is NOT done, and it is the whole of what is left:**
+
+1. **Custody.** [Custody.md](Custody.md) §2 clauses 1 and 5 are not satisfied:
+   the encrypted secret still lives in the normal environment rather than only on
+   owner-controlled removable media, and the signing session has not been run
+   with the normal environment shut down.
+2. **Backup dispersal.** The paper backup is verified but its two sheets are not
+   yet in separate physical locations, so one accident still reaches both.
+3. **Publication of the public key**, which has not happened and is an owner
+   decision, not a file change. No page in this repository carries the public key
+   string. [Verifying-Downloads.md](Verifying-Downloads.md) §2 is deliberately
+   written to take it inline from the release notes rather than from beside the
+   download.
+
+None of the three is a defect in the key, and none of them is work this
+repository can do.
 
 ### The two-tier verification path
 
@@ -214,11 +264,12 @@ signing means trusting the download host.
 | metric | status |
 |---|---|
 | M2.4 — ≥3 alternatives evaluated with custody burden and verifier friction | **met** — five, in §2 |
-| M2.5 — the verification command runs on a machine holding no project artifacts, exit 0 | **partly met.** Tier 1 is demonstrated in the milestone report against a clean directory. **Tier 2 is blocked on external resource 4**, the signing identity, which is the project owner's to generate. The tool is selected (minisign, §3); no key exists |
+| M2.5 — the verification command runs on a machine holding no project artifacts, exit 0 | **partly met.** Tier 1 is demonstrated in the milestone report against a clean directory. **Tier 2 is blocked on custody, not on the identity.** The key exists and is recoverable (§3, *The signing identity*); what is missing is a signing session run under [Custody.md](Custody.md) §2 and the publication of the public key. Corrected 2027-01-02; this row previously read "no key exists" |
 | M2.6 — rotation and compromise procedures as numbered steps | **met** — §5, and [Custody.md](Custody.md) §2 |
 
 The signing identity is not generated on the owner's behalf. A signing key
-someone else created is not a signing key.
+someone else created is not a signing key. It was generated by the owner,
+offline, on 2026-10-22.
 
 ### What is waiting on the owner, and what is ready for them
 
@@ -245,7 +296,15 @@ Ready, needing no key:
 Waiting on the owner, in order:
 
 1. install minisign on the signing machine
-2. **Check the version first — the correct command differs, and the wrong one
+2. ~~generate the key~~ — **not required: the key already exists** (§3, *The
+   signing identity*). Generating a second identity would orphan a paper backup
+   whose restore test has passed, and would mean publishing a different public
+   key. The rest of this step is kept because it is the procedure for the day a
+   key genuinely must be made — after a compromise (§5), or if the project ever
+   moves to SLH-DSA — and because the version trap it describes is real and was
+   nearly shipped. **Skip it for the current key.**
+
+   **Check the version first — the correct command differs, and the wrong one
    fails outright.** Run `minisign -v`, then:
 
    | installed version | generate the key with |
@@ -292,11 +351,16 @@ Waiting on the owner, in order:
    so a key of the wrong type cannot produce a release that looks authenticated
    and is not.
 3. put the public key where it will be published, and the secret key under
-   [Custody.md](Custody.md) §2
+   [Custody.md](Custody.md) §2 — for the existing key this means **moving** the
+   encrypted secret to owner-controlled removable media and separating the two
+   paper sheets, not creating anything
 4. run the signing step on a built bundle, which verifies before accepting
 5. F4: verify on a machine holding no project artifacts
 
-Only step 2 cannot be prepared or rehearsed on the owner's behalf.
+Step 2 is the only one that cannot be prepared or rehearsed on the owner's
+behalf — and for the current key it does not need to be run at all. That leaves
+**custody and publication** as the whole of what is outstanding, and both are
+owner actions by design rather than by omission.
 
 ---
 
