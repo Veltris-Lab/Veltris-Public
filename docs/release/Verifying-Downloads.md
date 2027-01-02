@@ -65,6 +65,14 @@ fetched from where the archive was fetched is no better than the archive.
 The `UNSIGNED` notice is itself listed in `SHA256SUMS.txt`, so deleting it to
 make a bundle look signed leaves the manifest failing its own check in step 1.
 
+> **True from 2027-01-02 onward, and not before.** Measured in the shipped
+> artifacts of run `53207730333`, the manifest beside each archive held exactly
+> one line — the archive — on **both** platforms, so the notice next to it was
+> covered by nothing and could be deleted without any check failing. Both
+> packagers now add the notice's own digest and verify the manifest before the
+> bundle is published. A bundle built before that date does not have this
+> protection, whatever this page said at the time.
+
 **Veltris releases are not yet signed with a production key.** Published bundles
 carry the `UNSIGNED` notice today; see
 [Release-Authentication.md](Release-Authentication.md). Until that changes, step

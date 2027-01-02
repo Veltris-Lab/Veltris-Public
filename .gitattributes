@@ -22,3 +22,25 @@ scripts/deployment-files.txt  text eol=lf
 # manifest line would fail on a fresh clone, making the manifest a claim that
 # only holds on the machine that wrote it. PowerShell and node read LF fine.
 harness/**    text eol=lf
+
+# Preserved CI receipts and release manifests are published WITH their sha256, so
+# the bytes a reader hashes must be the bytes CI wrote. Without a rule here a
+# Windows checkout turns their LFs into CRLFs, every digest changes, and the
+# published hash becomes a claim that only holds on Linux -- the same trap as the
+# harness manifest above. These files are never executed; LF costs nothing.
+# (This rule is already on `main`, added with the M-20 receipt; it is repeated
+# here so the two branches do not disagree when this one lands.)
+docs/release/evidence/*.txt          text eol=lf
+
+# PRESERVED RELEASE MANIFESTS ARE BYTES, NOT TEXT, AND THE RULE ABOVE WOULD
+# DESTROY THE EVIDENCE.
+#
+# These are the manifests a release actually shipped, kept so the digests
+# published beside them can be checked. One of them -- the Windows manifest of
+# run 53207730333 -- contains exactly one CRLF among fifty-eight lines, and THAT
+# CRLF IS THE DEFECT IT RECORDS (see Participant-Packages-53207730333.md). With
+# `text eol=lf` git would normalise that CRLF to LF on `add`, silently erasing
+# the thing the file exists to preserve and changing its digest. `-text` means
+# no conversion in either direction, which is the only correct setting for bytes
+# kept for their own sake.
+docs/release/evidence/participant-packages-*/**   -text

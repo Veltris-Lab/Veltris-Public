@@ -496,6 +496,26 @@ is intact (tier 1, integrity); it says nothing about who produced it.
 An authenticated release has SHA256SUMS.txt.minisig, made with the project's
 published key (docs/release/Release-Authentication.md), and no UNSIGNED file.
 EOF
+# THE NOTICE HAS TO BE COVERED BY THE MANIFEST IT QUALIFIES.
+#
+# Verifying-Downloads.md section 2 tells a downloader: "The UNSIGNED notice is
+# itself listed in SHA256SUMS.txt, so deleting it to make a bundle look signed
+# leaves the manifest failing its own check in step 1." Measured in the shipped
+# artifacts of run 53207730333, that was NOT TRUE here: SHA256SUMS.txt held
+# exactly one line -- the archive -- so the notice beside it was covered by
+# nothing and could be deleted without any check failing.
+#
+# ONLY WHEN NOTHING WILL BE SIGNED. sign-release.sh removes the notice on
+# success (its `rm -f -- "$unsigned"`), so a manifest that listed it would,
+# on a SIGNED release, name a file that no longer exists and fail its own
+# check -- turning a fix for unsigned releases into a defect in signed ones.
+# The signing path is left exactly as it was: one line, notice removed.
+if [ -z "$sign_key" ]; then
+    (cd "$out_dir" && sha256sum SHA256SUMS.txt.UNSIGNED >>SHA256SUMS.txt)
+    # Prove it rather than restate it: the manifest must verify both its lines,
+    # which is the check a participant is actually told to run.
+    (cd "$out_dir" && sha256sum -c --quiet SHA256SUMS.txt)
+fi
 # The archive itself, decompressed, gets the same scan: tar headers are text.
 gzip -dc "$archive" >"$work/bundle.tar"
 "$root/scripts/check-artifact-privacy.sh" "${identity[@]}" "$work/bundle.tar" >"$work/privacy-tar" 2>&1 ||

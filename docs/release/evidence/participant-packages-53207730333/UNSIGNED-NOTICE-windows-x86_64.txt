@@ -1,0 +1,7 @@
+This release is NOT authenticated.
+
+SHA256SUMS.txt has no signature yet. Checking it proves only that the
+archive is intact (tier 1, integrity); it says nothing about who
+produced it. An authenticated release has SHA256SUMS.txt.minisig, made
+with the project's published key (docs/release/Release-Authentication.md),
+and no UNSIGNED file.

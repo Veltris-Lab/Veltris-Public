@@ -533,6 +533,24 @@ jobs:
           with the project's published key (docs/release/Release-Authentication.md),
           and no UNSIGNED file.
           EOF
+          # THE NOTICE HAS TO BE COVERED BY THE MANIFEST IT QUALIFIES.
+          #
+          # Verifying-Downloads.md section 2 tells a downloader: "The UNSIGNED
+          # notice is itself listed in SHA256SUMS.txt, so deleting it to make a
+          # bundle look signed leaves the manifest failing its own check in step
+          # 1." Measured in the shipped artifacts of run 53207730333, that was
+          # NOT TRUE of this manifest on either platform: both outer manifests
+          # held exactly one line -- the archive -- so the notice beside them was
+          # covered by nothing and could be deleted without any check failing.
+          #
+          # One line fixes it, and it has to come after the notice is written,
+          # because it hashes it. When signing is authorized the notice is
+          # removed and this line is never reached, so a signed release carries
+          # no stale entry.
+          sha256sum SHA256SUMS.txt.UNSIGNED >>SHA256SUMS.txt
+          # And prove the claim rather than restate it: the manifest must now
+          # verify BOTH its lines, which is the check a participant is told to run.
+          sha256sum -c --quiet SHA256SUMS.txt
           cat ./*.sha256
 
       - uses: actions/upload-artifact@v4

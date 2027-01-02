@@ -697,7 +697,28 @@ nothing in this repository generates one.
     # The UNSIGNED notice is itself part of the bundle, so the manifest has to
     # cover it -- otherwise removing the notice leaves the manifest still valid.
     $un = (Get-FileHash -Algorithm SHA256 -Path $unsignedPath).Hash.ToLower()
-    Add-Content -LiteralPath $sumsPath -Value ("{0}  SHA256SUMS.txt.UNSIGNED" -f $un) -NoNewline:$false -Encoding ascii
+    # APPENDED WITH AN EXPLICIT LF, AND NOT WITH Add-Content.
+    #
+    # The body of this manifest is written at the top of this script with
+    # (($sums -join "`n") + "`n") through [IO.File]::WriteAllText -- LF. Add-Content
+    # appends the PLATFORM newline, which on Windows PowerShell 5.1 is CRLF, so
+    # this one line ended CRLF while the other fifty-seven ended LF.
+    #
+    # Measured in the shipped bundle of run 53207730333: exactly one CR in the
+    # whole file, on the last line. On Linux `sha256sum -c SHA256SUMS.txt` then
+    # parses the filename as "SHA256SUMS.txt.UNSIGNED\r", finds no such file, and
+    # reports a FAILED check on a bundle that is completely intact -- which looks
+    # to a participant exactly like tampering.
+    #
+    # It is the worst possible line for this to happen on. Verifying-Downloads.md
+    # section 2 rests on this entry: "The UNSIGNED notice is itself listed in
+    # SHA256SUMS.txt, so deleting it to make a bundle look signed leaves the
+    # manifest failing its own check." The one entry that protection depends on
+    # was the one entry the documented Linux command could not check.
+    [System.IO.File]::AppendAllText(
+        $sumsPath,
+        ("{0}  SHA256SUMS.txt.UNSIGNED`n" -f $un),
+        (New-Object System.Text.UTF8Encoding($false)))
 }
 
 
