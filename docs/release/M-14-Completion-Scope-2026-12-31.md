@@ -1,5 +1,10 @@
 # M-14 — the bounded scope for participant spending
 
+> The decision this scope is waiting on — what Model 1 means, whether to ship it
+> before mainnet, terminal confirmation versus the stronger model, and what
+> independent review has to establish — is
+> [M-14-Decision-2027-01-02.md](M-14-Decision-2027-01-02.md).
+
 **Status: SCOPE ONLY. Nothing here is implemented, merged or authorized by this
 document.** `PARTICIPANT_SIGNING_ACCEPTED` stays `false`.
 
