@@ -2762,3 +2762,121 @@ jobs:
           echo "   probe, or about S-46, which is the advisory net-sim convergence failure"
           echo "   in the simulations job and is a different network-validation finding."
           echo " - that the connections counter is correct. It reads 0 while peering works."
+
+  # The OTHER relay finding: multihost_tx_relay, run 51988259720. Diagnosed
+  # 2027-01-02 as a 60-second relay cooldown racing a 60-second measurement
+  # window. This job asks the two questions that diagnosis leaves: does the
+  # mechanism hold on a hosted runner, and does the harness that used to lose
+  # the race still pass when it is given one.
+  relay-cooldown:
+    if: ${{ inputs.only == '' || inputs.only == 'relay-cooldown' }}
+    name: relay cooldown (${{ matrix.os }}, attempt ${{ matrix.attempt }} of 3)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        attempt: [1, 2, 3]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: build the binaries these tests spawn
+        run: cargo build --locked --bin veltris-node --bin veltris-faucet
+
+      - name: the mechanism, deterministically
+        shell: bash
+        run: |
+          set -uo pipefail
+          # No race and no sleep: a refused connect on loopback, then two sweeps.
+          # The decisive assertion is that relay_sessions_failed STAYS at 1 while
+          # relay_peers_cooling becomes 1 -- a second failure would mean the peer
+          # was dialled again, and standing still proves it was skipped untouched.
+          set +e
+          cargo test --locked --test relay_cooldown_silence -- --nocapture \
+            --test-threads=1 2>&1 | tee cooldown.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            grep -E 'panicked|assertion|test result:|relay peer' cooldown.log | head -n 40 || true
+            echo "::error::the cooldown mechanism did not behave as diagnosed on this runner."
+            exit 1
+          fi
+          grep -qE 'test result: ok\. 2 passed; 0 failed' cooldown.log || {
+            echo "::error::exit 0 without both tests running; refusing a zero-test pass."
+            grep -E 'test result:' cooldown.log || echo '(no test result line at all)'
+            exit 1
+          }
+
+      - name: the harness that used to lose the race
+        shell: bash
+        run: |
+          set -uo pipefail
+          # THE HISTORICAL FAILURE. Run 51988259720, ubuntu, 2026-12-26: the
+          # faucet granted in 0.0s, the origin held the transaction, and the
+          # receiver answered `not-found` to all 120 polls over 60s because its
+          # one relay peer was in a cooldown started before the window opened.
+          #
+          # Readiness now requires the receiver to report
+          # relay_sessions_completed >= 1 before the window starts. No deadline,
+          # threshold or assertion in the test was changed: PEER_COOLDOWN is
+          # still 60s and relay_secs is still 60s.
+          set +e
+          cargo test --locked --test multihost_tx_relay -- --nocapture 2>&1 | tee mh.log
+          rc=${PIPESTATUS[0]}
+          set -e
+
+          echo "=== WHAT THE FLEET REPORTED ====================================="
+          grep -E '^\s+(\[PASS\]|\[FAIL\]|relay |error |host |  [a-z0-9-]+ +(faucet|follower|miner|seed))' mh.log \
+            || echo '(no fleet report; the test did not reach its scenarios)'
+          echo "=== END ========================================================="
+
+          echo "${{ matrix.os }} attempt ${{ matrix.attempt }}: cargo exit $rc"
+          if [ "$rc" -eq 0 ]; then
+            grep -qE 'test result: ok\. 1 passed; 0 failed' mh.log || {
+              echo "::error::exit 0 without the one test running; refusing a zero-test pass."
+              grep -E 'test result:' mh.log || echo '(no test result line at all)'
+              exit 1
+            }
+            echo "::notice::attempt ${{ matrix.attempt }} PASSED. Three passing attempts do not"
+            echo "::notice::close an intermittent and nothing here should be read as closing it."
+            exit 0
+          fi
+
+          # It failed. Say which leg, from the report rather than from a guess.
+          if grep -q 'the fleet never became ready' mh.log; then
+            echo "::error::READINESS LEG, which is where the diagnosis put the fault. The"
+            echo "::error::message names up/paying/relay-session separately: a receiver that is"
+            echo "::error::up and never completes a relay session in 180s is a WORSE finding"
+            echo "::error::than the original, because the cooldown is only 60s."
+          elif grep -q 'never held it within' mh.log; then
+            echo "::error::ORIGIN LEG: the faucet granted and its own node never held the"
+            echo "::error::transaction. That is a faucet or mempool fault, NOT relay, and must"
+            echo "::error::not be filed under this finding."
+          elif grep -q 'never served it in' mh.log; then
+            echo "::error::RECEIVER LEG: the origin held it and a receiver did not serve it."
+            echo "::error::Read the relay column of the host table FIRST. A receiver showing 0"
+            echo "::error::completed relay sessions is the cooldown again and the readiness gate"
+            echo "::error::failed to hold. A receiver showing a non-zero count that still never"
+            echo "::error::served the transaction is a DIFFERENT fault and the diagnosis of"
+            echo "::error::2027-01-02 does not cover it."
+          else
+            echo "::error::Neither leg: this is not the known intermittent. The panic below is"
+            echo "::error::the finding and must not be filed under it."
+          fi
+          grep -E 'panicked|assertion|test result:' mh.log | head -n 40 || true
+          exit 1
+
+      - name: what this job does NOT establish
+        if: always()
+        shell: bash
+        run: |
+          echo "NOT established by this job:"
+          echo " - that the multihost relay intermittent is CLOSED. It is OPEN. A bounded"
+          echo "   three-attempt probe cannot close an intermittent whatever it shows."
+          echo " - that relay works across a network. Both nodes run on one runner over"
+          echo "   loopback, and the report says so itself."
+          echo " - anything about S-38 or S-46, which are different findings."
+          echo " - that PEER_COOLDOWN is the right value. It was MEASURED as the cause of a"
+          echo "   harness race and left at 60s; nothing here is evidence for or against it."
