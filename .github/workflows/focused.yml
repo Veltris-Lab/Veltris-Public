@@ -2880,3 +2880,106 @@ jobs:
           echo " - anything about S-38 or S-46, which are different findings."
           echo " - that PEER_COOLDOWN is the right value. It was MEASURED as the cause of a"
           echo "   harness race and left at 60s; nothing here is evidence for or against it."
+
+  # THE FEATURE THAT CARRIES TOR, WHICH NO WORKFLOW HAS EVER BUILT.
+  #
+  # `experimental-ap1` gates every onion code path: PeerTarget::Onion, the
+  # [tor.dial] SOCKS5 proxy, the [tor.ingress] admission proxy, and tor.only.
+  # Without it TorConfig is an UNINHABITED enum, so the accepted release build
+  # cannot dial a .onion address at all -- measured 2027-01-02, it refuses one
+  # as "not an address". That makes this feature the only route to Tor-based
+  # participant connectivity, and grepping every workflow on 2027-01-02 found
+  # ZERO references to it: ~115 KB of src/anonymous_admission plus 36 gated
+  # sites have never been compiled or run on a hosted runner, on either
+  # platform. Every green acceptance run in the register was built with
+  # `default = []`.
+  #
+  # This job is the first half of closing that. It does not accept the feature.
+  ap1-build:
+    if: ${{ inputs.only == '' || inputs.only == 'ap1-build' }}
+    name: experimental-ap1 builds and tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: it compiles at all, every target
+        run: cargo check --locked --features experimental-ap1 --all-targets
+
+      - name: the binaries build
+        run: cargo build --locked --features experimental-ap1 --bin veltris-node --bin veltris
+
+      - name: the feature's own tests
+        shell: bash
+        run: |
+          set -uo pipefail
+          set +e
+          cargo test --locked --features experimental-ap1 --lib -- \
+            anonymous_admission ap1_transport relay_proxy path_b 2>&1 | tee ap1.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            grep -E 'panicked|assertion|^test .* FAILED|test result:' ap1.log | head -n 40 || true
+            echo "::error::the experimental-ap1 tests do not pass on ${{ matrix.os }}."
+            exit 1
+          fi
+          # Refuse a zero-test pass: a filter that matches nothing exits 0.
+          ran=$(grep -oE 'running [0-9]+ tests' ap1.log | grep -oE '[0-9]+' | head -n1 || echo 0)
+          if [ "${ran:-0}" -lt 50 ]; then
+            echo "::error::only ${ran:-0} test(s) ran; the filter matched less than the suite."
+            grep -E 'test result:' ap1.log || echo '(no test result line at all)'
+            exit 1
+          fi
+          grep -E 'test result:' ap1.log
+
+      - name: the accepted release build still refuses an onion peer
+        shell: bash
+        run: |
+          set -uo pipefail
+          # THE NEGATIVE CONTROL, and the reason this job is not just a build.
+          # A default-feature build must STILL refuse a .onion peer. If this ever
+          # passes, the feature has leaked into the default configuration and the
+          # accepted release quietly grew a Tor code path nobody accepted.
+          cargo build --locked --bin veltris-node
+          d="$(mktemp -d)"
+          bin=target/debug/veltris-node
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          "$bin" init --dir "$d" --wallet-encryption none >/dev/null
+          onion=veltrisbootstrapexampleonionaddr234567890abcdefghijklmnopqrstuv.onion:29444
+          # sed, not a rewrite: keep every other line of the generated config.
+          sed -i.bak "s|^peers = .*|peers = [\"$onion\"]|" "$d/node.toml"
+          set +e
+          out="$("$bin" check --dir "$d" 2>&1)"
+          rc=$?
+          set -e
+          echo "$out" | head -n 5
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::a DEFAULT build accepted an onion peer. experimental-ap1 has"
+            echo "::error::leaked into the accepted release configuration."
+            exit 1
+          fi
+          echo "$out" | grep -q 'not an address' || {
+            echo "::error::it refused, but not for the expected reason. Read the text above:"
+            echo "::error::a different refusal may mean the onion parse moved rather than stayed out."
+            exit 1
+          }
+          echo "::notice::default build refuses the onion peer, as it must."
+
+      - name: what this job does NOT establish
+        if: always()
+        shell: bash
+        run: |
+          echo "NOT established by this job:"
+          echo " - that experimental-ap1 is ACCEPTED. It is not. This is a build and a unit"
+          echo "   test run, which is the FIRST of the things it has never had."
+          echo " - that Tor works. No tor daemon runs here, no onion service exists, and no"
+          echo "   connection crosses one. The tests exercise the code, not the network."
+          echo " - that a participant can reach an onion bootstrap. That needs a fleet test"
+          echo "   over the ingress and connector paths, which is separate and not written."
+          echo " - anything about the [tor.ingress] difficulty setting, which the historical"
+          echo "   bootstrap config itself calls negligible spam resistance at 4 bits."
