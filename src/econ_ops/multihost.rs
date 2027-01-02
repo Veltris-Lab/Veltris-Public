@@ -867,6 +867,19 @@ pub struct HostReading {
     pub peers_configured: Option<u64>,
     /// Inbound peer connections it is holding open.
     pub connections: Option<u64>,
+    /// Relay sessions it has COMPLETED with its relay peers, from its own
+    /// `/status`.
+    ///
+    /// This is the signal `connections` is not. A relay session counts only when
+    /// the connect, the inventory request and every `tx_rpc` round-trip
+    /// completed, so `0` means this node has never once finished talking to a
+    /// relay peer — and a node whose last session FAILED is then skipped
+    /// silently for `PEER_COOLDOWN`, neither dialling nor logging. Run
+    /// 51988259720 failed with exactly that state and nothing printed it, which
+    /// is why it took four cycles: the number was already in `/status` and no
+    /// report read it.
+    #[serde(default)]
+    pub relay_sessions: Option<u64>,
     /// Seconds it has been up.
     pub uptime_secs: Option<u64>,
     /// Where the node says its p2p listener is bound, from its own `/status`.
@@ -911,6 +924,7 @@ impl HostReading {
             mempool_txs: None,
             peers_configured: None,
             connections: None,
+            relay_sessions: None,
             uptime_secs: None,
             p2p_listen: None,
             rss_bytes: None,
@@ -1440,12 +1454,19 @@ impl Run {
             "scenario,outcome,duration_ms,sync_secs,agreed_height,agreed_tip,\
              host,role,state,probe_ms,version,network,genesis,height,tip,issuance,\
              mempool_txs,peers_configured,connections,uptime_secs,rss_bytes,cpu_micros,\
-             warnings,errors,error\n",
+             warnings,errors,error,relay_sessions\n",
         );
+        // `relay_sessions` is APPENDED, not inserted beside `connections` where it
+        // belongs by meaning. REPORT_SCHEMA is "bumped when a field changes
+        // meaning or disappears, never when one is added", and that promise only
+        // holds for a reader indexing by column if additions go on the end.
+        // Inserting it mid-row would have shifted six columns without bumping the
+        // schema that says nothing shifted. The text table, which nothing parses
+        // by position, does put it next to `conns`.
         for s in &self.scenarios {
             if s.readings.is_empty() {
                 out.push_str(&format!(
-                    "{},{},{},{},{},{},,,,,,,,,,,,,,,,,{},{},\n",
+                    "{},{},{},{},{},{},,,,,,,,,,,,,,,,,{},{},,\n",
                     s.scenario,
                     s.outcome.label(),
                     s.duration_ms,
@@ -1459,7 +1480,8 @@ impl Run {
             }
             for r in &s.readings {
                 out.push_str(&format!(
-                    "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                    "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},\
+                     {}\n",
                     s.scenario,
                     s.outcome.label(),
                     s.duration_ms,
@@ -1485,6 +1507,7 @@ impl Run {
                     s.warnings.len(),
                     s.errors.len(),
                     csv(r.error.as_deref()),
+                    num(r.relay_sessions),
                 ));
             }
         }
@@ -1591,11 +1614,12 @@ impl Run {
         // is what somebody reading a failure wants first.
         if let Some(last) = self.scenarios.iter().rev().find(|s| !s.readings.is_empty()) {
             out.push_str(
-                "\n  host              role      state        height  tip               conns  mem      cpu\n",
+                "\n  host              role      state        height  tip               conns  \
+                 relay  mem      cpu\n",
             );
             for r in &last.readings {
                 out.push_str(&format!(
-                    "  {:<17} {:<9} {:<12} {:>6}  {:<17} {:>5}  {:<8} {}\n",
+                    "  {:<17} {:<9} {:<12} {:>6}  {:<17} {:>5}  {:>5}  {:<8} {}\n",
                     trim(&r.host, 17),
                     r.role.name(),
                     r.state.name(),
@@ -1607,6 +1631,13 @@ impl Run {
                         .map(|t| trim(t, 16).to_string())
                         .unwrap_or_else(|| "-".into()),
                     r.connections
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "-".into()),
+                    // Relay sessions COMPLETED. `conns` beside it reads 0 on a
+                    // healthy loopback fleet (S-38: it is sampled after the
+                    // connections close), so it cannot distinguish a relaying
+                    // node from a silently cooled-down one. This can.
+                    r.relay_sessions
                         .map(|c| c.to_string())
                         .unwrap_or_else(|| "-".into()),
                     r.rss_bytes
@@ -2270,6 +2301,7 @@ impl Fleet {
             mempool_txs: json_u64(&body, "mempool_txs"),
             peers_configured: json_u64(&body, "peers_configured"),
             connections: json_u64(&body, "connections"),
+            relay_sessions: json_u64(&body, "relay_sessions_completed"),
             uptime_secs: json_u64(&body, "uptime_secs"),
             p2p_listen: json_str(&body, "p2p"),
             rss_bytes: rss,

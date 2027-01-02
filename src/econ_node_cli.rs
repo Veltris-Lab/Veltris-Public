@@ -2313,6 +2313,7 @@ fn start(opts: &Options) -> Result<(), String> {
     let mut first_report = true;
     let mut sync_failures = 0u64;
     let mut reported_failure = false;
+    let mut reported_cooling = false;
     let mut last_trace = Instant::now();
     while running.load(Ordering::SeqCst) {
         // Pull first, so a miner builds on the best known tip.
@@ -2361,6 +2362,32 @@ fn start(opts: &Options) -> Result<(), String> {
                 }
             }
             let relayed = node.relay_once().unwrap_or(0);
+            // Relay has its own failure mode and it used to be completely
+            // silent. A failed relay session starts a 60-second cooldown (H-5)
+            // during which the peer is skipped with no dial and no error, so
+            // `relay_once` returns `Ok(0)` — exactly what it returns when there
+            // is nothing to relay. An operator whose only relay peer failed once
+            // therefore saw a healthy node relaying nothing, with nothing in the
+            // log. Said once, not once per round, the way a synchronization
+            // failure already is.
+            let (relay_failed, relay_cooling) = node.relay_health();
+            if relay_cooling > 0 && !reported_cooling {
+                log.warn(format_args!(
+                    "{}  warn    {} relay peer(s) are being skipped after a failed session; \
+                     transactions will not move to or from them until the cooldown expires \
+                     ({} failed session(s) so far)",
+                    stamp(),
+                    relay_cooling,
+                    relay_failed
+                ));
+                reported_cooling = true;
+            } else if relay_cooling == 0 && reported_cooling {
+                log.warn(format_args!(
+                    "{}  relay   relay peers are being dialled again",
+                    stamp()
+                ));
+                reported_cooling = false;
+            }
             // At `debug`, the outcome of every round — including the rounds that
             // did nothing, which is the interesting case. "Peers answer but
             // deliver nothing", "peers deliver but the chain does not advance",

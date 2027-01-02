@@ -1544,6 +1544,8 @@ impl Node {
         self.relay_state.on_tick(next);
         self.sync_counters
             .add_relay_sessions(round.sessions_completed);
+        self.sync_counters
+            .add_relay_failures(round.sessions_failed, round.peers_cooling);
         Ok(admitted + round.gained)
     }
 
@@ -1599,6 +1601,21 @@ impl Node {
     /// `None` when relay is not running. A node nobody dials reports 0.
     pub fn relay_inbound_accepted(&self) -> Option<usize> {
         self.relay.as_ref().map(|r| r.accepted_connections())
+    }
+
+    /// `(failed sessions so far, relay peers the last sweep skipped as still
+    /// cooling down)`.
+    ///
+    /// The second number is the one that explains a node that looks healthy and
+    /// relays nothing: a failed session starts a [`sync::PEER_COOLDOWN`] and the
+    /// peer is then skipped with no dial and no error, so [`Self::relay_once`]
+    /// returns `Ok(0)` — the same value it returns when there is simply nothing
+    /// to relay. Without this, the two are indistinguishable from outside.
+    pub fn relay_health(&self) -> (u64, u64) {
+        (
+            self.sync_counters.relay_sessions_failed(),
+            self.sync_counters.relay_peers_cooling(),
+        )
     }
 
     /// How long the chain mutex has been held, cumulatively, by synchronization.

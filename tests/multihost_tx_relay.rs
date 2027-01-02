@@ -222,7 +222,38 @@ fn a_real_transaction_is_seen_only_where_relay_actually_carried_it() {
     let relayed = host("relayed", Role::Follower, &rp, None);
     let cut_off = host("cut-off", Role::Follower, &cp, None);
 
-    // Everything readable, and the faucet willing to pay, before measuring.
+    // Everything readable, the faucet willing to pay, AND the relay path
+    // actually established, before measuring.
+    //
+    // WHY THE RELAY PATH IS PART OF READINESS. Without it this test was a coin
+    // flip, and run 51988259720 is what losing looks like: the faucet granted in
+    // 0.0s, the origin held the transaction, both nodes agreed on the tip, the
+    // `relayed` node's own relay listener answered all 120 polls -- and it
+    // answered `not-found` every time, for the full 60s window, with nothing
+    // anywhere saying why.
+    //
+    // The mechanism. The nodes are spawned together, and `relayed`'s loop calls
+    // `relay_once` every 500 ms from the moment it starts, so its first dial to
+    // the faucet's relay listener can arrive before that listener is bound. A
+    // refused connect is `Ok((0, true, None))` in `relay_with_peer`, which is a
+    // FAILED session, and `PeerSchedule::record` then sets
+    // `until[peer] = now + PEER_COOLDOWN`. PEER_COOLDOWN is 60 seconds (H-5).
+    // `relay_secs` here is also 60 seconds. So one lost startup race silences
+    // the only relay path for exactly as long as the harness spends measuring
+    // it, and `relay_transactions_targets` skips a cooling peer with a bare
+    // `continue` -- no dial, no error, `relay_once` returns `Ok(0)`, and the
+    // node's loop discards even that with `unwrap_or(0)`.
+    //
+    // The fix is not a longer deadline. `relay_secs` and PEER_COOLDOWN both stay
+    // where they are; what changes is that the window no longer starts against a
+    // peer that has never once been talked to. `relay_sessions_completed` is the
+    // node's own count of sessions that finished -- connect, inventory, and every
+    // round-trip -- and it was already in `/status`. Same shape as S-38, where
+    // `connections` was the wrong signal and the node's own `synchronized` was
+    // the right one, already present and unread.
+    //
+    // `cut-off` is deliberately excluded: its only relay peer is a dead port, so
+    // it can never complete a session, and requiring one would hang forever.
     let fleet = Fleet::attach(inventory(vec![
         faucet_host.clone(),
         relayed.clone(),
@@ -230,7 +261,14 @@ fn a_real_transaction_is_seen_only_where_relay_actually_carried_it() {
     ]));
     let began = Instant::now();
     loop {
-        let up = fleet.probe_all().iter().all(|r| r.usable());
+        let readings = fleet.probe_all();
+        let up = readings.iter().all(|r| r.usable());
+        let linked = readings
+            .iter()
+            .find(|r| r.host == "relayed")
+            .and_then(|r| r.relay_sessions)
+            .unwrap_or(0)
+            >= 1;
         let paying = std::net::TcpStream::connect(("127.0.0.1", faucet_port))
             .ok()
             .and_then(|mut s| {
@@ -246,12 +284,18 @@ fn a_real_transaction_is_seen_only_where_relay_actually_carried_it() {
                 Some(b.contains("\"paying\":true"))
             })
             .unwrap_or(false);
-        if up && paying {
+        if up && paying && linked {
             break;
         }
+        // 180s, not 120s: a lost startup race costs a 60s cooldown before the
+        // first session can succeed, and that is the state this gate exists to
+        // wait out rather than measure through. It bounds SETUP. No measurement
+        // deadline, threshold or assertion below is touched.
         assert!(
-            began.elapsed() < Duration::from_secs(120),
-            "the fleet never became ready"
+            began.elapsed() < Duration::from_secs(180),
+            "the fleet never became ready (up {up}, paying {paying}, relay session completed \
+             {linked}); a `relayed` that is up and never completes a relay session is the \
+             failure this gate is for, not a slow start"
         );
         std::thread::sleep(Duration::from_millis(500));
     }

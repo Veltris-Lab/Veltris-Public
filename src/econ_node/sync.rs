@@ -461,6 +461,14 @@ pub(super) struct RelayRound {
     pub(super) gained: usize,
     /// Peer sessions that completed without a transport failure.
     pub(super) sessions_completed: u64,
+    /// Peer sessions that ended in a transport failure. Each one starts a
+    /// [`PEER_COOLDOWN`] during which that peer is skipped without being
+    /// dialled, so this is the number that explains a silent node.
+    pub(super) sessions_failed: u64,
+    /// Configured peers this sweep skipped because they were still cooling
+    /// down. Counted once per sweep, not once per retry round, so it is a
+    /// count of PEERS and never exceeds `peers.len()`.
+    pub(super) peers_cooling: u64,
 }
 
 /// Pull headers from one peer and feed each through the coordinator, holding the
@@ -1204,11 +1212,19 @@ pub(super) fn relay_transactions_targets(
 ) -> Result<RelayRound, NodeError> {
     let mut total = 0usize;
     let mut sessions_completed = 0u64;
-    for _round in 0..cfg.max_rounds {
+    let mut sessions_failed = 0u64;
+    // Counted on the FIRST retry round only: a peer cooling for the whole sweep
+    // would otherwise be counted `max_rounds` times and the gauge would exceed
+    // the number of peers that exist.
+    let mut peers_cooling = 0u64;
+    for round_index in 0..cfg.max_rounds {
         let mut progressed = false;
         for (pid, addr) in peers {
             // A peer whose last session failed is skipped, without waiting (H-5).
             if schedule.waiting(addr) {
+                if round_index == 0 {
+                    peers_cooling += 1;
+                }
                 continue;
             }
             let span = schedule.session;
@@ -1231,6 +1247,8 @@ pub(super) fn relay_transactions_targets(
                         // inventory request and every `tx_rpc` round-trip completed. It is
                         // deliberately not `n > 0`; see `RelayRound`.
                         sessions_completed += 1;
+                    } else {
+                        sessions_failed += 1;
                     }
                     total += n;
                     if n > 0 {
@@ -1248,6 +1266,8 @@ pub(super) fn relay_transactions_targets(
     Ok(RelayRound {
         gained: total,
         sessions_completed,
+        sessions_failed,
+        peers_cooling,
     })
 }
 

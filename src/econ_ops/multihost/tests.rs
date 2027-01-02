@@ -125,6 +125,7 @@ fn sample_run() -> Run {
                 mempool_txs: Some(0),
                 peers_configured: Some(2),
                 connections: Some(1),
+                relay_sessions: Some(4),
                 uptime_secs: Some(9),
                 p2p_listen: None,
                 rss_bytes: Some(10 * 1024 * 1024),
@@ -145,6 +146,7 @@ fn sample_run() -> Run {
                 mempool_txs: Some(0),
                 peers_configured: Some(2),
                 connections: Some(1),
+                relay_sessions: Some(0),
                 uptime_secs: Some(400),
                 p2p_listen: None,
                 // The point of this fixture: a host the harness did not start.
@@ -199,6 +201,24 @@ fn an_unmeasured_number_is_never_reported_as_zero() {
     let rss = header.iter().position(|h| *h == "rss_bytes").unwrap();
     let cpu = header.iter().position(|h| *h == "cpu_micros").unwrap();
 
+    // Every row has exactly as many cells as the header has columns. The header
+    // and both row formats are three separate string literals, so adding a
+    // column means editing three places and a spreadsheet silently misaligns if
+    // one is missed -- which is a defect no existing assertion would have
+    // caught, and nearly shipped when `relay_sessions` was added.
+    for line in csv.lines().skip(1) {
+        assert_eq!(
+            line.split(',').count(),
+            header.len(),
+            "row has {} cell(s) against {} header column(s): {line}",
+            line.split(',').count(),
+            header.len()
+        );
+    }
+    // And a row with readings must carry the relay column as a number, not a
+    // blank, so the guard above cannot be satisfied by an always-empty cell.
+    let relay = header.iter().position(|h| *h == "relay_sessions").unwrap();
+
     let row = csv
         .lines()
         .find(|l| l.contains("attached-only"))
@@ -212,6 +232,14 @@ fn an_unmeasured_number_is_never_reported_as_zero() {
     let started = csv.lines().find(|l| l.contains("started-here")).unwrap();
     let started_cells: Vec<&str> = started.split(',').collect();
     assert_eq!(started_cells[rss], (10 * 1024 * 1024).to_string());
+    assert_eq!(
+        started_cells[relay], "4",
+        "the relay session count must reach the CSV: {started}"
+    );
+    assert_eq!(
+        cells[relay], "0",
+        "and a node that has completed none must read 0, not blank: {row}"
+    );
 
     // JSON: null, for the same reason.
     let json = run.to_json();
@@ -1568,12 +1596,16 @@ fn a_fleet_read_through_local_tunnels_is_not_called_local() {
     assert!(json.contains("\"all_loopback\": false"), "{json}");
     assert!(json.contains("\"observe_tunnelled\": true"), "{json}");
     assert!(json.contains("\"schema\": 2"), "{json}");
-    // The CSV is per scenario and host; its header does not change.
+    // The CSV is per scenario and host. Its columns are APPEND-ONLY: every one
+    // that existed keeps the index it had, because REPORT_SCHEMA is not bumped
+    // for an added field and a reader indexing by column has nothing else to go
+    // on. `relay_sessions` was added on the end for that reason, not beside
+    // `connections` where it belongs by meaning.
     assert!(run.to_csv().starts_with(
         "scenario,outcome,duration_ms,sync_secs,agreed_height,agreed_tip,\
          host,role,state,probe_ms,version,network,genesis,height,tip,issuance,\
          mempool_txs,peers_configured,connections,uptime_secs,rss_bytes,cpu_micros,\
-         warnings,errors,error\n"
+         warnings,errors,error,relay_sessions\n"
     ));
 }
 

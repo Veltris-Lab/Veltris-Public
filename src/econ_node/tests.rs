@@ -1652,6 +1652,8 @@ fn routing_is_decided_without_a_node() {
         last_peer_answered_secs: None,
         header_pulls_answered: 0,
         relay_sessions_completed: 0,
+        relay_sessions_failed: 0,
+        relay_peers_cooling: 0,
         network: "veltris-private-testnet-1",
         version: "9.9.9",
         genesis: "aa".to_string(),
@@ -10146,6 +10148,89 @@ fn failed_relay_sweeps_never_increment_the_counter() {
         c.relay_sessions_completed(),
         2,
         "a later all-failed sweep must not move the total"
+    );
+}
+
+#[test]
+fn relay_failures_accumulate_and_the_cooling_gauge_does_not() {
+    let c = super::observe::SyncCounters::new();
+    assert_eq!((c.relay_sessions_failed(), c.relay_peers_cooling()), (0, 0));
+
+    // Sweep one: a peer was dialled and failed. Nothing was skipped in it.
+    c.add_relay_failures(1, 0);
+    assert_eq!((c.relay_sessions_failed(), c.relay_peers_cooling()), (1, 0));
+
+    // Sweep two: the peer is cooling, so it was skipped and NOT dialled. The
+    // failure total must stand still while the gauge reads 1 -- that pair is
+    // the whole signature of the condition.
+    c.add_relay_failures(0, 1);
+    assert_eq!((c.relay_sessions_failed(), c.relay_peers_cooling()), (1, 1));
+
+    // The cooldown expires and the next session succeeds. `cooling` is stored,
+    // not added, so it must fall back to 0 -- a gauge that only ever rose would
+    // report a cleared condition forever.
+    c.add_relay_failures(0, 0);
+    assert_eq!(
+        (c.relay_sessions_failed(), c.relay_peers_cooling()),
+        (1, 0),
+        "the failure count is history and must stay; the cooling gauge is a \
+         state and must clear"
+    );
+}
+
+#[test]
+fn relay_cooldown_is_reported_by_status() {
+    // The two fields exist in `/status` and in the metrics text, so a node that
+    // is silently not relaying can be seen from outside. Run 51988259720 was
+    // exactly this state and nothing printed it.
+    use crate::econ_node::observe::Observation;
+    let o = Observation {
+        synchronized: true,
+        last_peer_answered_secs: Some(0),
+        header_pulls_answered: 9,
+        relay_sessions_completed: 0,
+        relay_sessions_failed: 1,
+        relay_peers_cooling: 1,
+        network: "veltris-private-testnet-1",
+        version: "9.9.9",
+        genesis: "aa".to_string(),
+        height: 0,
+        tip: "bb".to_string(),
+        issuance: 0,
+        mempool_txs: 1,
+        peers_configured: 1,
+        connections: 0,
+        uptime_secs: 3,
+        p2p: Some("127.0.0.1:1".to_string()),
+        relay: Some("127.0.0.1:2".to_string()),
+        hashes_attempted: 0,
+        sample_micros: 9,
+    };
+    let json = o.status_json();
+    assert!(
+        json.contains("\"relay_sessions_failed\":1"),
+        "status must report the failed session: {json}"
+    );
+    assert!(
+        json.contains("\"relay_peers_cooling\":1"),
+        "status must report the peer as cooling: {json}"
+    );
+    // And the whole thing must still be one well-formed object, since this
+    // endpoint is parsed by `econ_ops::multihost` and by the deployment checks.
+    assert!(json.starts_with('{') && json.ends_with('}'), "{json}");
+
+    let text = o.metrics_text();
+    assert!(
+        text.contains("veltris_relay_peers_cooling 1"),
+        "the cooling gauge must be a gauge, and present: {text}"
+    );
+    assert!(
+        text.contains("veltris_relay_sessions_failed_total 1"),
+        "the failure counter must be present: {text}"
+    );
+    assert!(
+        text.contains("# TYPE veltris_relay_peers_cooling gauge"),
+        "a state that falls back to 0 must not be declared a counter: {text}"
     );
 }
 

@@ -91,6 +91,11 @@ pub struct SyncCounters {
     started: Instant,
     header_pulls_answered: std::sync::atomic::AtomicU64,
     relay_sessions_completed: std::sync::atomic::AtomicU64,
+    /// Relay peer sessions that ended in a transport failure. Monotonic.
+    relay_sessions_failed: std::sync::atomic::AtomicU64,
+    /// Configured relay peers skipped by the cooldown in the LAST sweep. A
+    /// gauge, not a counter: it is stored, not added to.
+    relay_peers_cooling: std::sync::atomic::AtomicU64,
     /// Node uptime in milliseconds when a peer last answered; `u64::MAX` = never.
     last_answer_uptime_ms: std::sync::atomic::AtomicU64,
 }
@@ -108,6 +113,8 @@ impl SyncCounters {
             started: Instant::now(),
             header_pulls_answered: std::sync::atomic::AtomicU64::new(0),
             relay_sessions_completed: std::sync::atomic::AtomicU64::new(0),
+            relay_sessions_failed: std::sync::atomic::AtomicU64::new(0),
+            relay_peers_cooling: std::sync::atomic::AtomicU64::new(0),
             last_answer_uptime_ms: std::sync::atomic::AtomicU64::new(u64::MAX),
         }
     }
@@ -175,9 +182,49 @@ impl SyncCounters {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Add the relay peer sessions a sweep ended in a transport failure, and
+    /// record how many configured relay peers that sweep skipped because they
+    /// were still cooling down.
+    ///
+    /// WHY THIS EXISTS. A failed relay session starts a `PEER_COOLDOWN` (60 s,
+    /// H-5) during which `relay_transactions_targets` skips the peer with a bare
+    /// `continue`: no dial, no error, `relay_once` returns `Ok(0)`, and the
+    /// node's own loop discards even that with `unwrap_or(0)`. So a node whose
+    /// only relay peer failed once goes completely silent for a minute and
+    /// reports nothing at all — indistinguishable, from outside and from the
+    /// log, from a node with nothing to relay. Run 51988259720 was exactly that
+    /// state and took four investigation cycles, because the state was not
+    /// observable anywhere.
+    ///
+    /// `failed` is monotonic and can undercount for the same reasons
+    /// [`Self::add_relay_sessions`] can. `cooling` is a gauge and is stored
+    /// rather than added, so it always describes the most recent sweep; it is
+    /// stored even when zero, because "no longer cooling" is the reading that
+    /// says the condition cleared.
+    pub(super) fn add_relay_failures(&self, failed: u64, cooling: u64) {
+        if failed > 0 {
+            self.relay_sessions_failed
+                .fetch_add(failed, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.relay_peers_cooling
+            .store(cooling, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Relay peer sessions that completed without a transport failure.
     pub fn relay_sessions_completed(&self) -> u64 {
         self.relay_sessions_completed
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Relay peer sessions that ended in a transport failure.
+    pub fn relay_sessions_failed(&self) -> u64 {
+        self.relay_sessions_failed
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Configured relay peers the last sweep skipped as still cooling down.
+    pub fn relay_peers_cooling(&self) -> u64 {
+        self.relay_peers_cooling
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -280,6 +327,8 @@ impl ObserveHandle {
             last_peer_answered_secs: self.sync.since_last_answer_ms().map(|ms| ms / 1000),
             header_pulls_answered: self.sync.header_pulls_answered(),
             relay_sessions_completed: self.sync.relay_sessions_completed(),
+            relay_sessions_failed: self.sync.relay_sessions_failed(),
+            relay_peers_cooling: self.sync.relay_peers_cooling(),
             network: self.facts.network,
             version: self.facts.version,
             genesis: self.facts.genesis.clone(),
@@ -331,6 +380,13 @@ pub struct Observation {
     pub header_pulls_answered: u64,
     /// Relay peer sessions that completed without a transport failure.
     pub relay_sessions_completed: u64,
+    /// Relay peer sessions that ended in a transport failure.
+    pub relay_sessions_failed: u64,
+    /// Configured relay peers the last sweep skipped as still cooling down
+    /// after a failed session. Non-zero means this node is NOT relaying with
+    /// that many of its peers right now, and will not try again until the
+    /// cooldown expires.
+    pub relay_peers_cooling: u64,
     /// Bound header+body address, if that listener runs.
     pub p2p: Option<String>,
     /// Bound relay address, if that listener runs.
@@ -405,6 +461,7 @@ impl Observation {
                 "\"connections\":{},\"uptime_secs\":{},\"p2p\":{},\"relay\":{},",
                 "\"synchronized\":{},\"last_peer_answered_secs\":{},",
                 "\"header_pulls_answered\":{},\"relay_sessions_completed\":{},",
+                "\"relay_sessions_failed\":{},\"relay_peers_cooling\":{},",
                 "\"hashes_attempted\":{},\"sample_micros\":{}}}"
             ),
             quote(self.network),
@@ -425,6 +482,8 @@ impl Observation {
                 .unwrap_or_else(|| String::from("null")),
             self.header_pulls_answered,
             self.relay_sessions_completed,
+            self.relay_sessions_failed,
+            self.relay_peers_cooling,
             self.hashes_attempted,
             self.sample_micros,
         )
@@ -491,6 +550,13 @@ impl Observation {
             "Cost of taking one reading, including lock holds.",
             self.sample_micros,
         );
+        // A gauge, and it must be emitted before the counter closure below takes
+        // its own mutable borrow of `out`.
+        gauge(
+            "veltris_relay_peers_cooling",
+            "Configured relay peers the last sweep skipped because a previous session failed and their cooldown has not expired. Non-zero means this node is not relaying with that many peers right now.",
+            self.relay_peers_cooling,
+        );
         // Counters, not gauges: these only ever increase, and a dashboard that
         // rates them needs the TYPE line to say so.
         let mut counter = |name: &str, help: &str, value: u64| {
@@ -507,6 +573,11 @@ impl Observation {
             "veltris_relay_sessions_completed_total",
             "Relay peer sessions that completed without a transport failure. May undercount when a sweep aborts; never counts a session that did not complete.",
             self.relay_sessions_completed,
+        );
+        counter(
+            "veltris_relay_sessions_failed_total",
+            "Relay peer sessions that ended in a transport failure. Each one starts a 60-second cooldown during which that peer is skipped without being dialled.",
+            self.relay_sessions_failed,
         );
         out
     }
