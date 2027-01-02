@@ -82,6 +82,19 @@ It is the worst line in the file for this to happen on, because the protection i
 **Fixed** in `package-testnet.ps1`: the line is now appended with
 `AppendAllText` and an explicit LF.
 
+**Verified by rebuilding the bundle**, 2027-01-02, not by reading the change:
+
+| | shipped | after the fix |
+|---|---|---|
+| manifest size | 5,738 bytes | **5,737** — exactly the one CR gone |
+| carriage returns | **1** | **0** |
+| lines | 58 | 58 |
+| last entry | `59c13b3d…  SHA256SUMS.txt.UNSIGNED` | the same digest |
+| `sha256sum -c --quiet` under bash | would fail that line | **exit 0, every line** |
+
+The UNSIGNED entry's digest is unchanged, which is the point: the only thing that
+differed was how the line ended.
+
 ### 2. The manifest beside each archive covered its own UNSIGNED notice on neither platform
 
 The published claim is: *"The `UNSIGNED` notice is itself listed in
@@ -104,6 +117,15 @@ signed ones.
 [Verifying-Downloads.md](Verifying-Downloads.md) now records that the protection
 is true from 2027-01-02 onward and was not true before, rather than leaving a
 claim a reader could check and find false.
+
+**How far this one is verified, stated exactly.** The Windows half runs in this
+repository's own workflow step and was checked with `bash -n` on the step body
+and `js-yaml` on the file; the Linux half was checked with `bash -n` on
+`package-testnet.sh`. **Neither has been executed yet** — they need a packaging
+run, and the next hosted `testnet release bundles` run is what exercises them.
+Until that run, defect 2 is **fixed in source and not yet demonstrated**, and it
+should not be reported otherwise. Defect 1, by contrast, was rebuilt and measured
+above.
 
 ## One asymmetry left open, deliberately
 
